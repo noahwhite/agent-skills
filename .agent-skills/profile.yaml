@@ -58,7 +58,7 @@ review:
   # Labs across the gate: reviewer Google, arbiter OpenAI, hunter MiniMax, sweeper zhipu, and the
   # adjudicator DeepSeek, so those five roles are pairwise distinct; the simplicity reviewer shares
   # the adjudicator's DeepSeek lab, and it and the fixer sit outside this gate's phases.
-  # The opencode runtime enforces no filesystem sandbox here, unlike the codex seat it replaces, so
+  # The opencode runtime enforces no filesystem sandbox here, so
   # the reviewer's read-only rule is prompt-level: launch it against a throwaway detached worktree,
   # never the branch, and treat any edit it makes as a failed round.
   reviewer:

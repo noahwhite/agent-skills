@@ -64,10 +64,18 @@ release:
   versioning: semver
   notes: github-release
 review:
+  # A `command` seat on the agy CLI. agy always runs with --dangerously-skip-permissions and no
+  # sandbox; a read-only seat keeps --settings deny rules (shell commands, file writes, URL reads
+  # and execution, MCP tools), which agy still enforces with permission prompts off. The prompt
+  # goes in on stdin as one stream-json message, and the report is the final result event's
+  # response, taken only when its status is SUCCESS and it is non-empty. Run it from inside a
+  # throwaway worktree of the PR head: agy's workspace is its working directory.
   reviewer:
-    name: Codex
-    runtime: codex
-    model: gpt-5
+    name: Gemini 4 Neon High
+    runtime: command
+    model: gemini-4-neon-high
+    command: >-
+      set -o pipefail; out="{output_file}"; case "$out" in /*) ;; *) out="$PWD/$out" ;; esac; mkdir -p "$(dirname "$out")" || exit 1; rm -f -- "$out" || exit 1; d="$(mktemp -d)" || exit 1; jq -Rsc '{event: "user", message: {content: .}}' < "{prompt_file}" > "$d/input" || { rm -rf "$d"; exit 1; }; agy --model gemini-4-neon-high --dangerously-skip-permissions --settings '{"permissions":{"deny":["command(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}' --input-format stream-json --output-format stream-json < "$d/input" 2> "$d/err" | jq -rs '[.[] | select(.event == "result")] | last | .result | if .status == "SUCCESS" and ((.response // "") | test("\\S")) then .response else error("no successful agy result: \(.status // "none") \(.error // "")") end' > "$d/report"; rc=$?; if [ $rc -eq 0 ]; then mv "$d/report" "$out" || rc=1; else cat "$d/err" >&2; fi; rm -rf "$d"; exit $rc
   adjudicator:
     name: DeepSeek V4.1 Flash
     runtime: opencode
@@ -100,16 +108,20 @@ review:
       name: Sweeper
       runtime: opencode
       model: example/long-context
+    # The hunt mutates and runs code, so agy runs inside {checkout} with no deny rules: its
+    # shell commands and file tools run unconfined, as the user running the gate.
     hunter:
-      name: Codex hunter
-      runtime: codex
-      model: gpt-5
+      name: Gemini 4 Neon High hunter
+      runtime: command
+      model: gemini-4-neon-high
+      command: >-
+        set -o pipefail; out="{output_file}"; case "$out" in /*) ;; *) out="$PWD/$out" ;; esac; mkdir -p "$(dirname "$out")" || exit 1; rm -f -- "$out" || exit 1; d="$(mktemp -d)" || exit 1; jq -Rsc '{event: "user", message: {content: .}}' < "{prompt_file}" > "$d/input" || { rm -rf "$d"; exit 1; }; (cd "{checkout}" && agy --model gemini-4-neon-high --dangerously-skip-permissions --input-format stream-json --output-format stream-json < "$d/input" 2> "$d/err") | jq -rs '[.[] | select(.event == "result")] | last | .result | if .status == "SUCCESS" and ((.response // "") | test("\\S")) then .response else error("no successful agy result: \(.status // "none") \(.error // "")") end' > "$d/report"; rc=$?; if [ $rc -eq 0 ]; then mv "$d/report" "$out" || rc=1; else cat "$d/err" >&2; fi; rm -rf "$d"; exit $rc
     # The arbiter must be a different agent from the one implementing the story.
     arbiter:
       name: Claude arbiter
       runtime: claude-code
       model: sonnet
-    # Escalation-only: used when the hybrid gate escalates to the Codex and Claude loop.
+    # Escalation-only: used when the hybrid gate escalates to the two-lens loop.
     simplicity_reviewer:
       name: Claude simplicity reviewer
       runtime: claude-code
