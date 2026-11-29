@@ -75,7 +75,7 @@ def command(seat: str) -> str:
     return node["command"]
 
 
-def launch(seat: str, mode: str, tmp_path: pathlib.Path):
+def launch(seat: str, mode: str, tmp_path: pathlib.Path, brief: bool = True):
     assert shutil.which("jq"), "the agy seats need jq on PATH"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -86,7 +86,8 @@ def launch(seat: str, mode: str, tmp_path: pathlib.Path):
     checkout.mkdir()
     caller = tmp_path / "caller"
     caller.mkdir()
-    (caller / "brief.md").write_text("Review this.\nSecond line.\n")
+    if brief:
+        (caller / "brief.md").write_text("Review this.\nSecond line.\n")
     filled = (
         command(seat)
         .replace("{prompt_file}", "brief.md")
@@ -97,7 +98,8 @@ def launch(seat: str, mode: str, tmp_path: pathlib.Path):
                STUB_LOG=str(tmp_path / "stub.json"), STUB_MODE=mode)
     result = subprocess.run(["bash", "-c", filled], cwd=caller, env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, timeout=60)
-    seen = json.loads((tmp_path / "stub.json").read_text())
+    log = tmp_path / "stub.json"
+    seen = json.loads(log.read_text()) if log.exists() else None
     return result, seen, caller / "out" / "report.md", checkout, caller
 
 
@@ -141,3 +143,13 @@ def test_agy_seat_fails_without_a_report_unless_the_result_succeeded(seat, mode,
     assert result.returncode != 0
     assert "stub-agy-stderr" in result.stderr
     assert not report.exists()
+
+
+@pytest.mark.parametrize("seat", sorted(AGY_SEATS))
+def test_agy_seat_with_a_missing_brief_fails_naming_it_and_never_launches_agy(seat, tmp_path):
+    result, seen, report, _, _ = launch(seat, "success", tmp_path, brief=False)
+    assert result.returncode != 0
+    assert seen is None
+    assert not report.exists()
+    assert "brief.md: No such file or directory" in result.stderr
+    assert "cat:" not in result.stderr
