@@ -4,11 +4,12 @@ The pipeline and the batched reviewer fill {prompt_file}, {output_file}, {checko
 {model} with ${VAR+"${VAR}"}, a reference to an exported variable (shared/fill-command-placeholders.py).
 That one replacement is right in every context bash expands it, so a template may write a placeholder
 unquoted (`--file {prompt_file}`), inside double quotes (`< "{prompt_file}"`, `out="{output_file}"`),
-inside $(...), backticks or a here-document, and a value holding a space, a quote, `$`, a backtick, a
+inside $(...), backticks or an unquoted here-document, and a value holding a space, a quote, `$`, a backtick, a
 backslash, `;` or a newline is never parsed as shell code.
 """
 
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -65,7 +66,9 @@ def test_each_listed_placeholder_becomes_the_same_reference_and_other_text_is_un
 
 # Every context a template may put a placeholder in. Each prints the value it received as one
 # argument per line, so a split, a glob, a lost character or an executed value shows. The value
-# under test is NASTY plus a glob, so word splitting and pathname expansion would both change it.
+# under test is NASTY plus a glob, so word splitting and pathname expansion would both change it;
+# its newline becomes a space because the last two contexts cut each line (the newline itself is
+# covered by the whole-template tests below, whose values are NASTY paths).
 CONTEXTS = [
     "printf '%s\\n' {prompt_file}",
     "printf '%s\\n' \"{prompt_file}\"",
@@ -95,11 +98,39 @@ def test_a_placeholder_in_any_expanding_context_arrives_as_the_exact_value_in_on
     assert line.returncode == 0, line.stderr
     result = subprocess.run(
         ["bash", "-c", line.stdout], capture_output=True, text=True, cwd=tmp_path,
-        env={**os.environ, "P": value, "PWN": str(pwn)},
+        env={**{k: v for k, v in os.environ.items() if k != "UNSET_X"}, "P": value, "PWN": str(pwn)},
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout == value + "\n", line.stdout
     assert not pwn.exists(), "a value was executed as shell code"
+
+
+@pytest.mark.parametrize("template", [
+    'printf "%s\\n" "a\\{prompt_file}"',
+    "printf '%s\\n' a\\{prompt_file}",
+    "cat <<EOF\na\\\\\\{prompt_file}\nEOF",
+])
+def test_a_placeholder_after_an_odd_run_of_backslashes_is_refused(template):
+    """That backslash would escape the reference's `$` and leave the value unquoted."""
+    result = fill(template, "prompt_file=P")
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "backslash" in result.stderr
+
+
+def test_a_placeholder_after_an_even_run_of_backslashes_gets_the_value_after_literal_backslashes(tmp_path):
+    (tmp_path / "glob-a").touch()
+    line = fill('printf "%s\\n" "a\\\\{prompt_file}" \\\\{prompt_file}', "prompt_file=P")
+    assert line.returncode == 0, line.stderr
+    result = subprocess.run(["bash", "-c", line.stdout], capture_output=True, text=True, cwd=tmp_path,
+                            env={**os.environ, "P": "x y glob-*"})
+    assert result.stdout == "a\\x y glob-*\n\\x y glob-*\n", line.stdout
+
+
+def test_a_backslash_before_an_unlisted_name_is_left_alone():
+    result = fill("echo \\{other} {prompt_file}", "prompt_file=P")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"echo \\{{other}} {REF_P}"
 
 
 @pytest.mark.parametrize("pairs", [[], ["prompt_file"], ["prompt_file=lower"], ["Bad=P"], ["a=P;x"]])
@@ -193,19 +224,24 @@ def test_a_failed_cd_into_the_checkout_stops_the_whole_template(tmp_path, gated)
     """The cd stands alone: a template that is a ;-list must not run its tail outside the checkout."""
     repo, scratch, env = gated
     marker = tmp_path / "ran-outside"
-    # A bash shim on PATH makes the agent command's cd into the checkout fail.
+    hit = tmp_path / "shim-hit"
+    # A bash shim on PATH makes the agent command's cd into the checkout fail, and records that it did.
     real_bash = shutil.which("bash")
     shim = tmp_path / "shim"
     shim.mkdir()
     (shim / "bash").write_text(
         f"#!{real_bash}\n"
-        'if [ "$1" = "-c" ] && [[ "$2" == *ADVERSARIAL_CHECKOUT* ]]; then set -- -c "cd() { return 1; }; $2"; fi\n'
+        'if [ "$1" = "-c" ] && [[ "$2" == *ADVERSARIAL_CHECKOUT* ]]; then\n'
+        f'  : > {shlex.quote(str(hit))}; set -- -c "cd() {{ return 1; }}; $2"\n'
+        "fi\n"
         f'exec {real_bash} "$@"\n'
     )
     (shim / "bash").chmod(0o755)
     run = pipeline(repo, "run", "sweep", "--scratch", str(scratch), "--timeout", "60",
-                   "--agent-cmd", f"set -o pipefail; touch {marker}", env={**env, "PATH": f"{shim}:{env['PATH']}"})
-    assert run.returncode != 0, run.stderr
+                   "--agent-cmd", f"set -o pipefail; touch {shlex.quote(str(marker))}",
+                   env={**env, "PATH": f"{shim}:{env['PATH']}"})
+    assert hit.exists(), "the shim never saw the agent command, so the cd failure was not exercised"
+    assert run.returncode == 15, run.stderr
     assert not marker.exists(), "the template ran on after its cd into the checkout failed"
 
 

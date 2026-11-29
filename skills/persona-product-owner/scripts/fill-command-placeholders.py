@@ -13,9 +13,14 @@ arrives as exactly that text, in one word, and cannot inject a command.
 The replacement is the same wherever the placeholder sits, so the template is never parsed: bash
 expands ${VAR+"${VAR}"} to the value as one unsplit, unglobbed word unquoted (`--file
 {prompt_file}`), inside double quotes (`"{prompt_file}"`, `out="{output_file}"`), inside $(...),
-backticks, a here-document or a ${...} default, and glued to other text. Like any shell variable it
-does not expand inside single quotes or $'...', so never put a placeholder there. Text that is not
-a listed placeholder, such as '{"permissions":...}' or ${HOME}, is printed unchanged.
+backticks, an unquoted here-document or a ${...} default, and glued to other text. Like any shell
+variable it does not expand inside single quotes, $'...' or a quoted here-document (<<'EOF'), so
+never put a placeholder there. Text that is not a listed placeholder, such as '{"permissions":...}'
+or ${HOME}, is printed unchanged.
+
+The one template refused (exit 2) is a listed placeholder right after an odd number of
+backslashes, such as "a\\{prompt_file}": that backslash would escape the `$` of the reference and
+leave the value unquoted. Write "a\\\\{prompt_file}" for a literal backslash before the value.
 """
 
 import re
@@ -25,12 +30,27 @@ NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 VAR_RE = re.compile(r"[A-Z_][A-Z0-9_]*")
 
 
+PLACEHOLDER_RE = re.compile(r"(\\*)\{([a-z][a-z0-9_]*)\}")
+
+
+class EscapedPlaceholder(ValueError):
+    pass
+
+
 def fill(template: str, names: dict[str, str]) -> str:
     def reference(m: re.Match) -> str:
-        var = names.get(m.group(1))
-        return m.group(0) if var is None else '${' + var + '+"${' + var + '}"}'
+        backslashes, name = m.group(1), m.group(2)
+        var = names.get(name)
+        if var is None:
+            return m.group(0)
+        if len(backslashes) % 2:
+            raise EscapedPlaceholder(
+                f"{{{name}}} follows a backslash, which would escape its `$`; "
+                "double the backslash or remove it"
+            )
+        return backslashes + '${' + var + '+"${' + var + '}"}'
 
-    return re.sub(r"\{([a-z][a-z0-9_]*)\}", reference, template)
+    return PLACEHOLDER_RE.sub(reference, template)
 
 
 def main(argv: list[str]) -> int:
@@ -44,7 +64,12 @@ def main(argv: list[str]) -> int:
     if not names:
         print("fill-command-placeholders: name at least one NAME=VAR", file=sys.stderr)
         return 2
-    sys.stdout.write(fill(sys.stdin.read(), names))
+    try:
+        filled = fill(sys.stdin.read(), names)
+    except EscapedPlaceholder as e:
+        print(f"fill-command-placeholders: {e}", file=sys.stderr)
+        return 2
+    sys.stdout.write(filled)
     return 0
 
 
