@@ -32,8 +32,8 @@
 # (if absent, the command's stdout is the batch result). Each value is exported to the command
 # (BATCHED_REVIEW_PROMPT_FILE, BATCHED_REVIEW_OUTPUT_FILE) and the placeholder becomes a reference to
 # it (scripts/fill-command-placeholders.py), so a placeholder may stand unquoted or inside double
-# quotes and a path is never parsed as shell code. A placeholder inside single quotes or a ${...}
-# expansion, or a template whose quotes never close, is refused (exit 2). It runs in an empty scratch directory with
+# quotes and a path is never parsed as shell code; like any variable it does not expand inside
+# single quotes, so never put a placeholder there. It runs in an empty scratch directory with
 # the batch input on stdin, under a SIGKILL timeout. Read the prompt from stdin (for codex:
 # `codex exec ... -`) or from {prompt_file}; never expand it into argv (argv is visible to other
 # processes and one argument is capped at 128 KiB).
@@ -79,8 +79,8 @@ while [ $# -gt 0 ]; do
 done
 SCRIPT_DIR="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"   # the real directory, through any symlink
 # Prints template $1 with each listed placeholder replaced by a reference to the environment
-# variable holding its value; the remaining arguments are NAME=VAR pairs. Exits 2, naming the
-# reason, for a placeholder the shell would not expand or a template whose quoting never closes.
+# variable holding its value; the remaining arguments are NAME=VAR pairs. Fails only when the
+# helper cannot run or a pair is malformed.
 fill_template() {
   local t="$1"; shift
   python3 -I "$SCRIPT_DIR/fill-command-placeholders.py" "$@" <<< "$t"
@@ -193,12 +193,12 @@ run_batch() {  # $1 = input file -> model output on stdout
   # Each placeholder becomes a reference to the exported variable holding its value, so no path is
   # ever parsed as shell code, quoted or not in the template.
   if [[ "$AGENT_CMD" == *"{output_file}"* ]]; then
-    line="$(fill_template "$AGENT_CMD" prompt_file=BATCHED_REVIEW_PROMPT_FILE output_file=BATCHED_REVIEW_OUTPUT_FILE)" || return 0
+    line="$(fill_template "$AGENT_CMD" prompt_file=BATCHED_REVIEW_PROMPT_FILE output_file=BATCHED_REVIEW_OUTPUT_FILE 2> "$SANDBOX_DIR/stderr.txt")" || return 1
     (cd "$SANDBOX_DIR/cwd" && BATCHED_REVIEW_PROMPT_FILE="$1" BATCHED_REVIEW_OUTPUT_FILE="$SANDBOX_DIR/out.txt" \
       timeout -s KILL "${BATCH_TIMEOUT}s" bash -c "$line" < "$1" > /dev/null 2> "$SANDBOX_DIR/stderr.txt")
     cat "$SANDBOX_DIR/out.txt" 2>/dev/null || true
   else
-    line="$(fill_template "$AGENT_CMD" prompt_file=BATCHED_REVIEW_PROMPT_FILE)" || return 0
+    line="$(fill_template "$AGENT_CMD" prompt_file=BATCHED_REVIEW_PROMPT_FILE 2> "$SANDBOX_DIR/stderr.txt")" || return 1
     (cd "$SANDBOX_DIR/cwd" && BATCHED_REVIEW_PROMPT_FILE="$1" \
       timeout -s KILL "${BATCH_TIMEOUT}s" bash -c "$line" < "$1" 2> "$SANDBOX_DIR/stderr.txt")
   fi

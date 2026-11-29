@@ -316,8 +316,8 @@
 # probe, so an id containing a space, an ampersand or a quote stays one word whether the template
 # writes {model} or "{model}". A template without {model} or ADVERSARIAL_PROBE_MODEL is refused
 # (exit 2). That check is a lint on the text, not proof that the template queries the provider: a
-# placeholder after an unquoted '#' is not expanded, and one inside single quotes is refused. Keep
-# the probe a real call. It runs under
+# placeholder after an unquoted '#' or inside single quotes is not expanded, so it does not count.
+# Keep the probe a real call. It runs under
 # its own --probe-timeout (ADVERSARIAL_PROBE_TIMEOUT, 30 seconds, never past the phase deadline),
 # with stdin from /dev/null, in a fresh empty directory under the run's scratch directory - never
 # inside the checkout under review. A configured probe that exits non-zero, prints a provider error (rate
@@ -384,9 +384,8 @@
 # ADVERSARIAL_OUTPUT_FILE, ADVERSARIAL_CHECKOUT) and the placeholder becomes a reference to it
 # (scripts/fill-command-placeholders.py), so the value is never parsed as shell code: a placeholder
 # may stand unquoted (`--file {prompt_file}`) or inside double quotes (`out="{output_file}"`), and a
-# path with a space, a quote, `$`, a backtick, a backslash or `;` stays one literal word. A
-# placeholder inside single quotes or a ${...} expansion, or a template whose quotes never close, is
-# refused (exit 2). If the template has no {output_file}, its stdout becomes the artifact. The command's stdin is the dossier, and it runs under a SIGKILL timeout.
+# path with a space, a quote, `$`, a backtick, a backslash or `;` stays one literal word. Like any
+# variable it does not expand inside single quotes, so never put a placeholder there. If the template has no {output_file}, its stdout becomes the artifact. The command's stdin is the dossier, and it runs under a SIGKILL timeout.
 # Read the prompt from stdin (for codex: `codex exec ... -`) or from {prompt_file}; never expand
 # its contents into argv (argv is visible to other processes and one argument is capped at 128 KiB).
 #
@@ -459,8 +458,8 @@ probe_names_model() {
   return 1
 }
 # Prints template $1 with each listed placeholder replaced by a reference to the environment
-# variable holding its value; the remaining arguments are NAME=VAR pairs. Exits 2, naming the
-# reason, for a placeholder the shell would not expand or a template whose quoting never closes.
+# variable holding its value; the remaining arguments are NAME=VAR pairs. Fails only when the
+# helper cannot run or a pair is malformed.
 fill_template() {
   local t="$1"; shift
   python3 -I "$SCRIPT_DIR/fill-command-placeholders.py" "$@" <<< "$t"
@@ -2299,17 +2298,18 @@ availability_probe() {  # $1 phase, $2 phase deadline ($SECONDS at expiry): sets
   limit="$PROBE_TIMEOUT"
   if [ "$remaining" -lt "$limit" ]; then limit="$remaining"; phase_bound=1; fi
   [ "$limit" -lt 0 ] && limit=0
-  probedir="$(mktemp -d -p "$SCRATCH" "probe.$phase_name.XXXXXX")" \
-    || fail_phase 2 "could not create a probe directory under the run's scratch directory ($SCRATCH)"
-  out="$RUN_DIR/$(state_key "$phase_name")-probe.log"
-  : > "$out"
   # {model} expands to the model's value through its environment variable, so no quoting of the id
   # can be lost in the substitution and any id (a space, an ampersand, a quote) stays one word.
   line="$(fill_template "$PROBE_CMD" model=ADVERSARIAL_PROBE_MODEL)" \
     || fail_phase 2 "the --probe-cmd template could not be filled (see the reason above)"
+  probedir="$(mktemp -d -p "$SCRATCH" "probe.$phase_name.XXXXXX")" \
+    || fail_phase 2 "could not create a probe directory under the run's scratch directory ($SCRATCH)"
+  out="$RUN_DIR/$(state_key "$phase_name")-probe.log"
+  : > "$out"
   # stdin is /dev/null, and the working directory is a fresh empty directory under the run's
-  # scratch directory - never the checkout under review.
-  line="cd $(printf '%q' "$probedir") && ${line}"
+  # scratch directory - never the checkout under review. The cd stands alone on its line, so a
+  # failed cd stops the probe instead of guarding only the template's first command.
+  line="cd -- $(printf '%q' "$probedir") || exit 1"$'\n'"${line}"
   availability_state="availability check: running"
   # The model reaches the probe through this variable, and {model} expands to it. Whether the
   # template actually exercises the provider is the template's job; this only guarantees the value
@@ -3436,8 +3436,10 @@ case "$cmd" in
     fi
     export ADVERSARIAL_SESSION_SCRATCH="${SESSION_SCRATCH:-$SCRATCH}"
     export ADVERSARIAL_PROMPT_FILE="$dossier" ADVERSARIAL_CHECKOUT="$checkout"
-    if [ "$result_out" = "$agentlog" ]; then export ADVERSARIAL_OUTPUT_FILE="$out"; fi
-    run_guarded "cd \"\$ADVERSARIAL_CHECKOUT\" && ${line}" "$remaining" "$dossier" "$result_out" "$errlog" "$phase"
+    if [ "$result_out" = "$agentlog" ]; then export ADVERSARIAL_OUTPUT_FILE="$out"; else unset ADVERSARIAL_OUTPUT_FILE; fi
+    # The cd stands alone on its line, so a failed cd stops the agent instead of guarding only the
+    # template's first command and running the rest in the primary checkout.
+    run_guarded "cd -- \"\$ADVERSARIAL_CHECKOUT\" || exit 1"$'\n'"${line}" "$remaining" "$dossier" "$result_out" "$errlog" "$phase"
     unset ADVERSARIAL_SESSION_SCRATCH ADVERSARIAL_PROMPT_FILE ADVERSARIAL_CHECKOUT ADVERSARIAL_OUTPUT_FILE
     if [[ "$AGENT_CMD" != *"{output_file}"* ]]; then
       cp -- "$out" "$agentlog" 2>/dev/null || true   # the agent's stdout is both the artifact and its log

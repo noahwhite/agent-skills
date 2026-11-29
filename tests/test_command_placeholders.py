@@ -1,14 +1,15 @@
 """A `command` template's placeholders are filled so any path reaches the command as one literal word.
 
 The pipeline and the batched reviewer fill {prompt_file}, {output_file}, {checkout} and the probe's
-{model} with a reference to an exported variable (shared/fill-command-placeholders.py), so a template
-may write a placeholder unquoted (`--file {prompt_file}`) or inside double quotes
-(`< "{prompt_file}"`, `out="{output_file}"`), and a value holding a space, a quote, `$`, a backtick, a
-backslash, `;` or a newline is never parsed as shell code. A placeholder the shell would not expand
-(single quotes, a ${...} expansion) or a template whose quoting never closes is refused, not guessed.
+{model} with ${VAR+"${VAR}"}, a reference to an exported variable (shared/fill-command-placeholders.py).
+That one replacement is right in every context bash expands it, so a template may write a placeholder
+unquoted (`--file {prompt_file}`), inside double quotes (`< "{prompt_file}"`, `out="{output_file}"`),
+inside $(...), backticks or a here-document, and a value holding a space, a quote, `$`, a backtick, a
+backslash, `;` or a newline is never parsed as shell code.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -47,41 +48,58 @@ def fill(template: str, *pairs: str) -> subprocess.CompletedProcess:
 
 # The helper itself.
 
+REF_P = '${P+"${P}"}'
+
+
 @pytest.mark.parametrize(("template", "expected"), [
-    ("cat {prompt_file}", 'cat "${P}"'),
-    ('cat "{prompt_file}"', 'cat "${P}"'),
-    ('out="{output_file}"', 'out="${O}"'),
-    ('cd "$HOME/{prompt_file}.d"', 'cd "$HOME/${P}.d"'),
-    ('x="$(dirname "{prompt_file}")"', 'x="$(dirname "${P}")"'),
-    ('x="$(dirname {prompt_file})"', 'x="$(dirname "${P}")"'),
-    ("x=$(cat {prompt_file})", 'x=$(cat "${P}")'),
-    ("x=`cat {prompt_file}`", 'x=`cat "${P}"`'),
-    ("""agy --settings '{"permissions":{}}' < "{prompt_file}\"""", """agy --settings '{"permissions":{}}' < "${P}\""""),
-    ("echo ${HOME} {unknown}", "echo ${HOME} {unknown}"),
-    ("run {prompt_file} # see {prompt_file}", 'run "${P}" # see {prompt_file}'),
-    ("echo a#{prompt_file}", 'echo a#"${P}"'),
-    ("echo \\'{prompt_file}", "echo \\'\"${P}\""),
-    ("case x in a) cat {prompt_file} ;; esac", 'case x in a) cat "${P}" ;; esac'),
+    ("cat {prompt_file}", f"cat {REF_P}"),
+    ('cat "{prompt_file}" > {output_file}', f'cat "{REF_P}" > ${{O+"${{O}}"}}'),
+    ("""agy --settings '{"permissions":{}}' < "{prompt_file}\"""", f"""agy --settings '{{"permissions":{{}}}}' < "{REF_P}\""""),
+    ("echo ${HOME} {unknown} {Prompt_file}", "echo ${HOME} {unknown} {Prompt_file}"),
 ])
-def test_each_placeholder_becomes_a_reference_quoted_for_its_context(template, expected):
+def test_each_listed_placeholder_becomes_the_same_reference_and_other_text_is_unchanged(template, expected):
     result = fill(template, "prompt_file=P", "output_file=O")
     assert result.returncode == 0, result.stderr
     assert result.stdout == expected
 
 
-@pytest.mark.parametrize(("template", "reason"), [
-    ("cat '{prompt_file}'", "single quotes"),
-    ("cat $'x{prompt_file}'", "single quotes"),
-    ("cat ${X:-{prompt_file}}", "${...} expansion"),
-    ('cat "{prompt_file}', "never closed"),
-    ("cat 'x {prompt_file}", "never closed"),
-    ("x=$(cat {prompt_file}", "never closed"),
-])
-def test_a_placeholder_the_shell_would_not_expand_is_refused(template, reason):
-    result = fill(template, "prompt_file=P")
-    assert result.returncode == 2
-    assert reason in result.stderr
-    assert result.stdout == ""
+# Every context a template may put a placeholder in. Each prints the value it received as one
+# argument per line, so a split, a glob, a lost character or an executed value shows. The value
+# under test is NASTY plus a glob, so word splitting and pathname expansion would both change it.
+CONTEXTS = [
+    "printf '%s\\n' {prompt_file}",
+    "printf '%s\\n' \"{prompt_file}\"",
+    "x={prompt_file}; printf '%s\\n' \"$x\"",
+    "x=\"{prompt_file}\"; printf '%s\\n' \"$x\"",
+    "printf '%s\\n' \"$(printf '%s' {prompt_file})\"",
+    "printf '%s\\n' \"$(printf '%s' \"{prompt_file}\")\"",
+    "a=/x; printf '%s\\n' \"$(case \"$a\" in /*) printf '%s' {prompt_file} ;; esac)\"",
+    "printf '%s\\n' \"`printf '%s' \\\"{prompt_file}\\\"`\"",
+    "x=`printf '%s' {prompt_file}`; printf '%s\\n' \"$x\"",
+    "cat <<EOF\n{prompt_file}\nEOF",
+    "cat <<EOF >/dev/null\n\"\nEOF\nprintf '%s\\n' {prompt_file}",
+    "printf '%s\\n' \"${UNSET_X:-{prompt_file}}\"",
+    "printf '%s\\n' ${UNSET_X:-{prompt_file}}",
+    "printf '%s\\n' x$(printf '')#{prompt_file} | cut -c3-",
+    "printf '%s\\n' pre{prompt_file} | cut -c4-",
+]
+
+
+@pytest.mark.parametrize("template", CONTEXTS)
+def test_a_placeholder_in_any_expanding_context_arrives_as_the_exact_value_in_one_word(tmp_path, template):
+    pwn = tmp_path / "pwned"
+    (tmp_path / "glob-a").touch()
+    (tmp_path / "glob-b").touch()
+    value = NASTY.replace("\n", " ") + " glob-*"
+    line = fill(template, "prompt_file=P")
+    assert line.returncode == 0, line.stderr
+    result = subprocess.run(
+        ["bash", "-c", line.stdout], capture_output=True, text=True, cwd=tmp_path,
+        env={**os.environ, "P": value, "PWN": str(pwn)},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == value + "\n", line.stdout
+    assert not pwn.exists(), "a value was executed as shell code"
 
 
 @pytest.mark.parametrize("pairs", [[], ["prompt_file"], ["prompt_file=lower"], ["Bad=P"], ["a=P;x"]])
@@ -171,15 +189,24 @@ def test_the_pipeline_fills_quoted_and_unquoted_templates_under_any_path(tmp_pat
     assert not (tmp_path / "pwned").exists(), "a path was executed as shell code"
 
 
-def test_the_pipeline_refuses_a_single_quoted_placeholder_before_any_agent_runs(tmp_path, gated):
+def test_a_failed_cd_into_the_checkout_stops_the_whole_template(tmp_path, gated):
+    """The cd stands alone: a template that is a ;-list must not run its tail outside the checkout."""
     repo, scratch, env = gated
-    marker = tmp_path / "ran"
+    marker = tmp_path / "ran-outside"
+    # A bash shim on PATH makes the agent command's cd into the checkout fail.
+    real_bash = shutil.which("bash")
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "bash").write_text(
+        f"#!{real_bash}\n"
+        'if [ "$1" = "-c" ] && [[ "$2" == *ADVERSARIAL_CHECKOUT* ]]; then set -- -c "cd() { return 1; }; $2"; fi\n'
+        f'exec {real_bash} "$@"\n'
+    )
+    (shim / "bash").chmod(0o755)
     run = pipeline(repo, "run", "sweep", "--scratch", str(scratch), "--timeout", "60",
-                   "--agent-cmd", f"touch {marker}; cat '{{prompt_file}}'", env=env)
-    assert run.returncode == 2, run.stderr
-    assert "single quotes" in run.stderr
-    assert not marker.exists()
-    assert not list(scratch.rglob("sweep-dossier.md")), "the template was refused only after the run began"
+                   "--agent-cmd", f"set -o pipefail; touch {marker}", env={**env, "PATH": f"{shim}:{env['PATH']}"})
+    assert run.returncode != 0, run.stderr
+    assert not marker.exists(), "the template ran on after its cd into the checkout failed"
 
 
 def test_the_probe_fills_a_quoted_model_placeholder_as_one_word(tmp_path, gated):
@@ -216,14 +243,3 @@ def test_the_batched_reviewer_fills_quoted_and_unquoted_templates_under_any_path
     report = (repo / ".git" / "batched-review" / "seat" / "report.md").read_text()
     assert "### VERDICT\nPASS" in report, report + run.stderr
     assert not (tmp_path / "pwned").exists(), "a path was executed as shell code"
-
-
-def test_the_batched_reviewer_refuses_a_single_quoted_placeholder(tmp_path):
-    repo = make_repo(tmp_path / "repo")
-    run = subprocess.run(
-        ["bash", str(BATCHED), "--base", "base", "--name", "seat", "--agent-cmd", "cat '{prompt_file}'"],
-        capture_output=True, text=True, cwd=repo, timeout=60, env=env_for(tmp_path),
-    )
-    assert run.returncode == 2
-    assert "single quotes" in run.stderr
-    assert not (repo / ".git" / "batched-review" / "seat").exists()

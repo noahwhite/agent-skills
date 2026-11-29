@@ -16,6 +16,7 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXAMPLE = yaml.safe_load((ROOT / "profile" / "example.yaml").read_text())
 REPO_PROFILE = yaml.safe_load((ROOT / ".agent-skills" / "profile.yaml").read_text())
+HELPER = ROOT / "shared" / "fill-command-placeholders.py"
 DENY = ["command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]
 AGY_SEATS = {"reviewer": ("review", "reviewer"), "hunter": ("review", "pre_pr", "hunter")}
 
@@ -75,27 +76,33 @@ def command(seat: str) -> str:
     return node["command"]
 
 
-def launch(seat: str, mode: str, tmp_path: pathlib.Path, brief: bool = True):
+def launch(seat: str, mode: str, tmp_path: pathlib.Path, brief: bool = True, stale_report: bool = False):
     assert shutil.which("jq"), "the agy seats need jq on PATH"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     stub = bin_dir / "agy"
     stub.write_text(STUB)
     stub.chmod(0o755)
-    checkout = tmp_path / "checkout"
+    # The checkout path carries a space, quotes and `$`, so a lost quote in the fill shows.
+    checkout = tmp_path / "check out \"q\" 'a' $HOME"
     checkout.mkdir()
     caller = tmp_path / "caller"
     caller.mkdir()
     if brief:
         (caller / "brief.md").write_text("Review this.\nSecond line.\n")
-    filled = (
-        command(seat)
-        .replace("{prompt_file}", "brief.md")
-        .replace("{output_file}", "out/report.md")
-        .replace("{checkout}", str(checkout))
+    if stale_report:
+        (caller / "out").mkdir()
+        (caller / "out" / "report.md").write_text("stale report from an earlier run\n")
+    # Filled exactly as the skills fill a seat: the helper, then the values in the environment.
+    fill = subprocess.run(
+        ["python3", "-I", str(HELPER), "prompt_file=AGENT_PROMPT_FILE", "output_file=AGENT_OUTPUT_FILE",
+         "checkout=AGENT_CHECKOUT"],
+        input=command(seat), capture_output=True, text=True, check=True,
     )
     env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-               STUB_LOG=str(tmp_path / "stub.json"), STUB_MODE=mode)
+               STUB_LOG=str(tmp_path / "stub.json"), STUB_MODE=mode,
+               AGENT_PROMPT_FILE="brief.md", AGENT_OUTPUT_FILE="out/report.md", AGENT_CHECKOUT=str(checkout))
+    filled = fill.stdout
     result = subprocess.run(["bash", "-c", filled], cwd=caller, env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, timeout=60)
     log = tmp_path / "stub.json"
@@ -139,7 +146,7 @@ def test_agy_seat_passes_the_brief_on_stdin_and_writes_the_response(seat, tmp_pa
 )
 @pytest.mark.parametrize("seat", sorted(AGY_SEATS))
 def test_agy_seat_fails_without_a_report_unless_the_result_succeeded(seat, mode, tmp_path):
-    result, _, report, _, _ = launch(seat, mode, tmp_path)
+    result, _, report, _, _ = launch(seat, mode, tmp_path, stale_report=True)
     assert result.returncode != 0
     assert "stub-agy-stderr" in result.stderr
     assert not report.exists()

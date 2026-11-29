@@ -96,7 +96,7 @@ Launching a phase depends on the profile agent's `runtime`:
 
 - `command`, `codex` or `opencode`: build a command template from the agent definition and pass it as `--agent-cmd` to `run <phase>`.
   Placeholders: `{prompt_file}` (the dossier), `{output_file}` (the artifact), `{checkout}` (the phase's throwaway worktree).
-  The script fills them as the shell-launched agents rule in [references/runtimes.md](references/runtimes.md) sets, from `ADVERSARIAL_PROMPT_FILE`, `ADVERSARIAL_OUTPUT_FILE` and `ADVERSARIAL_CHECKOUT`, so a placeholder may stand unquoted or inside double quotes; one inside single quotes is refused with exit 2 before the phase starts.
+  The script fills them as the shell-launched agents rule in [references/runtimes.md](references/runtimes.md) sets, from `ADVERSARIAL_PROMPT_FILE`, `ADVERSARIAL_OUTPUT_FILE` and `ADVERSARIAL_CHECKOUT`, so a placeholder may stand unquoted or inside double quotes; like any shell variable it does not expand inside single quotes, so never put one there.
   The command's stdin is the dossier.
   For `runtime: command`, the agent's `command` already is the template.
   For `runtime: codex`, read the prompt from stdin with `-`: `codex exec -m <model> -s read-only --cd {checkout} -o {output_file} -` for the sweep and arbitration; the hunter writes in its checkout, so it uses `codex exec -m <model> -s workspace-write --cd {checkout} -o {output_file} -`.

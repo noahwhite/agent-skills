@@ -633,7 +633,7 @@
         },
         "command": {
           "type": "string",
-          "description": "Required when runtime is command: the command line, with {model}, {effort}, {prompt_file}, {output_file} and {session_title} placeholders, each written unquoted or inside double quotes, never inside single quotes. The skill fills them only with values that pass its allowlist checks, and runs the command only after the user confirms the profile is trusted."
+          "description": "Required when runtime is command: the command line, with {model}, {effort}, {prompt_file}, {output_file} and {session_title} placeholders, each written inside a double-quoted word (the schema checks it). The skill fills them only with values that pass its allowlist checks, and runs the command only after the user confirms the profile is trusted."
         }
       },
       "allOf": [
