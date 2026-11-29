@@ -70,15 +70,17 @@ review:
   # stops agy's server-side web search, so the brief, diff included, can reach the search
   # provider, and the rules match tool names, so check them again after an agy upgrade. The brief
   # file goes in on stdin and agy prints one JSON result; the report is its response, taken only
-  # when its status is SUCCESS and the response is non-empty, and `jq -e` fails the seat on
-  # anything else, including the non-JSON error agy prints for an empty stdin. Run it from inside
-  # a throwaway worktree of the PR head: agy's workspace is its working directory.
+  # when the output is exactly one object whose status is SUCCESS and whose response is
+  # non-empty, and jq fails the seat on anything else, including the non-JSON error agy prints
+  # for an empty stdin. stderr is redirected before stdin, so a missing brief still creates the
+  # error file the failure path prints. Run it from inside a throwaway worktree of the PR head:
+  # agy's workspace is its working directory.
   reviewer:
     name: Gemini 4 Neon High
     runtime: command
     model: gemini-4-neon-high
     command: >-
-      set -o pipefail; out="{output_file}"; case "$out" in /*) ;; *) out="$PWD/$out" ;; esac; mkdir -p "$(dirname "$out")" || exit 1; rm -f -- "$out" || exit 1; d="$(mktemp -d)" || exit 1; agy --model gemini-4-neon-high --dangerously-skip-permissions --settings '{"permissions":{"deny":["command(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}' --output-format json < "{prompt_file}" 2> "$d/err" | jq -er 'select(.status == "SUCCESS" and ((.response // "") | test("\\S"))) | .response' > "$d/report"; rc=$?; if [ $rc -eq 0 ]; then mv "$d/report" "$out" || rc=1; else cat "$d/err" >&2; fi; rm -rf "$d"; exit $rc
+      set -o pipefail; out="{output_file}"; case "$out" in /*) ;; *) out="$PWD/$out" ;; esac; mkdir -p "$(dirname "$out")" || exit 1; rm -f -- "$out" || exit 1; d="$(mktemp -d)" || exit 1; agy --model gemini-4-neon-high --dangerously-skip-permissions --settings '{"permissions":{"deny":["command(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}' --output-format json 2> "$d/err" < "{prompt_file}" | jq -rs 'if length == 1 and .[0].status == "SUCCESS" and ((.[0].response // "") | test("\\S")) then .[0].response else error("no successful agy result") end' > "$d/report"; rc=$?; if [ $rc -eq 0 ]; then mv "$d/report" "$out" || rc=1; else cat "$d/err" >&2; fi; rm -rf "$d"; exit $rc
   adjudicator:
     name: DeepSeek V4.1 Flash
     runtime: opencode
@@ -119,7 +121,7 @@ review:
       runtime: command
       model: gemini-4-neon-high
       command: >-
-        set -o pipefail; out="{output_file}"; case "$out" in /*) ;; *) out="$PWD/$out" ;; esac; mkdir -p "$(dirname "$out")" || exit 1; rm -f -- "$out" || exit 1; d="$(mktemp -d)" || exit 1; (cd "{checkout}" && agy --model gemini-4-neon-high --dangerously-skip-permissions --output-format json) < "{prompt_file}" 2> "$d/err" | jq -er 'select(.status == "SUCCESS" and ((.response // "") | test("\\S"))) | .response' > "$d/report"; rc=$?; if [ $rc -eq 0 ]; then mv "$d/report" "$out" || rc=1; else cat "$d/err" >&2; fi; rm -rf "$d"; exit $rc
+        set -o pipefail; out="{output_file}"; case "$out" in /*) ;; *) out="$PWD/$out" ;; esac; mkdir -p "$(dirname "$out")" || exit 1; rm -f -- "$out" || exit 1; d="$(mktemp -d)" || exit 1; (cd "{checkout}" && agy --model gemini-4-neon-high --dangerously-skip-permissions --output-format json) 2> "$d/err" < "{prompt_file}" | jq -rs 'if length == 1 and .[0].status == "SUCCESS" and ((.[0].response // "") | test("\\S")) then .[0].response else error("no successful agy result") end' > "$d/report"; rc=$?; if [ $rc -eq 0 ]; then mv "$d/report" "$out" || rc=1; else cat "$d/err" >&2; fi; rm -rf "$d"; exit $rc
     # The arbiter must be a different agent from the one implementing the story.
     arbiter:
       name: Claude arbiter

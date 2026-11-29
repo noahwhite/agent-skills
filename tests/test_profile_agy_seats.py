@@ -24,15 +24,27 @@ import json, os, pathlib, sys
 log = pathlib.Path(os.environ["STUB_LOG"])
 log.write_text(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "stdin": sys.stdin.read()}))
 mode = os.environ["STUB_MODE"]
-if mode == "success":
-    print(json.dumps({"status": "SUCCESS", "response": "REVIEW-RAN: yes\nreport body"}))
-elif mode == "error":
-    print(json.dumps({"status": "ERROR", "error": "unknown model"}))
-    sys.exit(1)
-elif mode == "blank":
-    print(json.dumps({"status": "SUCCESS", "response": "  \n"}))
-elif mode == "not-json":
+print("stub-agy-stderr", file=sys.stderr)
+ok = {"status": "SUCCESS", "response": "REVIEW-RAN: yes\nreport body"}
+bad = {"status": "ERROR", "error": "unknown model"}
+outputs = {
+    "success": ([ok], 0),
+    "error-exit-1": ([bad], 1),
+    "error-exit-0": ([bad], 0),
+    "blank-response": ([{"status": "SUCCESS", "response": "  \n"}], 0),
+    "no-response-key": ([{"status": "SUCCESS"}], 0),
+    "no-output": ([], 0),
+    "success-then-error": ([ok, bad], 0),
+    "two-successes": ([ok, ok], 0),
+    "success-non-zero-exit": ([ok], 3),
+}
+if mode == "not-json":
     print("Error: stdin is not a terminal")
+    sys.exit(0)
+objects, code = outputs[mode]
+for obj in objects:
+    print(json.dumps(obj))
+sys.exit(code)
 """
 
 
@@ -109,9 +121,23 @@ def test_agy_seat_passes_the_brief_on_stdin_and_writes_the_response(seat, tmp_pa
         assert seen["cwd"] == str(checkout)
 
 
-@pytest.mark.parametrize("mode", ["error", "blank", "not-json"])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "error-exit-1",
+        "error-exit-0",
+        "blank-response",
+        "no-response-key",
+        "no-output",
+        "not-json",
+        "success-then-error",
+        "two-successes",
+        "success-non-zero-exit",
+    ],
+)
 @pytest.mark.parametrize("seat", sorted(AGY_SEATS))
 def test_agy_seat_fails_without_a_report_unless_the_result_succeeded(seat, mode, tmp_path):
     result, _, report, _, _ = launch(seat, mode, tmp_path)
     assert result.returncode != 0
+    assert "stub-agy-stderr" in result.stderr
     assert not report.exists()
