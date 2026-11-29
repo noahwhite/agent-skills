@@ -96,6 +96,7 @@ Launching a phase depends on the profile agent's `runtime`:
 
 - `command`, `codex` or `opencode`: build a command template from the agent definition and pass it as `--agent-cmd` to `run <phase>`.
   Placeholders: `{prompt_file}` (the dossier), `{output_file}` (the artifact), `{checkout}` (the phase's throwaway worktree).
+  The script fills them as the shell-launched agents rule in [references/runtimes.md](references/runtimes.md) sets, from `ADVERSARIAL_PROMPT_FILE`, `ADVERSARIAL_OUTPUT_FILE` and `ADVERSARIAL_CHECKOUT`, so a placeholder may stand unquoted or inside double quotes; like any shell variable it does not expand inside single quotes, so never put one there.
   The command's stdin is the dossier.
   For `runtime: command`, the agent's `command` already is the template.
   For `runtime: codex`, read the prompt from stdin with `-`: `codex exec -m <model> -s read-only --cd {checkout} -o {output_file} -` for the sweep and arbitration; the hunter writes in its checkout, so it uses `codex exec -m <model> -s workspace-write --cd {checkout} -o {output_file} -`.
@@ -125,8 +126,8 @@ The script never resolves one: it echoes the id it was handed, and names it in i
 
 `--probe-cmd TEMPLATE` (`ADVERSARIAL_PROBE_CMD`) is an optional availability check spent before any agent budget.
 `run` performs it; `dossier` and `record` say they do not, and never pretend to have probed.
-Its only placeholder is `{model}`, which expands to `"$ADVERSARIAL_PROBE_MODEL"` (the model id exported to the probe), so do not quote the placeholder inside the template; a `run` template that names the model through neither `{model}` nor `ADVERSARIAL_PROBE_MODEL` is refused with exit 2.
-An unquoted placeholder always arrives as one word; quoting it again can split an id that contains a space, and a commented-out placeholder is not detected. Whether the template actually exercises the provider is the template's job, so keep the probe a real call.
+Its only placeholder is `{model}`, filled like the `--agent-cmd` placeholders from `ADVERSARIAL_PROBE_MODEL` (the model id exported to the probe), so `{model}` and `"{model}"` both arrive as one word whatever the id holds; a `run` template that names the model through neither `{model}` nor `ADVERSARIAL_PROBE_MODEL` where the shell expands it is refused with exit 2, and a `{model}` inside single quotes stays literal text, so never put one there.
+A commented-out placeholder is not detected. Whether the template actually exercises the provider is the template's job, so keep the probe a real call.
 It runs with stdin from `/dev/null` in a fresh empty directory under the run's scratch directory, never in the checkout under review, under its own `--probe-timeout` (`ADVERSARIAL_PROBE_TIMEOUT`, default 30 seconds).
 A probe that exits non-zero, prints a provider error (rate limit, authentication, quota exhaustion, unavailable or unknown model), or outlives its own `--probe-timeout` fails the phase with exit 20 before the dossier is built and before any agent command runs; when the phase deadline is what expired first the phase exits 19 instead, as a timeout kill.
 The message names the phase, the model id supplied, the probe's exit code (or the timeout) and the probe's output tail.

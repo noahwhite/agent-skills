@@ -123,7 +123,8 @@ SEAT_LAUNCH_SAFETY = (
     "each file path must match `^/[A-Za-z0-9._/-]+$`",
     "A value that fails its check stops the skill before that launch: say which value and why; never escape, "
     "trim or rewrite it.",
-    "Fill each value inside the double quotes the `command` template puts around its placeholder",
+    "Fill a `command` template by the shell-launched agents rule, with `model=AGENT_MODEL effort=AGENT_EFFORT "
+    "prompt_file=AGENT_PROMPT_FILE output_file=AGENT_OUTPUT_FILE session_title=AGENT_SESSION_TITLE`",
     "and the user has not confirmed in this conversation that the selected profile is trusted, show the user "
     "the profile path and each such seat's `command` text and ask once whether to run them.",
     "A yes covers every launch of those seats, with that `command` text unchanged, for the rest of the run; a "

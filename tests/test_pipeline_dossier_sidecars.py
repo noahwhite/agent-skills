@@ -14,6 +14,7 @@ flows: `run`, and `dossier` followed by `record`.
 """
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -380,8 +381,12 @@ def test_an_unwritable_sidecar_record_warns_even_with_no_excluded_lines(gate, fl
     """The arbitrate record has no excluded lines; a failed write of it must still warn."""
     for phase in ("sweep", "hunt"):
         complete(gate, flow, phase)
-    # The arbitrate dossier embeds no diff, so python3 runs only for its sidecar record.
-    env = fake_bin_env(gate, "python3", "exit 1\n")
+    # The arbitrate dossier embeds no diff, so python3 runs only for its sidecar record and for
+    # filling the agent command's placeholders, which this fake passes to the real interpreter.
+    real = shutil.which("python3")
+    env = fake_bin_env(
+        gate, "python3", f'case "$*" in *fill-command-placeholders.py*) exec {real!r} "$@" ;; esac\nexit 1\n',
+    )
     if flow == "run":
         result = run_phase(gate, "arbitrate", env=env)
     else:

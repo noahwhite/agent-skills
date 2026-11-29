@@ -29,7 +29,12 @@
 # line; the profile stays the audited source of a seat's state.
 #
 # TEMPLATE is a shell command with {prompt_file} (the batch input) and optionally {output_file}
-# (if absent, the command's stdout is the batch result). It runs in an empty scratch directory with
+# (if absent, the command's stdout is the batch result). Each value is exported to the command
+# (BATCHED_REVIEW_PROMPT_FILE, BATCHED_REVIEW_OUTPUT_FILE) and the placeholder becomes a reference to
+# it (scripts/fill-command-placeholders.py), so a placeholder may stand unquoted or inside double
+# quotes and a path is never parsed as shell code; like any variable it does not expand inside
+# single quotes, so never put a placeholder there; the helper refuses one right after a backslash.
+# It runs in an empty scratch directory with
 # the batch input on stdin, under a SIGKILL timeout. Read the prompt from stdin (for codex:
 # `codex exec ... -`) or from {prompt_file}; never expand it into argv (argv is visible to other
 # processes and one argument is capped at 128 KiB).
@@ -73,6 +78,14 @@ while [ $# -gt 0 ]; do
     *) echo "ERROR: unknown option $1" >&2; usage ;;
   esac
 done
+SCRIPT_DIR="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"   # the real directory, through any symlink
+# Prints template $1 with each listed placeholder replaced by a reference to the environment
+# variable holding its value; the remaining arguments are NAME=VAR pairs. Fails when the helper
+# cannot run, a pair is malformed, or a listed placeholder follows a backslash.
+fill_template() {
+  local t="$1"; shift
+  python3 -I "$SCRIPT_DIR/fill-command-placeholders.py" "$@" <<< "$t"
+}
 [[ "$NAME" =~ ^[A-Za-z0-9._-]+$ ]] && [ "$NAME" != "." ] && [ "$NAME" != ".." ] \
   || { echo "ERROR: --name must be [A-Za-z0-9._-]+, and not '.' or '..'" >&2; exit 2; }
 case "$ENABLED" in
@@ -110,6 +123,8 @@ if [ "$ENABLED" = "false" ]; then
 fi
 [ -n "$BASE" ] || { echo "ERROR: --base is required (origin/<integration branch> after a fetch)." >&2; exit 2; }
 [ -n "$AGENT_CMD" ] || { echo "ERROR: --agent-cmd is required (built from the optional reviewer's profile entry)." >&2; exit 2; }
+fill_template "$AGENT_CMD" prompt_file=BATCHED_REVIEW_PROMPT_FILE output_file=BATCHED_REVIEW_OUTPUT_FILE > /dev/null \
+  || { echo "ERROR: --agent-cmd cannot be filled (see the reason above)." >&2; exit 2; }
 
 # The target repository: --repo, else the current directory. Never this script's location.
 if [ -n "$REPO" ]; then
@@ -174,17 +189,19 @@ or
 EOF
 
 run_batch() {  # $1 = input file -> model output on stdout
-  local q_in q_out line
-  q_in="$(printf '%q' "$1")"
-  q_out="$(printf '%q' "$SANDBOX_DIR/out.txt")"
-  line="${AGENT_CMD//\{prompt_file\}/$q_in}"
+  local line
   rm -f "$SANDBOX_DIR/out.txt"
+  # Each placeholder becomes a reference to the exported variable holding its value, so no path is
+  # ever parsed as shell code, quoted or not in the template.
   if [[ "$AGENT_CMD" == *"{output_file}"* ]]; then
-    line="${line//\{output_file\}/$q_out}"
-    (cd "$SANDBOX_DIR/cwd" && timeout -s KILL "${BATCH_TIMEOUT}s" bash -c "$line" < "$1" > /dev/null 2> "$SANDBOX_DIR/stderr.txt")
+    line="$(fill_template "$AGENT_CMD" prompt_file=BATCHED_REVIEW_PROMPT_FILE output_file=BATCHED_REVIEW_OUTPUT_FILE 2> "$SANDBOX_DIR/stderr.txt")" || return 1
+    (cd "$SANDBOX_DIR/cwd" && BATCHED_REVIEW_PROMPT_FILE="$1" BATCHED_REVIEW_OUTPUT_FILE="$SANDBOX_DIR/out.txt" \
+      timeout -s KILL "${BATCH_TIMEOUT}s" bash -c "$line" < "$1" > /dev/null 2> "$SANDBOX_DIR/stderr.txt")
     cat "$SANDBOX_DIR/out.txt" 2>/dev/null || true
   else
-    (cd "$SANDBOX_DIR/cwd" && timeout -s KILL "${BATCH_TIMEOUT}s" bash -c "$line" < "$1" 2> "$SANDBOX_DIR/stderr.txt")
+    line="$(fill_template "$AGENT_CMD" prompt_file=BATCHED_REVIEW_PROMPT_FILE 2> "$SANDBOX_DIR/stderr.txt")" || return 1
+    (cd "$SANDBOX_DIR/cwd" && BATCHED_REVIEW_PROMPT_FILE="$1" \
+      timeout -s KILL "${BATCH_TIMEOUT}s" bash -c "$line" < "$1" 2> "$SANDBOX_DIR/stderr.txt")
   fi
 }
 
@@ -192,8 +209,9 @@ run_batch() {  # $1 = input file -> model output on stdout
 # Prints "ok <fail count>" only when every requested file has exactly one PASS or FAIL verdict under its
 # own "### FILE: <path>" heading and nothing else claims a verdict; otherwise "bad <reason>".
 check_verdicts() {
-  awk -v req="$2" '
-    BEGIN { while ((getline l < req) > 0) want[l] = 1 }
+  # The list's path goes through ENVIRON, not -v, which would process backslash escapes in it.
+  BATCHED_REVIEW_REQUESTED="$2" awk '
+    BEGIN { req = ENVIRON["BATCHED_REVIEW_REQUESTED"]; while ((getline l < req) > 0) want[l] = 1 }
     { sub(/\r$/, ""); sub(/[ \t]+$/, "") }
     /^### FILE VERDICT:/ {
       v = $0; sub(/^### FILE VERDICT:[ \t]*/, "", v)

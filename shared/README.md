@@ -4,7 +4,7 @@ This directory is the single source for the capability files that skills compose
 A skill links a capability through its vendored `references/<name>.md` copy.
 `scripts/vendor_shared.py` writes those copies from the files below, using the capability list in `skills.json` plus every capability a vendored file cites as `references/<name>.md`.
 A capability listed here may wait for a later slice to compose it.
-Four of the directory's non-Markdown files are `resolve-model-role.py`, the model-role resolver (`profile.md`, Resolve a model role), `select-path.py`, the run-path selector (`engineering-workflow` step 1, Select the path), `resolve-full-suite.py`, the full-suite option resolver (`adversarial-review-pipeline`, Phase 0), and `todo-enforce.py`, the Claude Code todo enforcer hook (the repository README, Todo enforcer hook); each is vendored into a skill's `scripts/` when `skills.json` lists it under `executables`.
+Five of the directory's non-Markdown files are `resolve-model-role.py`, the model-role resolver (`profile.md`, Resolve a model role), `select-path.py`, the run-path selector (`engineering-workflow` step 1, Select the path), `resolve-full-suite.py`, the full-suite option resolver (`adversarial-review-pipeline`, Phase 0), `fill-command-placeholders.py`, the `command` template filler (`runtimes.md`, Shell-launched agents), and `todo-enforce.py`, the Claude Code todo enforcer hook (the repository README, Todo enforcer hook); each is vendored into a skill's `scripts/` when `skills.json` lists it under `executables`.
 
 ## Files
 
@@ -12,6 +12,7 @@ Four of the directory's non-Markdown files are `resolve-model-role.py`, the mode
 |---|---|
 | `code-review.md` | The review of record, optional reviewers, finding handling, and watching the PR. |
 | `engineering-practice.md` | Diagnosis, TDD, durable fixes, test quality, and retiring a memory note once its rule moves into a skill. |
+| `fill-command-placeholders.py` | The `command` template filler that every skill launching a shell-launched agent calls. |
 | `github.md` | Git, branch, worktree, PR, merge, promotion, commit signing, and attribution. |
 | `infra-deploy.md` | Infrastructure as code, CI/CD, deploys, host operations, and incidents. |
 | `linear.md` | Story and epic lifecycle, triage, estimation, and scope. |

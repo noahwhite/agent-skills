@@ -109,48 +109,74 @@
   "executables": {
     "adversarial-review-pipeline": [
       "check-signing-key.sh",
+      "fill-command-placeholders.py",
       "resolve-full-suite.py"
     ],
     "cleanup": [
-      "check-signing-key.sh"
+      "check-signing-key.sh",
+      "fill-command-placeholders.py"
     ],
     "engineering-workflow": [
       "check-signing-key.sh",
+      "fill-command-placeholders.py",
       "select-path.py"
     ],
     "linear-bug": [
-      "check-signing-key.sh"
+      "check-signing-key.sh",
+      "fill-command-placeholders.py"
+    ],
+    "linear-epic": [
+      "fill-command-placeholders.py"
+    ],
+    "linear-investigation": [
+      "fill-command-placeholders.py"
+    ],
+    "linear-spike": [
+      "fill-command-placeholders.py"
     ],
     "linear-user-story": [
-      "check-signing-key.sh"
+      "check-signing-key.sh",
+      "fill-command-placeholders.py"
     ],
     "persona-architect": [
-      "check-signing-key.sh"
+      "check-signing-key.sh",
+      "fill-command-placeholders.py"
     ],
     "persona-platform-sre": [
-      "check-signing-key.sh"
+      "check-signing-key.sh",
+      "fill-command-placeholders.py"
+    ],
+    "persona-product-owner": [
+      "fill-command-placeholders.py"
     ],
     "persona-release-manager": [
-      "check-signing-key.sh"
+      "check-signing-key.sh",
+      "fill-command-placeholders.py"
     ],
     "persona-scrum-master": [
-      "check-signing-key.sh"
+      "check-signing-key.sh",
+      "fill-command-placeholders.py"
     ],
     "persona-staff-devops": [
-      "check-signing-key.sh"
+      "check-signing-key.sh",
+      "fill-command-placeholders.py"
     ],
     "persona-staff-engineer": [
-      "check-signing-key.sh"
+      "check-signing-key.sh",
+      "fill-command-placeholders.py"
     ],
     "qa-verification": [
       "check-signing-key.sh",
+      "fill-command-placeholders.py",
       "select-path.py"
     ],
     "story-refinement": [
+      "fill-command-placeholders.py",
       "todo-enforce.py"
     ],
     "story-to-done": [
       "check-signing-key.sh",
+      "fill-command-placeholders.py",
       "select-path.py",
       "todo-enforce.py"
     ]
