@@ -385,7 +385,7 @@
 # (scripts/fill-command-placeholders.py), so the value is never parsed as shell code: a placeholder
 # may stand unquoted (`--file {prompt_file}`) or inside double quotes (`out="{output_file}"`), and a
 # path with a space, a quote, `$`, a backtick, a backslash or `;` stays one literal word. Like any
-# variable it does not expand inside single quotes, so never put a placeholder there. If the template has no {output_file}, its stdout becomes the artifact. The command's stdin is the dossier, and it runs under a SIGKILL timeout.
+# variable it does not expand inside single quotes, so never put a placeholder there, and the helper refuses one right after a backslash. If the template has no {output_file}, its stdout becomes the artifact. The command's stdin is the dossier, and it runs under a SIGKILL timeout.
 # Read the prompt from stdin (for codex: `codex exec ... -`) or from {prompt_file}; never expand
 # its contents into argv (argv is visible to other processes and one argument is capped at 128 KiB).
 #
@@ -458,8 +458,8 @@ probe_names_model() {
   return 1
 }
 # Prints template $1 with each listed placeholder replaced by a reference to the environment
-# variable holding its value; the remaining arguments are NAME=VAR pairs. Fails only when the
-# helper cannot run or a pair is malformed.
+# variable holding its value; the remaining arguments are NAME=VAR pairs. Fails when the helper
+# cannot run, a pair is malformed, or a listed placeholder follows a backslash.
 fill_template() {
   local t="$1"; shift
   python3 -I "$SCRIPT_DIR/fill-command-placeholders.py" "$@" <<< "$t"

@@ -33,7 +33,8 @@
 # (BATCHED_REVIEW_PROMPT_FILE, BATCHED_REVIEW_OUTPUT_FILE) and the placeholder becomes a reference to
 # it (scripts/fill-command-placeholders.py), so a placeholder may stand unquoted or inside double
 # quotes and a path is never parsed as shell code; like any variable it does not expand inside
-# single quotes, so never put a placeholder there. It runs in an empty scratch directory with
+# single quotes, so never put a placeholder there; the helper refuses one right after a backslash.
+# It runs in an empty scratch directory with
 # the batch input on stdin, under a SIGKILL timeout. Read the prompt from stdin (for codex:
 # `codex exec ... -`) or from {prompt_file}; never expand it into argv (argv is visible to other
 # processes and one argument is capped at 128 KiB).
@@ -79,8 +80,8 @@ while [ $# -gt 0 ]; do
 done
 SCRIPT_DIR="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"   # the real directory, through any symlink
 # Prints template $1 with each listed placeholder replaced by a reference to the environment
-# variable holding its value; the remaining arguments are NAME=VAR pairs. Fails only when the
-# helper cannot run or a pair is malformed.
+# variable holding its value; the remaining arguments are NAME=VAR pairs. Fails when the helper
+# cannot run, a pair is malformed, or a listed placeholder follows a backslash.
 fill_template() {
   local t="$1"; shift
   python3 -I "$SCRIPT_DIR/fill-command-placeholders.py" "$@" <<< "$t"
@@ -208,8 +209,9 @@ run_batch() {  # $1 = input file -> model output on stdout
 # Prints "ok <fail count>" only when every requested file has exactly one PASS or FAIL verdict under its
 # own "### FILE: <path>" heading and nothing else claims a verdict; otherwise "bad <reason>".
 check_verdicts() {
-  awk -v req="$2" '
-    BEGIN { while ((getline l < req) > 0) want[l] = 1 }
+  # The list's path goes through ENVIRON, not -v, which would process backslash escapes in it.
+  BATCHED_REVIEW_REQUESTED="$2" awk '
+    BEGIN { req = ENVIRON["BATCHED_REVIEW_REQUESTED"]; while ((getline l < req) > 0) want[l] = 1 }
     { sub(/\r$/, ""); sub(/[ \t]+$/, "") }
     /^### FILE VERDICT:/ {
       v = $0; sub(/^### FILE VERDICT:[ \t]*/, "", v)

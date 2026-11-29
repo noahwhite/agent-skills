@@ -24,7 +24,8 @@ BATCHED = ROOT / "skills" / "engineering-workflow" / "scripts" / "batched-diff-r
 
 # A directory name no shell may reinterpret: whitespace, every quote, `$`, a backtick, a backslash, `;`,
 # parentheses, an injection attempt through $PWN, a newline, and text that looks like a placeholder.
-NASTY = "s p$a`b\"c\\d'e;f(g) $(touch $PWN) `touch $PWN` \";touch $PWN;\" {checkout}\nh"
+# `\t` and `\d` are escapes every awk rewrites in a -v value (mawk the first, gawk both).
+NASTY = "s p$a`b\"c\\t\\d'e;f(g) $(touch $PWN) `touch $PWN` \";touch $PWN;\" {checkout}\nh"
 
 QUOTED = (
     'cat "{prompt_file}" > /dev/null && '
@@ -109,22 +110,33 @@ def test_a_placeholder_in_any_expanding_context_arrives_as_the_exact_value_in_on
     'printf "%s\\n" "a\\{prompt_file}"',
     "printf '%s\\n' a\\{prompt_file}",
     "cat <<EOF\na\\\\\\{prompt_file}\nEOF",
+    # An even run is refused too: inside backticks bash strips one level before the inner parse.
+    'printf "%s\\n" "a\\\\{prompt_file}"',
+    'printf "%s\\n" "`printf "%s" \\"a\\\\{prompt_file}\\"`"',
+    "printf '%s\\n' `printf '%s' a\\\\{prompt_file}`",
+    # So is a backslash that a line continuation separates from the placeholder.
+    'printf "%s\\n" "`printf "%s" \\"a\\\\\\\n{prompt_file}\\"`"',
 ])
-def test_a_placeholder_after_an_odd_run_of_backslashes_is_refused(template):
-    """That backslash would escape the reference's `$` and leave the value unquoted."""
+def test_a_placeholder_right_after_a_backslash_is_refused(template):
+    """The backslash can escape the reference's `$` and leave the value unquoted."""
     result = fill(template, "prompt_file=P")
     assert result.returncode == 2
     assert result.stdout == ""
     assert "backslash" in result.stderr
 
 
-def test_a_placeholder_after_an_even_run_of_backslashes_gets_the_value_after_literal_backslashes(tmp_path):
+@pytest.mark.parametrize("template", [
+    'printf "%s\\n" "a\\\\""{prompt_file}"',
+    'printf "%s\\n" "`printf "%s" \\"a\\\\\\\\\\"\\"{prompt_file}\\"`"',
+])
+def test_a_literal_backslash_kept_apart_from_the_placeholder_precedes_the_exact_value(tmp_path, template):
     (tmp_path / "glob-a").touch()
-    line = fill('printf "%s\\n" "a\\\\{prompt_file}" \\\\{prompt_file}', "prompt_file=P")
+    line = fill(template, "prompt_file=P")
     assert line.returncode == 0, line.stderr
     result = subprocess.run(["bash", "-c", line.stdout], capture_output=True, text=True, cwd=tmp_path,
                             env={**os.environ, "P": "x y glob-*"})
-    assert result.stdout == "a\\x y glob-*\n\\x y glob-*\n", line.stdout
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "a\\x y glob-*\n", line.stdout
 
 
 def test_a_backslash_before_an_unlisted_name_is_left_alone():

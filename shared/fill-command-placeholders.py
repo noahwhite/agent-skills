@@ -17,9 +17,14 @@ variable it does not expand inside single quotes, $'...' or a quoted here-docume
 never put a placeholder there. Text that is not a listed placeholder, such as '{"permissions":...}'
 or ${HOME}, is printed unchanged.
 
-The one template refused (exit 2) is a listed placeholder right after an odd number of
-backslashes, such as "a\\{prompt_file}": that backslash would escape the `$` of the reference and
-leave the value unquoted. Write "a\\\\{prompt_file}" for a literal backslash before the value.
+The one template refused (exit 2) has a listed placeholder right after a backslash, such as
+"a\\{prompt_file}", also across backslash-newline line continuations and whatever the number of
+backslashes: one could escape the `$` of the reference and leave the value unquoted, and inside
+backticks bash removes a level of backslashes before the inner parse, so an even run is no safer.
+Put any other character between them, for example "a\\\\""{prompt_file}".
+
+The reference is right for one shell parse. A template that hands a filled placeholder to a
+second parse, through eval or bash -c "...", parses the value as shell text there.
 """
 
 import re
@@ -27,27 +32,33 @@ import sys
 
 NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 VAR_RE = re.compile(r"[A-Z_][A-Z0-9_]*")
-
-
-PLACEHOLDER_RE = re.compile(r"(\\*)\{([a-z][a-z0-9_]*)\}")
+PLACEHOLDER_RE = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 
 
 class EscapedPlaceholder(ValueError):
     pass
 
 
+def follows_backslash(template: str, start: int) -> bool:
+    """True when the text before `start`, less any backslash-newline continuations, ends in `\\`."""
+    end = start
+    while end >= 2 and template.startswith("\\\n", end - 2):
+        end -= 2
+    return end >= 1 and template[end - 1] == "\\"
+
+
 def fill(template: str, names: dict[str, str]) -> str:
     def reference(m: re.Match) -> str:
-        backslashes, name = m.group(1), m.group(2)
+        name = m.group(1)
         var = names.get(name)
         if var is None:
             return m.group(0)
-        if len(backslashes) % 2:
+        if follows_backslash(template, m.start()):
             raise EscapedPlaceholder(
-                f"{{{name}}} follows a backslash, which would escape its `$`; "
-                "double the backslash or remove it"
+                f"{{{name}}} follows a backslash, which can escape the `$` of its reference; "
+                "put another character between them"
             )
-        return backslashes + '${' + var + '+"${' + var + '}"}'
+        return '${' + var + '+"${' + var + '}"}'
 
     return PLACEHOLDER_RE.sub(reference, template)
 
