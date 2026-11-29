@@ -311,13 +311,13 @@
 # never substituted with another model, provider or reviewer.
 #
 # --probe-cmd (ADVERSARIAL_PROBE_CMD) is an optional availability check for `run` (dossier and
-# record say so and never probe): a shell command template whose {model} placeholder expands to
-# "$ADVERSARIAL_PROBE_MODEL", the model id exported to the probe, so do not quote the placeholder
-# inside the template and an id containing a space, an ampersand or a quote still stays one word. A template
-# without {model} or ADVERSARIAL_PROBE_MODEL is refused (exit 2). That check is a lint on the text,
-# not proof that the template queries the provider: a placeholder inside quotes or after an unquoted
-# '#' is not expanded. The model is exported to the probe as ADVERSARIAL_PROBE_MODEL and {model}
-# expands to it, so the value always arrives as one word; keep the probe a real call. It runs under
+# record say so and never probe): a shell command template whose {model} placeholder is filled like
+# the --agent-cmd placeholders below, from ADVERSARIAL_PROBE_MODEL, the model id exported to the
+# probe, so an id containing a space, an ampersand or a quote stays one word whether the template
+# writes {model} or "{model}". A template without {model} or ADVERSARIAL_PROBE_MODEL is refused
+# (exit 2). That check is a lint on the text, not proof that the template queries the provider: a
+# placeholder after an unquoted '#' is not expanded, and one inside single quotes is refused. Keep
+# the probe a real call. It runs under
 # its own --probe-timeout (ADVERSARIAL_PROBE_TIMEOUT, 30 seconds, never past the phase deadline),
 # with stdin from /dev/null, in a fresh empty directory under the run's scratch directory - never
 # inside the checkout under review. A configured probe that exits non-zero, prints a provider error (rate
@@ -379,9 +379,14 @@
 # ADVERSARIAL_SESSION_SCRATCH, so it can keep its own artifacts beside the run.
 #
 # --agent-cmd is a shell command template built from the profile's agent definition for that phase.
-# Placeholders (substituted shell-quoted): {prompt_file} the dossier, {output_file} the artifact,
-# {checkout} the phase's throwaway worktree. If the template has no {output_file}, its stdout
-# becomes the artifact. The command's stdin is the dossier, and it runs under a SIGKILL timeout.
+# Placeholders: {prompt_file} the dossier, {output_file} the artifact, {checkout} the phase's
+# throwaway worktree. Each value is exported to the command (ADVERSARIAL_PROMPT_FILE,
+# ADVERSARIAL_OUTPUT_FILE, ADVERSARIAL_CHECKOUT) and the placeholder becomes a reference to it
+# (scripts/fill-command-placeholders.py), so the value is never parsed as shell code: a placeholder
+# may stand unquoted (`--file {prompt_file}`) or inside double quotes (`out="{output_file}"`), and a
+# path with a space, a quote, `$`, a backtick, a backslash or `;` stays one literal word. A
+# placeholder inside single quotes or a ${...} expansion, or a template whose quotes never close, is
+# refused (exit 2). If the template has no {output_file}, its stdout becomes the artifact. The command's stdin is the dossier, and it runs under a SIGKILL timeout.
 # Read the prompt from stdin (for codex: `codex exec ... -`) or from {prompt_file}; never expand
 # its contents into argv (argv is visible to other processes and one argument is capped at 128 KiB).
 #
@@ -452,6 +457,13 @@ probe_names_model() {
     i=$(( i + 1 ))
   done
   return 1
+}
+# Prints template $1 with each listed placeholder replaced by a reference to the environment
+# variable holding its value; the remaining arguments are NAME=VAR pairs. Exits 2, naming the
+# reason, for a placeholder the shell would not expand or a template whose quoting never closes.
+fill_template() {
+  local t="$1"; shift
+  python3 -I "$SCRIPT_DIR/fill-command-placeholders.py" "$@" <<< "$t"
 }
 abspath() { realpath -m -- "$1"; }
 # Canonical decimals with no leading zero compare by length, then lexically: no integer range.
@@ -572,7 +584,9 @@ if [ "$PROBE_SET" -eq 1 ] && [ -z "$PROBE_CMD" ] && [ "$cmd" = "run" ]; then
 fi
 if [ "$cmd" = "run" ] && [ -n "$PROBE_CMD" ]; then
   probe_names_model "$PROBE_CMD" \
-    || die 2 "--probe-cmd must reference the supplied model where the shell expands it ({model} unquoted, or ADVERSARIAL_PROBE_MODEL outside single quotes and comments); this is a lint, not proof that the template queries the provider"
+    || die 2 "--probe-cmd must reference the supplied model where the shell expands it ({model} or ADVERSARIAL_PROBE_MODEL outside single quotes and comments); this is a lint, not proof that the template queries the provider"
+  fill_template "$PROBE_CMD" model=ADVERSARIAL_PROBE_MODEL > /dev/null \
+    || die 2 "--probe-cmd cannot be filled (see the reason above)"
 fi
 # A control character in a model id is a broken configuration on any command: refusing it loudly is
 # better than printing a line it could forge.
@@ -2291,7 +2305,8 @@ availability_probe() {  # $1 phase, $2 phase deadline ($SECONDS at expiry): sets
   : > "$out"
   # {model} expands to the model's value through its environment variable, so no quoting of the id
   # can be lost in the substitution and any id (a space, an ampersand, a quote) stays one word.
-  line="${PROBE_CMD//\{model\}/\"\$ADVERSARIAL_PROBE_MODEL\"}"
+  line="$(fill_template "$PROBE_CMD" model=ADVERSARIAL_PROBE_MODEL)" \
+    || fail_phase 2 "the --probe-cmd template could not be filled (see the reason above)"
   # stdin is /dev/null, and the working directory is a fresh empty directory under the run's
   # scratch directory - never the checkout under review.
   line="cd $(printf '%q' "$probedir") && ${line}"
@@ -3332,6 +3347,8 @@ case "$cmd" in
 
   run)
     [ -n "$AGENT_CMD" ] || die 2 "--agent-cmd (or ADVERSARIAL_AGENT_CMD) is required; build it from the profile agent for this phase."
+    fill_template "$AGENT_CMD" prompt_file=ADVERSARIAL_PROMPT_FILE output_file=ADVERSARIAL_OUTPUT_FILE \
+      checkout=ADVERSARIAL_CHECKOUT > /dev/null || die 2 "--agent-cmd cannot be filled (see the reason above)"
     if [ "$phase" = "hunt" ]; then shard_plan_validate; fi
     PHASE_START=$SECONDS
     CHECKOUT_PATH=""
@@ -3403,23 +3420,25 @@ case "$cmd" in
     write_dossier "$phase" "$dossier" "$checkout"
     DOSSIER_PENDING=0
     DOSSIER_WRITTEN=1
-    q_prompt="$(printf '%q' "$dossier")"
-    q_out="$(printf '%q' "$out")"
-    q_checkout="$(printf '%q' "$checkout")"
-    line="${AGENT_CMD//\{prompt_file\}/$q_prompt}"
-    line="${line//\{checkout\}/$q_checkout}"
+    # Each placeholder becomes a reference to the exported variable holding its value, so no path
+    # is ever parsed as shell code, quoted or not in the template.
+    fill_args=(prompt_file=ADVERSARIAL_PROMPT_FILE checkout=ADVERSARIAL_CHECKOUT)
     result_out="$out"
     if [[ "$AGENT_CMD" == *"{output_file}"* ]]; then
-      line="${line//\{output_file\}/$q_out}"
+      fill_args+=(output_file=ADVERSARIAL_OUTPUT_FILE)
       result_out="$agentlog"
     fi
+    line="$(fill_template "$AGENT_CMD" "${fill_args[@]}")" \
+      || fail_phase 2 "the --agent-cmd template could not be filled (see the reason above)"
     remaining=$(( phase_deadline - SECONDS ))
     if [ "$remaining" -le 0 ]; then
       fail_phase 19 "the $phase phase was killed by --timeout: the ${TIMEOUT}s phase deadline expired before the agent command could start (model=$MODEL_LABEL); the phase is a failure, not a clean one, and nothing was substituted for it."
     fi
     export ADVERSARIAL_SESSION_SCRATCH="${SESSION_SCRATCH:-$SCRATCH}"
-    run_guarded "cd $q_checkout && ${line}" "$remaining" "$dossier" "$result_out" "$errlog" "$phase"
-    unset ADVERSARIAL_SESSION_SCRATCH
+    export ADVERSARIAL_PROMPT_FILE="$dossier" ADVERSARIAL_CHECKOUT="$checkout"
+    if [ "$result_out" = "$agentlog" ]; then export ADVERSARIAL_OUTPUT_FILE="$out"; fi
+    run_guarded "cd \"\$ADVERSARIAL_CHECKOUT\" && ${line}" "$remaining" "$dossier" "$result_out" "$errlog" "$phase"
+    unset ADVERSARIAL_SESSION_SCRATCH ADVERSARIAL_PROMPT_FILE ADVERSARIAL_CHECKOUT ADVERSARIAL_OUTPUT_FILE
     if [[ "$AGENT_CMD" != *"{output_file}"* ]]; then
       cp -- "$out" "$agentlog" 2>/dev/null || true   # the agent's stdout is both the artifact and its log
     fi

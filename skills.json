@@ -109,6 +109,7 @@
   "executables": {
     "adversarial-review-pipeline": [
       "check-signing-key.sh",
+      "fill-command-placeholders.py",
       "resolve-full-suite.py"
     ],
     "cleanup": [
@@ -116,6 +117,7 @@
     ],
     "engineering-workflow": [
       "check-signing-key.sh",
+      "fill-command-placeholders.py",
       "select-path.py"
     ],
     "linear-bug": [
@@ -147,10 +149,12 @@
       "select-path.py"
     ],
     "story-refinement": [
+      "fill-command-placeholders.py",
       "todo-enforce.py"
     ],
     "story-to-done": [
       "check-signing-key.sh",
+      "fill-command-placeholders.py",
       "select-path.py",
       "todo-enforce.py"
     ]

@@ -137,7 +137,7 @@ ${specBlock}
 Run it against a THROWAWAY checkout, never the real tree:
   1. Make a private scratch directory with mktemp -d; create a detached worktree of HEAD inside it (git worktree add --detach <dir> HEAD).
   2. Write the review instruction to a prompt file in the scratch directory: "Adversarially review ONLY the changes on this branch versus ${base}. First run: git diff ${base}...HEAD and read the changed files, their call sites and tests. Report concrete correctness/wiring/security/test findings, most severe first, each with the exact file:line and a concrete failure scenario. No praise. ${SECRETS}"
-  3. Run this command template with {prompt_file}, {output_file} and {checkout} replaced by those paths, with stdin redirected from the prompt file, under a timeout of about 10 minutes. Never put the prompt or the diff in a command argument:
+  3. Run this command template with {prompt_file}, {output_file} and {checkout} filled with those paths by the engineering-workflow skill's scripts/fill-command-placeholders.py, as the shell-launched agents rule in its references/runtimes.md sets (never paste a path into the text), with stdin redirected from the prompt file, under a timeout of about 10 minutes. Never put the prompt or the diff in a command argument:
      ${hunter.command}
   4. Read the output file, then remove the worktree (git worktree remove --force <dir>).
 
