@@ -663,9 +663,9 @@ NO_DEPLOYMENT_QA_SHA256 = "cb1e875107f7823661515ab7d71329c4329a8d9a8bde381a932ac
 # the engineering-workflow lines that the engineer brief assets cite. The severity gate re-pinned all three for the
 # arbitration rule and the review-of-record line the engineer brief assets carry.
 ENGINEER_SHA256 = {
-    "deployed": "1ac4346cac36097eaca6c7e814a5f9c46364a6c6f972cde5e8eeba4772bcef40",
-    "no-deployment": "a0eafa209af8b028fd9c8f4e36bfd0400b6f819d7cfdbde21447c317bf62238d",
-    "spike": "2c27811591472d879e7a9ce4713bf8ccaf482888fcb21366d2c188074b17c988",
+    "deployed": "94f4c1a92f0c0d818a0cb3db11a860bc1078fbc1fc83368e9a0fb3372deca574",
+    "no-deployment": "4978e6e436899a80dde34b2bd66d3816eed083e44ee71ba5bbe6d854ecd92a6e",
+    "spike": "30e2e614d2d306c376588cdc6ecb6e0493e661e6bbaac9911586d1f1ef7ab0e0",
 }
 
 

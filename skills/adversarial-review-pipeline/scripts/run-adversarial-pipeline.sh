@@ -95,10 +95,9 @@
 # does not carry `--shard`; one shard is one invocation.
 #
 # Delta base and reuse: a re-gate may pass the head of the last accepted run as --base, or pass
-# --delta and let the script resolve that head from the run store. When HEAD itself already has an
-# accepted run for this spec, --delta resolves to that run's own base, so evidence retrieval and a
-# forced re-gate name the existing run instead of an empty successor. Otherwise `--delta` takes the
-# accepted run whose head is a proper ancestor of HEAD, whose arbitrate stamp records this
+# --delta and let the script resolve that head from the run store. `--delta` takes the
+# accepted run whose head is an ancestor of HEAD (HEAD itself counts, so an accepted run at HEAD
+# makes HEAD the delta base and the reviewed range empty), whose arbitrate stamp records this
 # invocation's spec= value, and whose head is a descendant of every other such candidate's head;
 # equally maximal (divergent) candidates break on the latest head committer date, then on the run
 # directory name in LC_ALL=C order (the greatest of each). An accepted run is one whose arbitrate
@@ -696,7 +695,7 @@ remove_checkout() {  # $1 = absolute path
   mv -- "$REGISTRY.tmp" "$REGISTRY"
   parent="$(dirname -- "$path")"
   case "$(basename -- "$parent")" in
-    adversarial-checkout.*) rmdir -- "$parent" 2>/dev/null || true ;;   # our own mktemp dir, only if empty
+    adversarial-checkout.*) rmdir -- "$parent" 2>/dev/null || true ;;   # our own container, only if empty
   esac
   git worktree prune
 }
@@ -1146,17 +1145,14 @@ run_story_base_ref() {  # $1 run dir, $2 the run's base ref
   printf '%s\n' "$2"
 }
 
-# --delta: if HEAD itself already has an accepted run for this spec, resolve to that run's base, so
-# evidence retrieval and a forced re-gate name the existing run instead of an empty successor.
-# Otherwise take the accepted run whose head is a proper ancestor of HEAD and whose arbitrate stamp
-# records this spec, keeping those whose head is a descendant of every other candidate's head;
+# --delta: take the accepted run whose head is an ancestor of HEAD (HEAD itself included) and whose
+# arbitrate stamp records this spec, keeping those whose head is a descendant of every other candidate's head;
 # equally maximal (divergent) candidates break on the latest head committer date, then the greatest
 # run directory name in LC_ALL=C order. Sets BASE, BASE_SHA, STORY_BASE and STORY_BASE_SHA. No
 # candidate exits 12 before any run state.
 resolve_delta_base() {
-  local rundir name base head spec ns date
+  local rundir name base head spec ns
   local -a cand_heads=() cand_dirs=() max_idx=()
-  local cur_dir="" cur_base="" cur_date="" cur_name=""
   for rundir in "$OUT_BASE"/runs/*; do
     [ -d "$rundir" ] || continue
     name="$(basename -- "$rundir")"
@@ -1167,25 +1163,10 @@ resolve_delta_base() {
     [ "$spec" = "$SPEC_SHA" ] || continue
     ns="$(run_field "$rundir" no_sweep)" || ns=0
     phase_accepted_in_run "$rundir" "$base" "$head" "$spec" "$ns" arbitrate || continue
-    date="$(git show -s --format=%ct "$head" 2>/dev/null)" || continue
-    if [ "$head" = "$HEAD_SHA" ]; then
-      if [ -z "$cur_dir" ] || [ "$date" -gt "$cur_date" ] \
-        || { [ "$date" -eq "$cur_date" ] && name_greater "$name" "$cur_name"; }; then
-        cur_dir="$rundir"; cur_base="$base"; cur_date="$date"; cur_name="$name"
-      fi
-      continue
-    fi
+    # HEAD is its own ancestor, so an accepted run at HEAD is a candidate like any other.
     git merge-base --is-ancestor "$head" "$HEAD_SHA" 2>/dev/null || continue
     cand_heads+=("$head"); cand_dirs+=("$rundir")
   done
-  if [ -n "$cur_dir" ]; then
-    BASE_SHA="$cur_base"; BASE="$BASE_SHA"
-    if [ "$STORY_BASE_SET" -eq 0 ]; then
-      STORY_BASE_SHA="$(run_story_base "$cur_dir" "$cur_base")"
-      STORY_BASE="$(run_story_base_ref "$cur_dir" "$cur_base")"
-    fi
-    return 0
-  fi
   if [ "${#cand_heads[@]}" -eq 0 ]; then
     die 12 "--delta found no accepted run whose head is an ancestor of HEAD and whose spec matches; pass --base <head> instead"
   fi
@@ -2060,6 +2041,23 @@ retain_arbitration() {
   printf '%s\n' "$dest"
 }
 
+# Creates and prints the first free <parent>/<prefix><n>, n counting from 1, with an atomic mkdir, so
+# two concurrent callers never share a directory. The name depends only on what already exists in
+# the parent, never on a random suffix, so a dossier that names it is byte-identical for the same
+# head in the same scratch state; a random mktemp name would differ on every run.
+make_numbered_dir() {
+  local parent="$1" prefix="$2" n=1
+  while [ "$n" -le 100000 ]; do
+    if mkdir -m 700 -- "$parent/$prefix$n" 2>/dev/null; then
+      printf '%s\n' "$parent/$prefix$n"
+      return 0
+    fi
+    [ -e "$parent/$prefix$n" ] || return 1   # mkdir failed for a reason other than the name being taken
+    n=$(( n + 1 ))
+  done
+  return 1
+}
+
 # The dossier and checkouts live outside .git: some agent runtimes refuse to read files under a
 # repository's git dir, and some sandboxes make it read-only.
 init_scratch() {  # sets SCRATCH (this run's directory) and SESSION_SCRATCH (the supplied one)
@@ -2071,7 +2069,7 @@ init_scratch() {  # sets SCRATCH (this run's directory) and SESSION_SCRATCH (the
     # files): give this run its own directory inside it, so two runs never share dossier names.
     SESSION_SCRATCH="$SCRATCH"
     [ -w "$SESSION_SCRATCH" ] || die 2 "--scratch is not writable: $SESSION_SCRATCH"
-    SCRATCH="$(mktemp -d -p "$SESSION_SCRATCH" run.XXXXXX)" \
+    SCRATCH="$(make_numbered_dir "$SESSION_SCRATCH" run.)" \
       || die 2 "could not create a run directory inside --scratch $SESSION_SCRATCH"
   fi
 }
@@ -3102,7 +3100,7 @@ make_checkout() {  # prints the path of a registered throwaway detached worktree
   fi
   if [ -n "$SCRATCH" ]; then
     mkdir -p -- "$SCRATCH" || return 2
-    container="$(mktemp -d -p "$SCRATCH" adversarial-checkout.XXXXXX)" || return 2
+    container="$(make_numbered_dir "$SCRATCH" adversarial-checkout.)" || return 2
   else
     container="$(mktemp -d -t adversarial-checkout.XXXXXX)" || return 2
   fi

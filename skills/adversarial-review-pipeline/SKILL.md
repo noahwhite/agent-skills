@@ -80,7 +80,7 @@ Common inputs:
 
 - `--base origin/<integration branch>`, the integration branch being `profile.git.integration_branch`, after `git fetch origin <integration branch>`.
   A local branch of that name is usually stale and would hand reviewers the whole merged delta.
-  Every command except `cleanup` needs it.
+  Every command except `cleanup` needs it, or `--delta` in its place on a re-gate after a fix ("Delta re-gate and reuse").
 - `--spec <file>`: the story text and acceptance criteria, so reviewers can reject out-of-scope work as a category.
   Write it to the session's scratch directory (`references/runtimes.md`, Scratch files), never the profile's base directory.
   A `--spec` naming a missing file is an error; only omitting it gives the "judge scope from the diff alone" fallback.
@@ -276,15 +276,18 @@ Its output is the gate's deliverable.
 
 ### Delta re-gate and reuse
 
-A re-gate after a fix may review only the delta since the last accepted head: pass `--base <head of
-the last accepted run>`, or `--delta`, which resolves that head from the run store (an already
-accepted HEAD resolves to its own run; with no accepted ancestor it exits 12 and changes no run
-state). `--story-base REF` names the story's own base when it differs from the delta base, and the
+The first gate of a story passes `--base origin/<integration branch>`.
+A re-gate after a fix must pass `--delta`, which resolves the head of the last accepted run from the run store and reviews only the delta since it.
+HEAD is its own ancestor, so an accepted run at HEAD itself makes HEAD the delta base.
+When `--delta` exits 12 because no accepted run for the spec is an ancestor of HEAD, it changes no run state, and the re-gate must then pass `--base origin/<integration branch>`, which reviews the whole diff.
+The usual cause of exit 12 is a rebase onto a moved base, which leaves no accepted head in HEAD's ancestry.
+The script never falls back to a full review by itself, so that fallback is the caller's explicit choice, and a delta with no ancestor is always a full review: no case is left where the rule cannot be followed.
+`--story-base REF` names the story's own base when it differs from the delta base, and the
 arbitrate dossier then names both bases and the reviewed range. The story base is provenance, not a
 diff range, so it need not be an ancestor of HEAD; it is recorded per spec at a gate start
 (`preflight` or a phase `run`), where an explicit `--story-base` is authoritative and rewrites that
 spec's record, while an inspection command only reads it: `paths --spec <other>` can neither create
-it nor override a recorded value. The first gate of a story still passes `--base origin/<integration branch>`.
+it nor override a recorded value.
 
 When an accepted run for the same spec has the same tree identity
 (`<mergeBaseTree>-<headTree>-<specSha>`), `run sweep` and `run hunt` accept its artifact without

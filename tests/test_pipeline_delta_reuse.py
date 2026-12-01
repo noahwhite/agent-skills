@@ -13,6 +13,7 @@ import hashlib
 import os
 import re
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -387,17 +388,24 @@ def test_every_phase_prints_exactly_one_reuse_line(gate):
 
 # --- Remediation of the pre-PR gate round 1 -------------------------------------------------------
 
-def test_delta_at_an_accepted_current_head_names_the_existing_run(gate):
-    """An already accepted HEAD resolves to its own run, never an empty H-H successor."""
+def test_delta_at_an_accepted_current_head_takes_that_head_as_the_base(gate):
+    """HEAD is its own ancestor, so an accepted run at HEAD makes HEAD the delta base (AC1)."""
     write_spec(gate)
-    producing = gate.accept_full_run("base")
+    gate.accept_full_run("base")
+    base_a = _git(gate.repo, gate.env, "rev-parse", "base^{commit}")
+    head = _git(gate.repo, gate.env, "rev-parse", "HEAD")
     first = gate.paths(delta=True)
     assert first.returncode == 0, first.stdout + first.stderr
     run = next(line.split(" ", 1)[1] for line in first.stdout.splitlines() if line.startswith("run "))
-    assert Path(run) == producing
+    assert Path(run).name == f"{head}-{head}", run
     again = gate.paths(delta=True)
     assert again.returncode == 0, again.stdout + again.stderr
     assert again.stdout == first.stdout
+    # The resolved run inherits the accepted run's story base, so its dossier would name both bases.
+    pre = gate.preflight(delta=True)
+    assert pre.returncode == 0, pre.stdout + pre.stderr
+    record = (Path(run) / f"story-base.{hashlib.sha256(gate.spec.read_bytes()).hexdigest()}")
+    assert f"sha={base_a}\n" in record.read_text(), record.read_text()
 
 
 def test_delta_honours_an_explicit_story_base(gate):
@@ -1180,77 +1188,98 @@ def sweep_dossier_bytes(gate: Gate) -> bytes:
     return copy.read_bytes()
 
 
-def test_hostile_git_config_leaves_the_dossier_and_identity_unchanged(tmp_path):
-    default_env = fixed_env(tmp_path / "default")
-    hostile_env = fixed_env(tmp_path / "hostile")
-    config = tmp_path / "hostile.gitconfig"
+def hostile_config(path: Path) -> Path:
     # diff.quotePath is the key the story names; core.quotePath is the key git actually reads.
-    config.write_text(
+    path.write_text(
         "[diff]\n\talgorithm = patience\n\tnoprefix = true\n\tquotePath = false\n\tcontext = 5\n"
         "[core]\n\tquotePath = false\n\tabbrev = 40\n"
     )
-    hostile_env["GIT_CONFIG_GLOBAL"] = str(config)
+    return path
 
-    def add_unicode(repo: Path, env: dict[str, str]) -> None:
+
+def dossier_section(text: bytes, header: bytes) -> bytes:
+    """The lines from the `===== <header>` line up to the next `=====` section header."""
+    lines = text.splitlines(keepends=True)
+    start = next(i for i, line in enumerate(lines) if line.startswith(b"===== " + header))
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith(b"===== ")), len(lines))
+    return b"".join(lines[start:end])
+
+
+def test_hostile_git_config_leaves_the_dossier_bytes_unchanged(tmp_path):
+    """AC7: the same head at the same paths gives the phase the same raw dossier bytes, whatever
+    the git config. The two runs are built one after the other at one path, so the only input that
+    differs is GIT_CONFIG_GLOBAL."""
+    root = tmp_path / "work"
+    config = hostile_config(tmp_path / "hostile.gitconfig")
+
+    def run(global_config: str) -> tuple[bytes, str]:
+        root.mkdir()
+        env = fixed_env(root)
+        env["GIT_CONFIG_GLOBAL"] = global_config
+        repo, _ = make_repo(root, env)
         (repo / "café.txt").write_text("accented\n")
         _git(repo, env, "add", "-A")
         _git(repo, env, "commit", "-q", "-m", "unicode path")
-
-    def build(env: dict[str, str], root: Path) -> Gate:
-        root.mkdir()
-        repo, _ = make_repo(root, env)
-        add_unicode(repo, env)
         scratch = root / "session-scratch"
         scratch.mkdir()
         spec = root / "spec.txt"
         spec.write_text(SPEC_TEXT)
-        return Gate(repo, scratch, env, spec)
+        gate = Gate(repo, scratch, env, spec)
+        dossier = sweep_dossier_bytes(gate)
+        identity = tree_identity(gate, "base", "HEAD")
+        shutil.rmtree(root)
+        return dossier, identity
 
-    default_gate = build(default_env, tmp_path / "default" / "run")
-    hostile_gate = build(hostile_env, tmp_path / "hostile" / "run")
-    default_bytes = sweep_dossier_bytes(default_gate)
-    hostile_bytes = sweep_dossier_bytes(hostile_gate)
+    default_bytes, default_identity = run("/dev/null")
+    hostile_bytes, hostile_identity = run(str(config))
 
-    def normalize(gate: Gate, text: bytes) -> bytes:
-        # The checkout path is inside the session scratch, so replace the longer value first.
-        checkout = next(line[len("CHECKOUT: "):].encode() for line in text.decode().splitlines()
-                        if line.startswith("CHECKOUT: "))
-        out = text.replace(checkout, b"<CHECKOUT>")
-        out = out.replace(str(gate.scratch).encode(), b"<SESSION-SCRATCH>")
-        for ref in ("base^{commit}", "HEAD"):
-            sha = _git(gate.repo, gate.env, "rev-parse", ref).encode()
-            out = out.replace(sha, b"<COMMIT>")
-        return out
-
-    assert normalize(default_gate, default_bytes) == normalize(hostile_gate, hostile_bytes)
-    # And the tree identity the reuse fires on is unchanged under the hostile config.
-    assert tree_identity(default_gate, "base", "HEAD") == tree_identity(hostile_gate, "base", "HEAD")
+    assert dossier_section(hostile_bytes, b"DIFF") == dossier_section(default_bytes, b"DIFF")
+    assert dossier_section(hostile_bytes, b"BLUEPRINT") == dossier_section(default_bytes, b"BLUEPRINT")
+    assert b"\n+++ b/" in dossier_section(default_bytes, b"DIFF")
+    assert hostile_bytes == default_bytes
+    # Determinism is the point of AC7; the content-addressed identity is unchanged as well.
+    assert hostile_identity == default_identity
 
 
 def test_hostile_git_config_still_reuses_the_identical_tree(tmp_path):
-    hostile_env = fixed_env(tmp_path)
-    config = tmp_path / "hostile.gitconfig"
-    config.write_text(
-        "[diff]\n\talgorithm = patience\n\tnoprefix = true\n\tquotePath = false\n\tcontext = 5\n"
-        "[core]\n\tquotePath = false\n\tabbrev = 40\n"
-    )
-    hostile_env["GIT_CONFIG_GLOBAL"] = str(config)
-    repo, _ = make_repo(tmp_path, hostile_env)
-    scratch = tmp_path / "session-scratch"
-    scratch.mkdir()
-    spec = tmp_path / "spec.txt"
-    spec.write_text(SPEC_TEXT)
-    gate = Gate(repo, scratch, hostile_env, spec)
-    producing = gate.accept_full_run("base")
-    commit_empty(repo, hostile_env)
-    identity = tree_identity(gate, "base", "HEAD")
-    result = gate.preflight()
-    assert result.returncode == 0, result.stdout + result.stderr
-    marker = scratch / "sweep.launched"
-    result = gate.run_phase("sweep", report_agent(marker))
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert not marker.exists(), "hostile diff config stopped the identical-tree reuse"
-    assert reuse_line(result.stderr) == f"reuse: hit {identity} from run {producing.name}"
+    """AC4: under the hostile config the identical tree still reuses, its identity is the
+    default-config identity, and the diffstat the arbiter reads is unchanged."""
+    config = hostile_config(tmp_path / "hostile.gitconfig")
+
+    def run(root: Path, global_config: str) -> tuple[str, str, bytes]:
+        root.mkdir()
+        env = fixed_env(root)
+        env["GIT_CONFIG_GLOBAL"] = global_config
+        repo, _ = make_repo(root, env)
+        scratch = root / "session-scratch"
+        scratch.mkdir()
+        spec = root / "spec.txt"
+        spec.write_text(SPEC_TEXT)
+        gate = Gate(repo, scratch, env, spec)
+        producing = gate.accept_full_run("base")
+        commit_empty(repo, env)
+        identity = tree_identity(gate, "base", "HEAD")
+        result = gate.preflight()
+        assert result.returncode == 0, result.stdout + result.stderr
+        marker = scratch / "sweep.launched"
+        result = gate.run_phase("sweep", report_agent(marker))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert not marker.exists(), "the diff config stopped the identical-tree reuse"
+        assert reuse_line(result.stderr) == f"reuse: hit {identity} from run {producing.name}"
+        result = gate.run_phase("hunt", report_agent(scratch / "hunt.launched"))
+        assert result.returncode == 0, result.stdout + result.stderr
+        # Arbitration is never reused, so its dossier carries the diffstat this head was judged on.
+        copy = scratch / "arbitrate-dossier.md"
+        result = gate.run_phase("arbitrate", capturing_agent(scratch / "arbitrate.launched", copy))
+        assert result.returncode == 0, result.stdout + result.stderr
+        return producing.name, identity, dossier_section(copy.read_bytes(), b"BLUEPRINT")
+
+    default_run, default_identity, default_stat = run(tmp_path / "default", "/dev/null")
+    hostile_run, hostile_identity, hostile_stat = run(tmp_path / "hostile", str(config))
+    assert hostile_identity == default_identity
+    assert hostile_run == default_run
+    assert hostile_stat == default_stat
+    assert b"file changed" in default_stat or b"files changed" in default_stat, default_stat
 
 
 # --- AC4: the non-delta path is byte-identical to the pre-change script ---------------------------
