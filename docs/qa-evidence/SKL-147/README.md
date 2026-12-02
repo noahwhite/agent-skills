@@ -41,7 +41,11 @@ Target: `30e8142f22f04032c8223f072c68d0cbf3fc952c` on `main`, which contains the
 Fixtures: throwaway repositories built by a QA probe script, each with a primary checkout, fake agents and probes, and a FIFO that holds the timeout-path agent.
 The SKL-147 tracker attachments hold the probe (`probe-ac3.sh`), its output (`ac3-probe-round2.log`) and the AC3 test run (`ac3-pytest-round2.log`).
 
-Amended AC3 text: "once the repository is discoverable, if `config` or `config.worktree` cannot be parsed by git when the fingerprint is taken, the phase fails with exit 18 and the outcome is never the same as an absent or empty config. Creating or deleting `config` or `config.worktree` during a phase also fails with exit 18. A `.git/config` that is not a regular file (for example a directory) makes the checkout undiscoverable: the gate fails at launch with exit 11 before any fingerprint is taken, and starts no agent."
+Amended AC3 text:
+
+> once the repository is discoverable, if `config` or `config.worktree` cannot be parsed by git when the fingerprint is taken, the phase fails with exit 18 and the outcome is never the same as an absent or empty config.
+> Creating or deleting `config` or `config.worktree` during a phase also fails with exit 18.
+> A `.git/config` that is not a regular file (for example a directory) makes the checkout undiscoverable: the gate fails at launch with exit 11 before any fingerprint is taken, and starts no agent.
 
 | Clause | Verdict | Evidence |
 | --- | --- | --- |
