@@ -157,10 +157,12 @@
 # branch it names, tracked and untracked status, the diff, the git config keys and values (the
 # shared config and the primary checkout's own config.worktree, read by git's parser without
 # include expansion) and the hooks directory. Any change fails the phase (exit 18), and a config
-# change is reported by key name only, never by value. A config file git cannot parse fails the
-# phase too. Excluded set: `branch.<name>.*` keys for every branch other than the one checked out in
-# the primary checkout when the phase starts (nothing on a detached HEAD), because every worktree
-# shares one config and a sibling session's `git push -u`, `git checkout -b x origin/x`, `gh pr
+# change is reported by key name only, never by value (a subsection that could carry a credential
+# is shown as a hash). Any part git cannot read (a config it cannot parse, an unreadable index)
+# fails the phase too, before the agent when it is so at launch. Excluded set, in the shared config
+# only: `branch.<name>.*` keys for every branch other than the one checked out in the primary
+# checkout when the phase starts (nothing on a detached HEAD), because every worktree shares one
+# config and a sibling session's `git push -u`, `git checkout -b x origin/x`, `gh pr
 # checkout` and branch cleanup write those keys (SKL-147). Residual risks: a change to another
 # branch's upstream or push remote is not detected, include.path target files are not fingerprinted
 # by content, and a sibling session's write to any other key during a phase still fails it. It does
@@ -637,11 +639,53 @@ fi
 
 availability_state="availability check: not configured"
 
+# Git reads the repository's config while it finds the repository, so a config it cannot parse
+# fails `rev-parse --show-toplevel` the same way a directory outside any repository does. Before the
+# caller reports "not a Git repository", look for a .git directory or gitfile above $1 and parse its
+# shared config, and its own config.worktree, from outside the repository: if one of them is what
+# failed, a phase command exits 18 (its tripwire cannot fingerprint the primary checkout, SKL-147)
+# and every other command says which file to repair. Prints nothing and returns when no such file
+# is found or both parse; never prints a config value.
+die_if_repo_config_unreadable() {  # $1 = the directory whose repository could not be resolved
+  local dir gitdir="" common bad="" f
+  dir="$(cd -- "$1" 2>/dev/null && pwd -P)" || return 0
+  while :; do
+    if [ -d "$dir/.git" ]; then gitdir="$dir/.git"; break; fi
+    if [ -f "$dir/.git" ]; then
+      gitdir="$(sed -n '1s/^gitdir: //p' -- "$dir/.git" 2>/dev/null)" || return 0
+      [ -n "$gitdir" ] || return 0
+      case "$gitdir" in /*) ;; *) gitdir="$dir/$gitdir" ;; esac
+      break
+    fi
+    [ "$dir" != "/" ] || return 0
+    dir="$(dirname -- "$dir")"
+  done
+  common="$gitdir"
+  if [ -f "$gitdir/commondir" ]; then
+    common="$(cat -- "$gitdir/commondir" 2>/dev/null)" || return 0
+    case "$common" in /*) ;; *) common="$gitdir/$common" ;; esac
+  fi
+  for f in "$common/config" "$gitdir/config.worktree"; do
+    [ -f "$f" ] || continue
+    if ! (cd / && git config --file "$f" --no-includes --list) > /dev/null 2>&1; then
+      bad="${bad:+$bad and }$f"
+    fi
+  done
+  [ -n "$bad" ] || return 0
+  case "$cmd" in
+    run|dossier|record)
+      die 18 "git could not parse $bad, so the primary checkout cannot be fingerprinted and the $cmd${phase:+ $phase} phase is not accepted; repair the file and start the phase again." ;;
+    *) die 11 "git could not parse $bad, so the repository cannot be read; repair the file and run the command again." ;;
+  esac
+}
+
 # The target repository: --repo, else the current directory. Never this script's location.
 if [ -n "$REPO" ]; then
-  ROOT="$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null)" || die 11 "--repo '$REPO' is not inside a Git repository."
+  ROOT="$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null)" \
+    || { die_if_repo_config_unreadable "$REPO"; die 11 "--repo '$REPO' is not inside a Git repository."; }
 else
-  ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || die 11 "not inside a Git repository (cd into the repository under review, or pass --repo)."
+  ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" \
+    || { die_if_repo_config_unreadable .; die 11 "not inside a Git repository (cd into the repository under review, or pass --repo)."; }
   if [ -f "$ROOT/skills.json" ] && [ -f "$ROOT/shared/runtimes.md" ]; then
     die 2 "the current directory is the skills repository ($ROOT), not a repository under review; cd into the consumer repository, or pass --repo to review the skills repository itself."
   fi
@@ -1570,7 +1614,7 @@ bind_phase() {  # $1 = phase: record the inputs its dossier was built from and t
   primary_state > "$RUN_DIR/$key.primary" || rc=$?
   if [ "$rc" -eq 3 ]; then
     rm -f -- "$RUN_DIR/$key.primary"
-    die 18 "git could not parse the primary checkout's config ($COMMON_DIR/config) or config.worktree ($WORKTREE_CONFIG), so the $1 phase has no tripwire baseline and is not accepted; repair the file and start the phase again."
+    die 18 "the primary checkout could not be fingerprinted ($PRIMARY_UNREADABLE), so the $1 phase has no tripwire baseline and is not accepted; repair it and start the phase again."
   fi
   return "$rc"
 }
@@ -1783,27 +1827,48 @@ try_reuse() {  # $1 = phase (sweep|hunt)
 # config.worktree) and the checked-out branch (`branch:<name>`, or `detached`); stdin is that file's
 # `git config --no-includes --null --list` output, so git's own parser has already canonicalized
 # section and key names to lower case (subsection names keep their case) and dropped formatting,
-# comments and quoting. Prints one sorted `config-key <label> <sha256 of the value> <quoted key>`
-# line per entry, a repeated key once per value, so reordering a file changes nothing. Only a value's
-# hash is kept, never the value. Leaves out exactly `branch.<name>.*` where <name> is not the
-# checked-out branch, and nothing on a detached HEAD (SKL-147). `read` returns 1 at the end of the
-# here-document: that is how it ends, not a failure.
+# comments and quoting. Prints one `config-key <label> <sha256> <shown key>` line per distinct key,
+# sorted by key, so reordering independent keys changes nothing; the hash covers that key's values in
+# the order git reads them, because for a repeated key the last value is the one git uses. Only a
+# hash is kept, never a value. A subsection can carry a credential too (`url.<base>.insteadOf`,
+# `remote.<url>.url`), so a subsection made of anything but letters, digits and `._/-` is shown as
+# `<sha256:...>` both in the snapshot and in a diagnostic. In the shared config only, leaves out
+# exactly `branch.<name>.*` where <name> is not the checked-out branch, and nothing on a detached
+# HEAD (SKL-147): the primary checkout's own config.worktree is never written by a sibling, so all
+# of it is compared. `read` returns 1 at the end of the here-document: that is how it ends.
 IFS= read -r -d '' CONFIG_KEYS_PY <<'PYEOF' || true
 import hashlib
+import re
 
 label = os.fsencode(sys.argv[1])
 head = os.fsencode(sys.argv[2])
-checked_out = head[len(b"branch:"):] if head.startswith(b"branch:") else None
-lines = []
+checked_out = head[len(b"branch:"):] if head.startswith(b"branch:") and label == b"config" else None
+SAFE = re.compile(rb"[A-Za-z0-9_./-]+")
+
+
+def shown(key):
+    if key.count(b".") < 2:
+        return key
+    section, rest = key.split(b".", 1)
+    subsection, _, variable = rest.rpartition(b".")
+    if SAFE.fullmatch(subsection):
+        return key
+    return section + b".<sha256:" + hashlib.sha256(subsection).hexdigest()[:16].encode() + b">." + variable
+
+
+values = {}
 for record in sys.stdin.buffer.read().split(b"\0")[:-1]:
     key, has_value, value = record.partition(b"\n")
     if checked_out is not None and key.startswith(b"branch.") and key.count(b".") >= 2:
         if key[len(b"branch."):key.rindex(b".")] != checked_out:
             continue
     token = b"=" + value if has_value else b"!"
-    digest = hashlib.sha256(token).hexdigest().encode()
-    lines.append(b"config-key " + label + b" " + digest + b" " + escape(key, force=True))
-sys.stdout.buffer.write(b"".join(line + b"\n" for line in sorted(lines)))
+    values.setdefault(shown(key), []).append(hashlib.sha256(token).digest())
+lines = []
+for key in sorted(values):
+    digest = hashlib.sha256(b"".join(values[key])).hexdigest().encode()
+    lines.append(b"config-key " + label + b" " + digest + b" " + escape(key, force=True) + b"\n")
+sys.stdout.buffer.write(b"".join(lines))
 PYEOF
 
 # The config part of a changed primary_state, as the one sentence a phase failure appends: argv is
@@ -1861,51 +1926,82 @@ PYEOF
 # Every other key, the checked-out branch's own `branch.<name>.*` included, is compared in full.
 # Residual risks: a change to another branch's upstream or push remote is not detected, the content
 # of an include.path target is not fingerprinted, and a sibling's write to any other key (user.*,
-# gpg.*, remote.*, credential.*) during a phase still fails it. Returns 3, after printing an
-# `<file> unreadable` line, when git cannot parse config or config.worktree: never the same outcome
-# as an absent or empty file, so the caller fails closed.
+# gpg.*, remote.*, credential.*) during a phase still fails it. Every component must be read: when
+# git cannot read HEAD, status, the diff, the hooks dirs, or parse config or config.worktree, the
+# component is marked unreadable, PRIMARY_UNREADABLE names it, and the function returns 3, so the
+# caller fails closed; an unparseable config is never the same outcome as an absent or empty one.
+# Git's own error text is discarded rather than forwarded, because it can quote a config value, and
+# a hooks dir is recorded by the hash of its path, because core.hooksPath is itself a config value.
 COMMON_DIR="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)"
 WORKTREE_CONFIG="$(git -C "$ROOT" rev-parse --path-format=absolute --git-path config.worktree)"
-PRIMARY_STATE_FORMAT="primary-state v2"
+PRIMARY_STATE_FORMAT="primary-state v3"
+PRIMARY_UNREADABLE=""
+primary_unreadable() { PRIMARY_UNREADABLE="${PRIMARY_UNREADABLE:+$PRIMARY_UNREADABLE, }$1"; }
 primary_state() {
-  local head_ref branch_spec=detached f path unreadable=0
+  local head_ref branch_spec=detached f path out rc d hooks="" i=0
+  PRIMARY_UNREADABLE=""
   echo "$PRIMARY_STATE_FORMAT"
-  git -C "$ROOT" rev-parse HEAD
-  head_ref="$(git -C "$ROOT" symbolic-ref -q HEAD)" || head_ref=""
-  echo "head-ref ${head_ref:-detached}"
-  case "$head_ref" in refs/heads/?*) branch_spec="branch:${head_ref#refs/heads/}" ;; esac
-  git -C "$ROOT" status --porcelain --untracked-files=all
-  git -C "$ROOT" diff --no-ext-diff --binary HEAD | sha256sum
+  if out="$(git -C "$ROOT" rev-parse --verify -q HEAD 2>/dev/null)"; then
+    echo "$out"
+  else
+    echo "head unreadable"; primary_unreadable "HEAD"
+  fi
+  rc=0; head_ref="$(git -C "$ROOT" symbolic-ref -q HEAD 2>/dev/null)" || rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+    [ "$rc" -eq 0 ] || head_ref=""
+    echo "head-ref ${head_ref:-detached}"
+    case "$head_ref" in refs/heads/?*) branch_spec="branch:${head_ref#refs/heads/}" ;; esac
+  else
+    echo "head-ref unreadable"; primary_unreadable "the branch HEAD names"
+  fi
+  if out="$(git -C "$ROOT" status --porcelain --untracked-files=all 2>/dev/null)"; then
+    printf 'status %s\n' "$(printf '%s' "$out" | sha256sum)"
+  else
+    echo "status unreadable"; primary_unreadable "status"
+  fi
+  if out="$(git -C "$ROOT" diff --no-ext-diff --binary HEAD 2>/dev/null | sha256sum)"; then
+    echo "diff $out"
+  else
+    echo "diff unreadable"; primary_unreadable "the diff"
+  fi
   for f in config config.worktree; do
     path="$COMMON_DIR/config"
     if [ "$f" = "config.worktree" ]; then path="$WORKTREE_CONFIG"; fi
     if [ ! -e "$path" ] && [ ! -L "$path" ]; then echo "$f absent"; continue; fi
     echo "$f present"
-    if ! git config --file "$path" --no-includes --null --list 2>/dev/null \
+    if ! (cd / && git config --file "$path" --no-includes --null --list 2>/dev/null) \
       | python3 -I -c "$PATH_ESCAPE_PY$CONFIG_KEYS_PY" "$f" "$branch_spec"; then
-      echo "$f unreadable"
-      unreadable=1
+      echo "$f unreadable"; primary_unreadable "$f (git could not parse $path)"
     fi
   done
   # The default hooks dir and the effective one (core.hooksPath may point anywhere).
-  local d
-  for d in "$COMMON_DIR/hooks" "$(git -C "$ROOT" rev-parse --path-format=absolute --git-path hooks)"; do
-    if [ -d "$d" ]; then
-      printf '%s ' "$d"
-      (cd "$d" && find . -printf '%y %m %p\n' | LC_ALL=C sort && find . -type f -exec sha256sum {} + | LC_ALL=C sort) | sha256sum
-    else
-      echo "$d absent"
-    fi
-  done
-  [ "$unreadable" -eq 0 ] || return 3
+  if hooks="$(git -C "$ROOT" rev-parse --path-format=absolute --git-path hooks 2>/dev/null)"; then
+    for d in "$COMMON_DIR/hooks" "$hooks"; do
+      i=$((i + 1))
+      printf 'hooks-dir %s %s ' "$i" "$(printf '%s' "$d" | sha256sum | cut -d' ' -f1)"
+      if [ ! -d "$d" ]; then
+        echo absent
+      elif ! out="$( (cd "$d" && find . -printf '%y %m %p\n' | LC_ALL=C sort \
+          && find . -type f -exec sha256sum {} + | LC_ALL=C sort) 2>/dev/null | sha256sum)"; then
+        echo unreadable; primary_unreadable "hooks dir $i"
+      else
+        echo "$out"
+      fi
+    done
+  else
+    echo "hooks-dir unreadable"; primary_unreadable "the effective hooks dir"
+  fi
+  [ -z "$PRIMARY_UNREADABLE" ] || return 3
 }
 
 # Has the primary checkout changed since the baseline bound for state key $1? Returns 0 when it has,
-# or when it cannot be fingerprinted now, and sets PRIMARY_CHANGES to the config sentence a failure
-# appends (empty when no config key or file changed); returns 1 when it is unchanged.
+# or when it cannot be fingerprinted now, and sets PRIMARY_CHANGES to the sentences a failure
+# appends (empty when nothing it can name changed); returns 1 when it is unchanged. The comparison
+# snapshot has a name of its own per invocation, so two records of one phase never share it.
 primary_changed() {  # $1 = state key
-  local base="$RUN_DIR/$1.primary" now="$RUN_DIR/$1.primary-now" rc=0
+  local base="$RUN_DIR/$1.primary" now rc=0
   PRIMARY_CHANGES=""
+  now="$(mktemp "$RUN_DIR/$1.primary-now.XXXXXX")" || return 0
   primary_state > "$now" || rc=$?
   if [ "$rc" -eq 0 ] && cmp -s -- "$base" "$now"; then
     rm -f -- "$now"
@@ -1913,6 +2009,9 @@ primary_changed() {  # $1 = state key
   fi
   PRIMARY_CHANGES="$(python3 -I -c "$PATH_ESCAPE_PY$CONFIG_DIFF_PY" "$base" "$now" 2>/dev/null)" \
     || PRIMARY_CHANGES=""
+  if [ "$rc" -ne 0 ]; then
+    PRIMARY_CHANGES=" It could not be fingerprinted now: $PRIMARY_UNREADABLE.$PRIMARY_CHANGES"
+  fi
   rm -f -- "$now"
   return 0
 }

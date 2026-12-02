@@ -9,6 +9,7 @@ Every test drives `run` (or `record`) with fake agent and probe commands in a th
 repository, following tests/test_pipeline_scratch.py.
 """
 
+import errno
 import os
 import re
 import select
@@ -1581,9 +1582,22 @@ class Blocker:
         proc.kill()
         pytest.fail("the blocker never started")
 
-    def release(self) -> None:
-        with open(self.go, "w") as fh:
-            fh.write("go\n")
+    def release(self, limit: float = 60) -> None:
+        """Open `go` without blocking, so a gate that died before reading it fails the test rather
+        than hanging it."""
+        deadline = time.monotonic() + limit
+        while True:
+            try:
+                fd = os.open(self.go, os.O_WRONLY | os.O_NONBLOCK)
+                break
+            except OSError as error:   # ENXIO: no reader yet
+                if error.errno != errno.ENXIO or time.monotonic() >= deadline:
+                    pytest.fail(f"the blocker never read its release FIFO: {error}")
+                select.select([], [], [], 0.1)
+        try:
+            os.write(fd, b"go\n")
+        finally:
+            os.close(fd)
 
     def close(self) -> None:
         os.close(self.fd)
@@ -1909,7 +1923,9 @@ def test_a_linked_primary_checkout_fingerprints_its_own_config_worktree(tmp_path
     assert "config.worktree was created" in failed.stderr, failed.stderr
 
 
-def test_a_baseline_from_an_older_script_is_never_compared(gate):
+@pytest.mark.parametrize("first_line", [None, "primary-state v2"])
+def test_a_baseline_from_an_older_script_is_never_compared(gate, first_line):
+    """None: the unversioned format before SKL-147; v2: its first, value-leaking key format."""
     repo, scratch, env = gate
     dossier = run_script(
         "dossier", "sweep", "--repo", str(repo), "--base", "HEAD", "--scratch", str(scratch), env=env,
@@ -1917,10 +1933,187 @@ def test_a_baseline_from_an_older_script_is_never_compared(gate):
     assert dossier.returncode == 0, dossier.stdout + dossier.stderr
     paths = artifacts(repo, env)
     baseline = paths["sweep"].parent / "sweep.primary"
-    assert baseline.read_text().splitlines()[0] == "primary-state v2", baseline.read_text()
-    baseline.write_text("\n".join(baseline.read_text().splitlines()[1:]) + "\n")
+    lines = baseline.read_text().splitlines()
+    assert lines[0] == "primary-state v3", baseline.read_text()
+    baseline.write_text("\n".join(([first_line] if first_line else []) + lines[1:]) + "\n")
     paths["sweep"].write_text("REVIEW-RAN: yes\nsweep ok\n")
     result = run_script("record", "sweep", "--repo", str(repo), "--base", "HEAD", "--model", "m", env=env)
     assert result.returncode == 15, result.stdout + result.stderr
     assert "older version" in result.stderr, result.stderr
     assert_not_stamped(artifacts(repo, env), "sweep")
+
+
+# --- SKL-147 pre-PR gate: nothing a fingerprint reads can leak a config value -----------------------
+
+def gate_state_bytes(repo: Path) -> bytes:
+    """Every file the gate keeps for the repository: its run state and snapshots."""
+    root = repo / ".git" / "adversarial-pipeline"
+    return b"".join(p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file())
+
+
+def test_a_credential_in_a_subsection_is_never_shown_or_stored(gate):
+    """`url.<base>.insteadOf` and `remote.<url>.url` carry a URL in the key name itself."""
+    repo, scratch, env = gate
+    git(repo, "config", "remote.https://u:tok3n-old@example.com/x.git.url", "https://example.invalid/a.git")
+    preflight(repo, scratch, env)
+    agent = config_agent(
+        f"git -C {shlex.quote(str(repo))} config url.https://u:tok3n-new@example.com/.insteadOf x:",
+        f"git -C {shlex.quote(str(repo))} config --unset remote.https://u:tok3n-old@example.com/x.git.url",
+    )
+    result = run_sweep(repo, scratch, env, "--model", "gpt-6.2-sol", agent=agent)
+    assert result.returncode == 18, result.stdout + result.stderr
+    line = next(line for line in result.stderr.splitlines() if "Git config changes" in line)
+    assert 'config added "url.<sha256:' in line and '>.insteadof"' in line, line
+    assert 'config removed "remote.<sha256:' in line, line
+    for token in (b"tok3n-old", b"tok3n-new"):
+        assert token.decode() not in result.stderr, result.stderr
+        assert token not in gate_state_bytes(repo), token
+
+
+def test_a_config_value_git_rejects_is_never_shown_or_stored(gate):
+    """A syntactically valid config with an invalid typed value: git's own error quotes the value.
+    The fingerprint forwards none of it; the checkout teardown that follows is git's own report of
+    the broken repository, not the gate's, so only the gate's lines are checked."""
+    repo, scratch, env = gate
+    agent = config_agent(f"git -C {shlex.quote(str(repo))} config core.filemode tok3n-typed")
+    result = run_sweep(repo, scratch, env, "--model", "gpt-6.2-sol", agent=agent)
+    assert result.returncode == 18, result.stdout + result.stderr
+    reason = next(line for line in result.stderr.splitlines() if "reason: the primary checkout" in line)
+    assert "could not be fingerprinted now: " in reason and "status, the diff" in reason, reason
+    assert 'config changed "core.filemode"' in reason, reason
+    before_teardown = result.stderr.split("phase=sweep complete elapsed=")[0]
+    assert "tok3n-typed" not in before_teardown, result.stderr
+    assert b"tok3n-typed" not in gate_state_bytes(repo)
+
+
+def test_the_effective_hooks_path_is_never_stored(gate, tmp_path):
+    repo, scratch, env = gate
+    hooks = tmp_path / "tok3n-hooks-path"
+    hooks.mkdir()
+    git(repo, "config", "core.hooksPath", str(hooks))
+    preflight(repo, scratch, env)
+    result = run_sweep(repo, scratch, env, "--model", "gpt-6.2-sol")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert b"tok3n-hooks-path" not in gate_state_bytes(repo)
+
+
+# --- SKL-147 pre-PR gate: every part of the fingerprint is compared as git reads it ----------------
+
+def test_the_exclusion_never_applies_to_the_primary_checkouts_own_config_worktree(tmp_path):
+    """Only the shared config is written by siblings; a linked primary's own config.worktree
+    is compared in full, another branch's entries included."""
+    repo, sib, _, env = sibling_gate(tmp_path)
+    own = git(sib, "rev-parse", "--path-format=absolute", "--git-path", "config.worktree")
+    Path(own).write_text("[core]\n\tx = 1\n")
+    scratch = tmp_path / "sib-scratch"
+    scratch.mkdir()
+    preflight(sib, scratch, env)
+    agent = config_agent(f"git config --file {shlex.quote(own)} branch.other.remote origin")
+    result = run_sweep(sib, scratch, env, "--model", "gpt-6.2-sol", agent=agent)
+    assert result.returncode == 18, result.stdout + result.stderr
+    assert 'config.worktree added "branch.other.remote"' in result.stderr, result.stderr
+
+
+def test_reordering_the_values_of_one_key_fails_the_phase(gate):
+    """For a repeated key git uses the last value, so its order is part of what git reads."""
+    repo, scratch, env = gate
+    config = repo / ".git" / "config"
+    base = config.read_text()
+    config.write_text(base + "[user]\n\tname = first\n\tname = second\n")
+    assert git(repo, "config", "--get", "user.name") == "second"
+    preflight(repo, scratch, env)
+    swapped = shlex.quote(base + "[user]\n\tname = second\n\tname = first\n")
+    result = run_sweep(repo, scratch, env, "--model", "gpt-6.2-sol",
+                       agent=config_agent(f"printf '%s' {swapped} > {shlex.quote(str(config))}"))
+    assert result.returncode == 18, result.stdout + result.stderr
+    assert 'config changed "user.name"' in result.stderr, result.stderr
+
+
+# --- SKL-147 pre-PR gate: a primary checkout git cannot read fails the phase before its agent -----
+
+def break_index(repo: Path) -> str:
+    return f"printf garbage > {shlex.quote(str(repo / '.git' / 'index'))}"
+
+
+@pytest.mark.parametrize("breakage", ["shared config", "enabled config.worktree", "index"])
+def test_an_unreadable_primary_checkout_at_launch_fails_before_the_agent(gate, tmp_path, breakage):
+    repo, scratch, env = gate
+    if breakage == "shared config":
+        with open(repo / ".git" / "config", "a") as fh:
+            fh.write("[broken\n")
+    elif breakage == "enabled config.worktree":
+        git(repo, "config", "extensions.worktreeConfig", "true")
+        preflight(repo, scratch, env)
+        (repo / ".git" / "config.worktree").write_text("[broken\n")
+    else:
+        subprocess.run(["bash", "-c", break_index(repo)], check=True)
+    ran = tmp_path / "agent-ran"
+    result = run_sweep(repo, scratch, env, "--model", "gpt-6.2-sol",
+                       agent=f"touch {shlex.quote(str(ran))}; {SWEEP_AGENT}")
+    assert result.returncode == 18, result.stdout + result.stderr
+    assert not ran.exists(), "the agent ran without a tripwire baseline"
+    expected = {
+        "shared config": f"git could not parse {repo}/.git/config,",
+        "enabled config.worktree": f"git could not parse {repo}/.git/config.worktree,",
+        "index": "could not be fingerprinted (status, the diff)",
+    }[breakage]
+    assert expected in result.stderr, result.stderr
+
+
+def test_a_shared_config_made_unparseable_between_dossier_and_record_fails_the_record(gate):
+    repo, scratch, env = gate
+    dossier = run_script(
+        "dossier", "sweep", "--repo", str(repo), "--base", "HEAD", "--scratch", str(scratch), env=env,
+    )
+    assert dossier.returncode == 0, dossier.stdout + dossier.stderr
+    paths = artifacts(repo, env)
+    paths["sweep"].write_text("REVIEW-RAN: yes\nsweep ok\n")
+    config = repo / ".git" / "config"
+    saved = config.read_bytes()
+    config.write_bytes(saved + b"[broken\n")
+    result = run_script("record", "sweep", "--repo", str(repo), "--base", "HEAD", "--model", "m", env=env)
+    config.write_bytes(saved)
+    assert result.returncode == 18, result.stdout + result.stderr
+    assert f"git could not parse {repo}/.git/config," in result.stderr, result.stderr
+    assert_not_stamped(artifacts(repo, env), "sweep")
+
+
+def test_an_unreadable_index_during_the_phase_fails_it(gate):
+    repo, scratch, env = gate
+    result = run_sweep(repo, scratch, env, "--model", "gpt-6.2-sol", agent=config_agent(break_index(repo)))
+    assert result.returncode == 18, result.stdout + result.stderr
+    assert "could not be fingerprinted now: status, the diff" in result.stderr, result.stderr
+
+
+def test_an_unparseable_linked_primary_config_worktree_at_the_baseline_fails_the_phase(tmp_path):
+    repo, sib, _, env = sibling_gate(tmp_path)
+    scratch = tmp_path / "sib-scratch"
+    scratch.mkdir()
+    preflight(sib, scratch, env)
+    own = git(sib, "rev-parse", "--path-format=absolute", "--git-path", "config.worktree")
+    Path(own).write_text("[broken\n")
+    ran = tmp_path / "agent-ran"
+    result = run_sweep(sib, scratch, env, "--model", "gpt-6.2-sol",
+                       agent=f"touch {shlex.quote(str(ran))}; {SWEEP_AGENT}")
+    assert result.returncode == 18, result.stdout + result.stderr
+    assert f"config.worktree (git could not parse {own})" in result.stderr, result.stderr
+    assert f"{repo}/.git/config)" not in result.stderr, result.stderr
+    assert not ran.exists(), "the agent ran without a tripwire baseline"
+
+
+@pytest.mark.parametrize("where", ["probe", "timeout"])
+def test_a_config_made_unparseable_fails_the_probe_and_the_timeout_paths(gate, tmp_path, where):
+    repo, scratch, env = gate
+    command = f"printf '[broken\\n' > {shlex.quote(str(repo / '.git' / 'config.worktree'))}"
+    if where == "probe":
+        result = run_sweep(repo, scratch, env, "--model", "gpt-6.2-sol", "--probe-cmd", f": {{model}}; {command}")
+        assert result.returncode == 18, result.stdout + result.stderr
+        assert "availability check" in result.stderr, result.stderr
+    else:
+        go = tmp_path / "never-released"
+        os.mkfifo(go)
+        result = run_sweep(repo, scratch, env, "--model", "gpt-6.2-sol", "--timeout", "2",
+                           agent=f"{command}; read -r _ < {shlex.quote(str(go))}", timeout=60)
+        assert result.returncode == 19, result.stdout + result.stderr
+        assert "changed the primary checkout" in result.stderr, result.stderr
+    assert "config.worktree could not be parsed by git" in result.stderr, result.stderr
