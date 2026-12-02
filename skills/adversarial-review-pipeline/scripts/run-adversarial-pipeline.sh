@@ -1226,11 +1226,14 @@ if [ "$DELTA" -eq 1 ] && [ "$STORY_BASE_SET" -eq 0 ]; then
 fi
 STORY_BASE_SHA=""
 if [ "$STORY_BASE_SET" -eq 1 ]; then
-  [ -n "$STORY_BASE" ] || die 12 "--story-base needs a non-empty ref."
+  # On --delta an unresolvable story base is the same refusal as a missing one (AC1).
+  sb_why=""
+  [ "$DELTA" -eq 1 ] && sb_why="--delta requires --story-base <ref>: "
+  [ -n "$STORY_BASE" ] || die 12 "${sb_why}--story-base needs a non-empty ref."
   story_tip="$(git rev-parse --verify -q "${STORY_BASE}^{commit}")" \
-    || die 12 "story base ref '$STORY_BASE' does not exist (fetch it first)."
+    || die 12 "${sb_why}story base ref '$STORY_BASE' does not exist (fetch it first)."
   STORY_BASE_SHA="$(git merge-base "$story_tip" "$HEAD_SHA")" \
-    || die 12 "story base ref '$STORY_BASE' shares no history with HEAD."
+    || die 12 "${sb_why}story base ref '$STORY_BASE' shares no history with HEAD."
 fi
 
 if [ "$DELTA" -eq 1 ]; then

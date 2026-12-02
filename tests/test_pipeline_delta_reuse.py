@@ -378,6 +378,8 @@ def test_an_unresolvable_story_base_exits_12_before_any_run_state(gate, kind):
                        gate.run_phase("sweep", report_agent(marker), story_base=story_base, **kwargs)):
             assert result.returncode == 12, result.stdout + result.stderr
             assert message in result.stderr, result.stderr
+            # AC1: on --delta an unresolvable story base is refused like a missing one.
+            assert ("--delta requires --story-base <ref>" in result.stderr) == ("delta" in kwargs), result.stderr
     assert not marker.exists()
     assert runs_in_store(gate) == before
 
