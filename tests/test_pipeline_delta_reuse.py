@@ -13,6 +13,7 @@ import hashlib
 import os
 import re
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -569,6 +570,56 @@ def test_a_delta_whose_base_equals_the_story_base_still_names_the_reviewed_range
     assert f"REVIEWED RANGE: {head_a}...{head_b}" in dossier, dossier
 
 
+@pytest.mark.parametrize("origin_head", [True, False])
+def test_an_accepted_head_under_another_spec_leaves_an_explicit_base_a_first_gate(gate, origin_head):
+    """Another story's accepted head, reached by the integration branch, is a first gate's base for
+    this story: neither a re-gate refusal nor a merge-base story base."""
+    write_spec(gate, "story A\n")
+    gate.accept_full_run("base")
+    head_a = _git(gate.repo, gate.env, "rev-parse", "HEAD")
+    write_spec(gate, "story B\n")
+    head_b = commit_change(gate.repo, gate.env, "story B\n")
+    if not origin_head:
+        _git(gate.repo, gate.env, "update-ref", "-d", "refs/remotes/origin/HEAD")
+    pre = gate.preflight(base=head_a)
+    assert pre.returncode == 0, pre.stdout + pre.stderr
+    copy = gate.scratch / "story-b-sweep.md"
+    sweep = gate.run_phase("sweep", capturing_agent(gate.scratch / "b.launched", copy), base=head_a)
+    assert sweep.returncode == 0, sweep.stdout + sweep.stderr
+    assert header_lines(copy.read_text()) == [
+        f"STORY-BASE: {head_a} {head_a}",
+        f"DELTA-BASE: {head_a} {head_a}",
+        f"REVIEWED RANGE: {head_a}...{head_b} (the range this run reviewed; the story base is {head_a})",
+    ], copy.read_text()
+
+
+def test_the_documented_re_gate_names_an_integration_branch_that_is_not_the_default(gate):
+    """origin/HEAD at A, the integration branch at B: the documented re-gate passes
+    --story-base origin/<integration branch>, so the dossier names B, not merge-base(A, HEAD)."""
+    base_a = _git(gate.repo, gate.env, "rev-parse", "base^{commit}")
+    integration_b = _git(gate.repo, gate.env, "rev-parse", "HEAD")
+    _git(gate.repo, gate.env, "update-ref", "refs/remotes/origin/integration", integration_b)
+    write_spec(gate)
+    commit_change(gate.repo, gate.env, "story commit C\n")
+    gate.accept_full_run("origin/integration")
+    head_c = _git(gate.repo, gate.env, "rev-parse", "HEAD~0")
+    head_d = commit_change(gate.repo, gate.env, "story commit D\n")
+    pre = gate.preflight(delta=True, story_base="origin/integration")
+    assert pre.returncode == 0, pre.stdout + pre.stderr
+    copy = gate.scratch / "integration-sweep.md"
+    sweep = gate.run_phase("sweep", capturing_agent(gate.scratch / "integ.launched", copy), delta=True,
+                           story_base="origin/integration")
+    assert sweep.returncode == 0, sweep.stdout + sweep.stderr
+    assert header_lines(copy.read_text()) == [
+        f"STORY-BASE: origin/integration {integration_b}",
+        f"DELTA-BASE: {head_c} {head_c}",
+        f"REVIEWED RANGE: {head_c}...{head_d} (the range this run reviewed; the story base is {integration_b})",
+    ], copy.read_text()
+    assert integration_b != base_a
+    skill = (ROOT / "skills" / "adversarial-review-pipeline" / "SKILL.md").read_text()
+    assert "--story-base origin/<integration branch>" in skill
+
+
 def runs_in_store(gate: Gate) -> list[str]:
     out_base = Path(_git(gate.repo, gate.env, "rev-parse", "--path-format=absolute",
                          "--git-path", "adversarial-pipeline"))
@@ -739,6 +790,63 @@ def test_delta_with_two_accepted_bases_at_one_head_uses_the_tie_break(tmp_path):
     # Both accepted runs share head B, so the delta base is B whichever run the tie-break names.
     base = Path(run).name.split("-")[0]
     assert base == Path(first).name.split("-")[1] == Path(second).name.split("-")[1], run
+
+
+def test_a_failed_reuse_install_reports_a_miss_and_exits_15(gate):
+    """A copy that fails while installing a reused artifact still prints one reuse line, leaves no
+    partial artifact, and exits 15 with the cause."""
+    write_spec(gate)
+    gate.accept_full_run("base")
+    commit_empty(gate.repo, gate.env)
+    assert gate.preflight().returncode == 0
+    shim = gate.scratch / "shim"
+    shim.mkdir()
+    real_cp = shutil.which("cp", path=gate.env["PATH"])
+    (shim / "cp").write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do case "$a" in */phase1-sweep.md) echo "cp: forced failure" >&2; exit 1;; esac; done\n'
+        f'exec {real_cp} "$@"\n'
+    )
+    (shim / "cp").chmod(0o755)
+    env = dict(gate.env, PATH=f"{shim}:{gate.env['PATH']}")
+    failing = Gate(gate.repo, gate.scratch, env, gate.spec)
+    marker = gate.scratch / "sweep.launched"
+    result = failing.run_phase("sweep", report_agent(marker))
+    assert result.returncode == 15, result.stdout + result.stderr
+    assert one_reuse_line(result.stderr) == "reuse: miss reason=no accepted run", result.stderr
+    assert "could not copy the reused sweep artifact" in result.stderr, result.stderr
+    assert not marker.exists()
+    artifacts = gate.artifacts()
+    assert not artifacts["sweep"].exists()
+    listed = gate.paths().stdout
+    # The preflight's miss and the sweep's: the failed install is counted, not dropped.
+    assert re.search(r"^reuse_misses 2$", listed, re.M), listed
+    assert re.search(r"^reuse_hits 0$", listed, re.M), listed
+
+
+def test_delta_resolution_asks_git_once_per_distinct_head(tmp_path):
+    """Two accepted runs share one head: `paths --delta` checks that head's ancestry and date once."""
+    env = fixed_env(tmp_path)
+    repo, mid = make_repo_with_mid(tmp_path, env)
+    scratch = tmp_path / "session-scratch"
+    scratch.mkdir()
+    spec = tmp_path / "spec.txt"
+    spec.write_text(SPEC_TEXT)
+    Gate(repo, scratch, env, spec).accept_full_run("base")
+    Gate(repo, scratch, env, spec).accept_full_run(mid)
+    commit_change(repo, env, "three\n")
+    shim = tmp_path / "git-shim"
+    shim.mkdir()
+    log = tmp_path / "git.log"
+    real_git = shutil.which("git", path=env["PATH"])
+    (shim / "git").write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {log}\nexec {real_git} "$@"\n')
+    (shim / "git").chmod(0o755)
+    counted = dict(env, PATH=f"{shim}:{env['PATH']}")
+    listed = Gate(repo, scratch, counted, spec).paths(delta=True)
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    calls = log.read_text().splitlines()
+    assert sum("merge-base --is-ancestor" in c for c in calls) == 1, calls
+    assert sum(c.startswith("show -s") for c in calls) <= 1, calls
 
 
 def test_a_producer_whose_arbitrate_was_rerun_still_counts_as_lapsed(gate):
@@ -1081,7 +1189,8 @@ def test_the_diffstat_keeps_gits_default_allocation_at_the_pinned_width(tmp_path
 
 
 def test_a_spec_edit_at_the_same_run_keeps_the_delta_header(gate):
-    """A spec edit at the same base and head still derives the same story base."""
+    """After a spec edit the old acceptance no longer makes the base a re-gate: the explicit base is
+    a first gate, so the header names it as both bases over the range it reviews."""
     write_spec(gate)
     gate.accept_full_run("base")
     base_sha = _git(gate.repo, gate.env, "rev-parse", "base^{commit}")
@@ -1096,9 +1205,12 @@ def test_a_spec_edit_at_the_same_run_keeps_the_delta_header(gate):
                             base=head_b)
     assert result.returncode == 0, result.stdout + result.stderr
     dossier = copy.read_text()
-    assert f"STORY-BASE: {MERGE_BASE_LABEL} {base_sha}" in dossier, dossier
-    assert f"DELTA-BASE: {head_b} {head_b}" in dossier, dossier
-    assert f"REVIEWED RANGE: {head_b}...{head_c}" in dossier, dossier
+    assert header_lines(dossier) == [
+        f"STORY-BASE: {head_b} {head_b}",
+        f"DELTA-BASE: {head_b} {head_b}",
+        f"REVIEWED RANGE: {head_b}...{head_c} (the range this run reviewed; the story base is {head_b})",
+    ], dossier
+    assert base_sha != head_b
 
 
 def test_a_producer_that_depends_on_this_run_is_not_reused(gate):

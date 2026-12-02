@@ -1154,43 +1154,58 @@ reuse_identity() {  # $1 base, $2 head, $3 spec sha -> "<mergeBaseTree>-<headTre
 # candidate exits 12 before any run state.
 resolve_delta_base() {
   local rundir name base head spec ns
-  local -a cand_heads=() cand_dirs=() max_idx=()
+  local -a cand_heads=() cand_dirs=() max_idx=() uniq=()
+  # Git is asked once per distinct head (usable, an ancestor of HEAD, its date), never once per run
+  # or per pair of runs, so the cost follows the distinct heads in the store.
+  local -A usable=() head_date=() lower=()
   for rundir in "$OUT_BASE"/runs/*; do
     [ -d "$rundir" ] || continue
     name="$(basename -- "$rundir")"
     [[ "$name" =~ $RUN_NAME_RE ]] || continue
     base="${BASH_REMATCH[1]}"; head="${BASH_REMATCH[2]}"
-    git rev-parse --verify -q "${head}^{commit}" >/dev/null || continue
     spec="$(run_field "$rundir" spec)" || continue
     [ "$spec" = "$SPEC_SHA" ] || continue
+    if [ -z "${usable[$head]+set}" ]; then
+      # HEAD is its own ancestor, so an accepted run at HEAD is a candidate like any other.
+      if git rev-parse --verify -q "${head}^{commit}" >/dev/null \
+        && git merge-base --is-ancestor "$head" "$HEAD_SHA" 2>/dev/null; then
+        usable[$head]=1
+      else
+        usable[$head]=0
+      fi
+    fi
+    [ "${usable[$head]}" -eq 1 ] || continue
     ns="$(run_field "$rundir" no_sweep)" || ns=0
     phase_accepted_in_run "$rundir" "$base" "$head" "$spec" "$ns" arbitrate || continue
-    # HEAD is its own ancestor, so an accepted run at HEAD is a candidate like any other.
-    git merge-base --is-ancestor "$head" "$HEAD_SHA" 2>/dev/null || continue
     cand_heads+=("$head"); cand_dirs+=("$rundir")
+    [ -n "${head_date[$head]+set}" ] || { head_date[$head]=0; uniq+=("$head"); }
   done
   if [ "${#cand_heads[@]}" -eq 0 ]; then
     die 12 "--delta found no accepted run whose head is an ancestor of HEAD and whose spec matches; pass --base <head> instead"
   fi
-  local i j ancestor
-  for i in "${!cand_heads[@]}"; do
-    ancestor=0
-    for j in "${!cand_heads[@]}"; do
-      [ "$i" = "$j" ] && continue
-      # Two runs at the same head are equally maximal; only a strictly lower head eliminates one.
-      [ "${cand_heads[$i]}" = "${cand_heads[$j]}" ] && continue
-      if git merge-base --is-ancestor "${cand_heads[$i]}" "${cand_heads[$j]}" 2>/dev/null; then
-        ancestor=1; break
-      fi
+  local h d
+  while read -r h d; do
+    [ -n "${head_date[$h]+set}" ] && head_date[$h]="$d"
+  done < <(git show -s --no-walk=unsorted --format='%H %ct' "${uniq[@]}" 2>/dev/null)
+  # A head is not maximal when it is an ancestor of another distinct candidate head; two runs at the
+  # same head are equally maximal.
+  local a b
+  for a in "${uniq[@]}"; do
+    for b in "${uniq[@]}"; do
+      [ "$a" = "$b" ] && continue
+      if git merge-base --is-ancestor "$a" "$b" 2>/dev/null; then lower[$a]=1; break; fi
     done
-    [ "$ancestor" -eq 0 ] && max_idx+=("$i")
+  done
+  local i
+  for i in "${!cand_heads[@]}"; do
+    [ -n "${lower[${cand_heads[$i]}]+set}" ] || max_idx+=("$i")
   done
   [ "${#max_idx[@]}" -gt 0 ] || max_idx=(0)
   local best="${max_idx[0]}" best_date best_name date_i name_i
-  best_date="$(git show -s --format=%ct "${cand_heads[$best]}" 2>/dev/null || echo 0)"
+  best_date="${head_date[${cand_heads[$best]}]}"
   best_name="$(basename -- "${cand_dirs[$best]}")"
   for i in "${max_idx[@]:1}"; do
-    date_i="$(git show -s --format=%ct "${cand_heads[$i]}" 2>/dev/null)" || continue
+    date_i="${head_date[${cand_heads[$i]}]}"
     name_i="$(basename -- "${cand_dirs[$i]}")"
     if [ "$date_i" -gt "$best_date" ] \
       || { [ "$date_i" -eq "$best_date" ] && name_greater "$name_i" "$best_name"; }; then
@@ -1201,8 +1216,9 @@ resolve_delta_base() {
   BASE="$BASE_SHA"
 }
 
-# True when the base is the head of a run the arbiter accepted (under that run's own spec): a run
-# from that base re-gates a delta rather than starting the story's first gate.
+# True when the base is the head of a run the arbiter accepted for this invocation's spec: a run
+# from that base re-gates this story's delta. An acceptance under another spec (another story, or
+# this story before a spec edit) leaves an explicit base a first gate.
 base_is_accepted_head() {  # $1 base SHA
   local rundir name base head spec ns
   for rundir in "$OUT_BASE"/runs/*; do
@@ -1212,6 +1228,7 @@ base_is_accepted_head() {  # $1 base SHA
     base="${BASH_REMATCH[1]}"; head="${BASH_REMATCH[2]}"
     [ "$head" = "$1" ] || continue
     spec="$(run_field "$rundir" spec)" || continue
+    [ "$spec" = "$SPEC_SHA" ] || continue
     ns="$(run_field "$rundir" no_sweep)" || ns=0
     phase_accepted_in_run "$rundir" "$base" "$head" "$spec" "$ns" arbitrate && return 0
   done
@@ -1228,8 +1245,8 @@ else
 fi
 
 # The story base is derived when a gate writes dossiers, never stored. A first gate (a --base that
-# is not an accepted run's head) reviews the whole diff, so its story base is its own base. Any
-# other run (--delta, or a --base at an accepted run's head) takes an explicit --story-base, else
+# is not the head of a run accepted for this spec) reviews the whole diff, so its story base is its own base. Any
+# other run (--delta, or a --base at such a head) takes an explicit --story-base, else
 # the merge base of origin/HEAD and HEAD; with neither it refuses rather than present the delta
 # base as the story base. The story base is provenance, not a diff range: the reviewed range is
 # always the run's own base...HEAD.
@@ -1640,11 +1657,12 @@ reuse_accept() {  # $1 = phase, $2 = producing run dir, $3 = identity
     "$RUN_DIR/$phase-agent.err" "$RUN_DIR/$phase-agent.log"
   invalidate_downstream "$phase"
   cp -- "$src/$(artifact_name "$phase")" "$art" \
-    || die 15 "could not copy the reused $phase artifact from $src."
+    || { REUSE_FAILURE="could not copy the reused $phase artifact from $src."; return 1; }
   printf 'identity=%s\nrun=%s\n' "$ident" "$(basename -- "$src")" > "$RUN_DIR/$phase.reuse" \
-    || die 15 "could not record the reused $phase provenance in $RUN_DIR."
-  bind_phase "$phase" || die 15 "could not bind the reused $phase inputs in $RUN_DIR."
-  stamp "$phase" || die 15 "could not stamp the reused $phase artifact $art."
+    || { REUSE_FAILURE="could not record the reused $phase provenance in $RUN_DIR."; return 1; }
+  bind_phase "$phase" \
+    || { REUSE_FAILURE="could not bind the reused $phase inputs in $RUN_DIR."; return 1; }
+  stamp "$phase" || { REUSE_FAILURE="could not stamp the reused $phase artifact $art."; return 1; }
   # No dossier was written for this phase, so it records zero newly reviewed bytes; the size log
   # still counts it (a zero-byte sidecar, atomically written) so a reused run has a total. Its
   # path= names the producing dossier when that sidecar exists, so an external consumer can follow it.
@@ -1684,8 +1702,14 @@ try_reuse() {  # $1 = phase (sweep|hunt)
   reuse_lookup "$phase"
   if [ "$REUSE_STATE" = "hit" ]; then
     if predecessors_ok "$phase"; then
-      reuse_accept "$phase" "$REUSE_RUN" "$REUSE_IDENTITY" \
-        || die 15 "the $phase reuse from run $(basename -- "$REUSE_RUN") was not accepted."
+      REUSE_FAILURE=""
+      if ! reuse_accept "$phase" "$REUSE_RUN" "$REUSE_IDENTITY"; then
+        # Nothing was reused, so the phase reports a miss, leaves no partial copy, and exits 15 with
+        # the I/O cause (the copy's own error is already on stderr).
+        rollback_reuse "$phase"
+        record_reuse_line "$phase" "reuse: miss reason=no accepted run"
+        die 15 "${REUSE_FAILURE:-the $phase reuse from run $(basename -- "$REUSE_RUN") was not accepted.}"
+      fi
       accepted "$phase" || {
         rollback_reuse "$phase"
         record_reuse_line "$phase" "reuse: miss reason=acceptance lapsed"

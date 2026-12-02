@@ -289,8 +289,9 @@ The usual cause of exit 12 is a rebase onto a moved base, which leaves no accept
 The script never falls back to a full review by itself, so that fallback is the caller's explicit choice, and a delta with no ancestor is always a full review: no case is left where the rule cannot be followed.
 Every dossier names the story base, the delta base and the reviewed range on `STORY-BASE:`, `DELTA-BASE:` and `REVIEWED RANGE:` lines.
 The story base is derived when the dossier is written and is never stored.
-A first gate (a `--base` that is not the head of an accepted run) takes its own base as the story base, so the two bases are equal and the reviewed range is the whole diff.
-A re-gate (`--delta`, or a `--base` at an accepted run's head) takes `--story-base REF` when it is passed, and otherwise the merge base of `origin/HEAD` and HEAD, so `--delta` and the equivalent explicit `--base` name the same story base.
+A first gate (a `--base` that is not the head of a run accepted for the same spec) takes its own base as the story base, so the two bases are equal and the reviewed range is the whole diff; an acceptance under another spec, such as another story's head that the integration branch reached, does not make it a re-gate.
+A re-gate (`--delta`, or a `--base` at the head of a run accepted for the same spec) takes `--story-base REF` when it is passed, and otherwise the merge base of `origin/HEAD` and HEAD, so `--delta` and the equivalent explicit `--base` name the same story base.
+`origin/HEAD` is the remote's default branch, which need not be the integration branch, so a re-gate passes `--story-base origin/<integration branch>` on every command; the merge-base fallback serves only a caller that omits it.
 When a re-gate has neither (no `origin/HEAD`, or one that shares no history with HEAD), `preflight`, `dossier` and `run` exit 12 before any run state and ask for `--story-base`, rather than present the delta base as the story base.
 The story base is provenance, not a diff range, so it need not be an ancestor of HEAD.
 A pipeline update that changes a phase prompt lapses the acceptances stamped under the old prompt and the arbitrations built on them, so such a run is neither a delta base (exit 12) nor a reuse producer (exit 13) until its head is gated afresh.
