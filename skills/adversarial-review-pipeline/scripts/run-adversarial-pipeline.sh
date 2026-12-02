@@ -733,25 +733,30 @@ REGISTRY="$OUT_BASE/checkouts.registry"
 
 # Removes a checkout only if this script created and registered it and git still lists it as a
 # worktree of this repository. There is no recursive-delete fallback: if git refuses, nothing is deleted.
+# Git's own error text is discarded, because it can quote a config value (a config git cannot use is
+# exactly what a failed phase may leave behind); a listing git cannot produce keeps the checkout and
+# its registration, so `cleanup` can remove it once the config is repaired.
 remove_checkout() {  # $1 = absolute path
-  local path="$1" listed=0 wt_line parent
+  local path="$1" listed=0 wt_line parent listing
   if [ ! -f "$REGISTRY" ] || ! grep -qxF -- "$path" "$REGISTRY"; then
     die 14 "'$path' is not a checkout this script created; refusing to remove it."
   fi
+  listing="$(git worktree list --porcelain 2>/dev/null)" \
+    || die 14 "git could not list the worktrees of $ROOT, so '$path' was kept; repair the repository's git config, then run 'cleanup $path'."
   while IFS= read -r wt_line; do
     case "$wt_line" in
       "worktree "*) if [ "$(abspath "${wt_line#worktree }")" = "$path" ]; then listed=1; fi ;;
     esac
-  done < <(git worktree list --porcelain)
+  done <<< "$listing"
   [ "$listed" -eq 1 ] || die 14 "'$path' is registered but is not a worktree of $ROOT; refusing to remove it (run 'git worktree prune')."
-  git worktree remove --force -- "$path" || die 14 "git refused to remove '$path'; nothing was deleted."
+  git worktree remove --force -- "$path" 2>/dev/null || die 14 "git refused to remove '$path'; nothing was deleted."
   grep -vxF -- "$path" "$REGISTRY" > "$REGISTRY.tmp" || true   # grep exits 1 when no line remains
   mv -- "$REGISTRY.tmp" "$REGISTRY"
   parent="$(dirname -- "$path")"
   case "$(basename -- "$parent")" in
     adversarial-checkout.*) rmdir -- "$parent" 2>/dev/null || true ;;   # our own mktemp dir, only if empty
   esac
-  git worktree prune
+  git worktree prune 2>/dev/null || true
 }
 
 if [ "$cmd" = "cleanup" ]; then

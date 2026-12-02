@@ -1971,9 +1971,8 @@ def test_a_credential_in_a_subsection_is_never_shown_or_stored(gate):
 
 
 def test_a_config_value_git_rejects_is_never_shown_or_stored(gate):
-    """A syntactically valid config with an invalid typed value: git's own error quotes the value.
-    The fingerprint forwards none of it; the checkout teardown that follows is git's own report of
-    the broken repository, not the gate's, so only the gate's lines are checked."""
+    """A syntactically valid config with an invalid typed value: git's own error quotes the value,
+    in the fingerprint and in the checkout teardown that follows the phase."""
     repo, scratch, env = gate
     agent = config_agent(f"git -C {shlex.quote(str(repo))} config core.filemode tok3n-typed")
     result = run_sweep(repo, scratch, env, "--model", "gpt-6.2-sol", agent=agent)
@@ -1981,9 +1980,26 @@ def test_a_config_value_git_rejects_is_never_shown_or_stored(gate):
     reason = next(line for line in result.stderr.splitlines() if "reason: the primary checkout" in line)
     assert "could not be fingerprinted now: " in reason and "status, the diff" in reason, reason
     assert 'config changed "core.filemode"' in reason, reason
-    before_teardown = result.stderr.split("phase=sweep complete elapsed=")[0]
-    assert "tok3n-typed" not in before_teardown, result.stderr
+    assert "tok3n-typed" not in result.stdout + result.stderr, result.stderr
     assert b"tok3n-typed" not in gate_state_bytes(repo)
+
+
+def test_a_checkout_kept_by_an_unusable_config_is_removed_by_cleanup_once_repaired(gate):
+    repo, scratch, env = gate
+    agent = config_agent(f"git -C {shlex.quote(str(repo))} config core.filemode tok3n-typed")
+    result = run_sweep(repo, scratch, env, "--model", "gpt-6.2-sol", agent=agent)
+    assert result.returncode == 18, result.stdout + result.stderr
+    assert "repair the repository's git config, then run 'cleanup " in result.stderr, result.stderr
+    registry = repo / ".git" / "adversarial-pipeline" / "checkouts.registry"
+    kept = [line for line in registry.read_text().splitlines() if line]
+    assert len(kept) == 1 and Path(kept[0]).is_dir(), kept
+    git(repo, "config", "core.filemode", "true")
+    assert kept[0] in git(repo, "worktree", "list", "--porcelain")
+    cleanup = run_script("cleanup", kept[0], "--repo", str(repo), env=env)
+    assert cleanup.returncode == 0, cleanup.stdout + cleanup.stderr
+    assert not Path(kept[0]).exists(), kept[0]
+    assert kept[0] not in git(repo, "worktree", "list", "--porcelain")
+    assert kept[0] not in registry.read_text()
 
 
 def test_the_effective_hooks_path_is_never_stored(gate, tmp_path):
