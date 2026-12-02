@@ -487,8 +487,69 @@ def test_delta_honours_an_explicit_story_base(gate):
                            delta=True, story_base=head_b)
     assert sweep.returncode == 0, sweep.stdout + sweep.stderr
     dossier = copy.read_text()
-    assert "STORY-BASE:" not in dossier, dossier
+    assert f"STORY-BASE: {head_b} {head_b}" in dossier, dossier
+    assert "STORY-BASE: base " not in dossier, dossier
     assert f"BASE: {head_b} {head_b}" in dossier, dossier
+
+
+def test_a_delta_from_a_gate_started_at_its_own_head_names_the_reviewed_range(gate):
+    """A first gate with `--base HEAD` at A records story base A on run (A,A); a --delta re-gate at
+    B reviews A...B, so its dossier names both bases and the range though they are equal (AC1)."""
+    write_spec(gate)
+    head_a = _git(gate.repo, gate.env, "rev-parse", "HEAD")
+    gate.accept_full_run("HEAD")
+    head_b = commit_change(gate.repo, gate.env, "three\n")
+    pre = gate.preflight(delta=True)
+    assert pre.returncode == 0, pre.stdout + pre.stderr
+    copy = gate.scratch / "sweep-dossier-copy.md"
+    sweep = gate.run_phase("sweep", capturing_agent(gate.scratch / "aa-sweep.launched", copy), delta=True)
+    assert sweep.returncode == 0, sweep.stdout + sweep.stderr
+    dossier = copy.read_text()
+    assert f"STORY-BASE: HEAD {head_a}" in dossier, dossier
+    assert f"DELTA-BASE: {head_a} {head_a}" in dossier, dossier
+    assert f"REVIEWED RANGE: {head_a}...{head_b}" in dossier, dossier
+
+
+def unusable_story_base_run(gate: Gate) -> tuple[Path, str]:
+    """An accepted run whose story-base records name a commit this repository does not have."""
+    write_spec(gate)
+    accepted = gate.accept_full_run("base")
+    missing = "0123456789abcdef0123456789abcdef01234567"
+    records = list(accepted.glob("story-base*"))
+    assert records, sorted(p.name for p in accepted.iterdir())
+    for record in records:
+        record.write_text(f"sha={missing}\nref=base\n")
+    return accepted, _git(gate.repo, gate.env, "rev-parse", "HEAD")
+
+
+def runs_in_store(gate: Gate) -> list[str]:
+    out_base = Path(_git(gate.repo, gate.env, "rev-parse", "--path-format=absolute",
+                         "--git-path", "adversarial-pipeline"))
+    return sorted(p.name for p in (out_base / "runs").iterdir())
+
+
+def test_delta_refuses_a_resolved_run_whose_recorded_story_base_is_unavailable(gate):
+    accepted, head_b = unusable_story_base_run(gate)
+    commit_change(gate.repo, gate.env, "three\n")
+    before = runs_in_store(gate)
+    result = gate.preflight(delta=True)
+    assert result.returncode == 12, result.stdout + result.stderr
+    assert (f"--delta resolved run {accepted.name}, whose recorded story base is not available here; "
+            "pass --story-base") in result.stderr, result.stderr
+    assert runs_in_store(gate) == before
+
+
+def test_a_base_at_an_accepted_head_refuses_an_unavailable_recorded_story_base(gate):
+    accepted, head_b = unusable_story_base_run(gate)
+    commit_change(gate.repo, gate.env, "three\n")
+    before = runs_in_store(gate)
+    result = gate.preflight(head_b)
+    assert result.returncode == 12, result.stdout + result.stderr
+    assert (f"the accepted run {accepted.name} records a story base that is not available here; "
+            "pass --story-base") in result.stderr, result.stderr
+    assert runs_in_store(gate) == before
+    pre = gate.preflight(head_b, story_base="base")
+    assert pre.returncode == 0, pre.stdout + pre.stderr
 
 
 def test_a_base_older_than_the_previous_accepted_head_reviews_that_range(gate):
@@ -1359,7 +1420,18 @@ def test_hostile_git_config_still_reuses_the_identical_tree(tmp_path):
     assert b"file changed" in default_stat or b"files changed" in default_stat, default_stat
 
 
-# --- AC4: the non-delta path is byte-identical to the pre-change script ---------------------------
+# --- AC4: the non-delta path is byte-identical to the pre-change script, apart from the AC7 lines ---
+
+# AC4 (amended 2026-12-02) exempts exactly the dossier's checkout and session-scratch path lines,
+# which AC7 makes machine-independent: each historical line maps to the one line that replaces it.
+AC7_LINE_CHANGES = {
+    b"The session's scratch directory is <SESSION-SCRATCH>; keep any artifact you create there.\n":
+        b"The session's scratch directory is $ADVERSARIAL_SESSION_SCRATCH (otherwise the path your "
+        b"brief names); keep any artifact you create there.\n",
+    b"CHECKOUT: <CHECKOUT>\n":
+        b"CHECKOUT: $ADVERSARIAL_CHECKOUT (the throwaway checkout of HEAD: your working directory "
+        b"when the gate launched you, otherwise the path your brief names)\n",
+}
 
 APP_BASE = (
     "def total(items):\n    ans = 0\n    for item in items:\n        ans += item\n"
@@ -1372,11 +1444,12 @@ APP_HEAD = (
 )
 
 
-def test_the_non_delta_sweep_dossier_is_byte_identical_to_the_pre_change_script(tmp_path):
+def test_the_non_delta_sweep_dossier_matches_the_pre_change_script_apart_from_the_ac7_lines(tmp_path):
     # GOLDEN was captured from the pre-change script - origin/main 73cc334, the base this change is
     # merged onto, whose sweep prompt carries SKL-404's acceptance-rule probe block: the same
     # deterministic repository, `preflight --full-suite off` then `dossier sweep`, with the
-    # checkout/scratch paths and commit ids normalized. It is not regenerated from this script.
+    # checkout/scratch paths and commit ids normalized. It is not regenerated from this script, and
+    # every byte outside the two AC7 lines must still match it.
     env = fixed_env(tmp_path)
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1417,7 +1490,11 @@ def test_the_non_delta_sweep_dossier_is_byte_identical_to_the_pre_change_script(
     commit_placeholder = "<COMMIT-ID" + "-" * 29 + ">"
     normalized = normalized.replace(base_sha.encode(), commit_placeholder.encode())
     normalized = normalized.replace(head_sha.encode(), commit_placeholder.encode())
-    assert normalized == GOLDEN.read_bytes(), (
-        "the non-delta sweep dossier changed from the pre-change script; diff:\n"
-        + normalized.decode(errors="replace")
+    got = normalized.splitlines(keepends=True)
+    golden = GOLDEN.read_bytes().splitlines(keepends=True)
+    assert len(got) == len(golden), normalized.decode(errors="replace")
+    changed = {golden[i]: got[i] for i in range(len(golden)) if got[i] != golden[i]}
+    assert changed == AC7_LINE_CHANGES, (
+        "the non-delta sweep dossier differs from the pre-change script outside the AC7 lines, or an "
+        f"AC7 line lacks its new form: {changed}"
     )

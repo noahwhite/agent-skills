@@ -271,7 +271,7 @@ The mode, set by `--no-sweep` and nothing else, decides the candidate source: a 
 "$PIPELINE" run arbitrate --base "$BASE" --model "<profile.review.pre_pr.arbiter model>" --agent "<profile.review.pre_pr.arbiter name>" --spec "$SPEC" --scratch "$scratch" --agent-cmd "<template>"
 ```
 
-Its dossier carries the story, the diffstat, both phase reports, the base and head, and the path of its own read-only checkout, but no diff: the arbiter reads the diff and any file it needs in that checkout.
+Its dossier carries the story, the diffstat, both phase reports, the base and head, and names its own read-only checkout through `ADVERSARIAL_CHECKOUT`, but carries no diff: the arbiter reads the diff and any file it needs in that checkout.
 The arbiter filters hallucinations and unexploitable edge cases, weighs Phase-2 empirical results over Phase-1 theory, surfaces cross-module and architectural regressions, writes the report, and states which categories it found clean.
 Its output is the gate's deliverable.
 
@@ -292,6 +292,9 @@ spec's record, while an inspection command only reads it: `paths --spec <other>`
 it nor override a recorded value.
 A spec-less gate start records it too, in the run's single legacy record.
 When `--delta` resolves a run based at its own head that records no story base, it exits 12 before any run state and asks for `--story-base`, so the dossier never loses the reviewed range.
+A `--delta` dossier names both bases and the reviewed range even when the two bases are equal, as after a first gate started at its own head.
+When the run a gate start inherits its story base from records a commit this repository does not have, it also exits 12 before any run state and asks for `--story-base`, rather than pairing the recorded ref with another SHA.
+A pipeline update that changes a phase prompt lapses the acceptances stamped under the old prompt and the arbitrations built on them, so such a run is neither a delta base (exit 12) nor a reuse producer (exit 13) until its head is gated afresh.
 
 When an accepted run for the same spec has the same tree identity
 (`<mergeBaseTree>-<headTree>-<specSha>`), `run sweep` and `run hunt` accept its artifact without

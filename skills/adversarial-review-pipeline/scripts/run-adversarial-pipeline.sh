@@ -1129,6 +1129,16 @@ story_records_disagree() {  # $1 run dir
   [ "$(printf '%s\n' "$shas" | sed -n '$=')" -gt 1 ]
 }
 
+# True when a run carries a story-base record whose commit this repository cannot resolve: the
+# record cannot be used, and falling back to the run's base would pair the recorded ref with an
+# unrelated SHA, so a gate start must be told the story base instead.
+story_record_unusable() {  # $1 run dir
+  local text sha
+  text="$(story_record_text "$1")" || return 1
+  sha="$(printf '%s\n' "$text" | sed -n 's/^sha=//p' | head -n 1)"
+  ! { [ -n "$sha" ] && git rev-parse --verify -q "${sha}^{commit}" >/dev/null; }
+}
+
 # The story base recorded beside a run directory at that run's first gate; the run's base otherwise.
 run_story_base() {  # $1 run dir, $2 the run's base SHA
   local text sha
@@ -1202,6 +1212,9 @@ resolve_delta_base() {
   BASE_SHA="${cand_heads[$best]}"
   BASE="$BASE_SHA"
   if [ "$STORY_BASE_SET" -eq 0 ]; then
+    if story_record_unusable "${cand_dirs[$best]}"; then
+      die 12 "--delta resolved run $best_name, whose recorded story base is not available here; pass --story-base <the story's base>"
+    fi
     STORY_BASE_SHA="$(run_story_base "${cand_dirs[$best]}" "${best_name%%-*}")"
     STORY_BASE="$(run_story_base_ref "${cand_dirs[$best]}" "${best_name%%-*}")"
     # A winning run based at its own head with no record would make the story base the delta base
@@ -1233,6 +1246,7 @@ lookup_story_base() {  # $1 base SHA -> "<story sha> <story ref>", or fail
     fi
   done
   [ -n "$best" ] || return 1
+  if story_record_unusable "$best"; then printf '%s\n' "$best_name"; return 2; fi
   printf '%s %s\n' "$(run_story_base "$best" "$1")" "$(run_story_base_ref "$best" "$1")"
 }
 
@@ -1254,8 +1268,12 @@ if [ "$STORY_BASE_SET" -eq 1 ]; then
     || die 12 "story base ref '$STORY_BASE' does not exist (fetch it first)."
 fi
 if [ -z "${STORY_BASE_SHA:-}" ]; then
-  if lookup="$(lookup_story_base "$BASE_SHA")"; then
+  lookup_rc=0
+  lookup="$(lookup_story_base "$BASE_SHA")" || lookup_rc=$?
+  if [ "$lookup_rc" -eq 0 ]; then
     STORY_BASE_SHA="${lookup%% *}"; STORY_BASE="${lookup#* }"
+  elif [ "$lookup_rc" -eq 2 ]; then
+    die 12 "the accepted run $lookup records a story base that is not available here; pass --story-base <the story's base>"
   fi
 fi
 if [ -z "${STORY_BASE_SHA:-}" ]; then STORY_BASE_SHA="$BASE_SHA"; STORY_BASE="$BASE"; fi
@@ -1307,7 +1325,9 @@ if [ "$GATE_START" -eq 1 ] && [ -n "${STORY_BASE_SHA:-}" ]; then
     fi
   fi
 fi
-if [ "$STORY_BASE_SHA" = "$BASE_SHA" ]; then DELTA_ACTIVE=0; else DELTA_ACTIVE=1; fi
+# A --delta invocation reviewed a delta even when the story base equals the delta base (a first
+# gate started at its own head), so its dossier names both bases and the range either way.
+if [ "$DELTA" -eq 1 ] || [ "$STORY_BASE_SHA" != "$BASE_SHA" ]; then DELTA_ACTIVE=1; else DELTA_ACTIVE=0; fi
 PHASE0="$RUN_DIR/phase0-preflight.md"
 SUITE_LOG="$RUN_DIR/phase0-suite.log"
 PHASE1="$RUN_DIR/phase1-sweep.md"
@@ -3294,7 +3314,7 @@ case "$cmd" in
     write_size_sidecar "$phase" "$dossier"
     bind_phase "$phase"
     echo "CHECKOUT: $checkout" >&2
-    echo "Work only in that checkout (never the primary checkout); the $phase dossier names it too. Remove it with 'cleanup $checkout' once the phase is recorded." >&2
+    echo "Work only in that checkout (never the primary checkout), and give its path to the $phase reviewer: the dossier names it only as \$ADVERSARIAL_CHECKOUT, which 'run' sets. Remove it with 'cleanup $checkout' once the phase is recorded." >&2
     shard_hint=""
     if [ "$phase" = "hunt" ]; then
       if [ "$SHARD_SET" -eq 1 ]; then
