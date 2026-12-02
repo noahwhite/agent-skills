@@ -31,9 +31,8 @@
 #                               # for the paths changed in REF...HEAD (see "Review checklist")
 # Every command also takes --repo DIR. Every command except cleanup takes its run's base as
 # --base REF or, for a re-gate, --delta (which resolves the base from the run store; see
-# "Delta base and reuse"). --story-base REF names the story's own base for a re-gate (--delta, or a
-# --base at an accepted run's head); omitted, it is the merge base of origin/HEAD and HEAD. A first
-# gate's story base is its own base.
+# "Delta base and reuse"). --story-base REF names the story's own base; --delta requires it, and the
+# script never infers a story base.
 #
 # Runs: artifacts live in a run directory keyed by the base and head commit SHAs, under
 # `git rev-parse --git-path adversarial-pipeline`. A phase is accepted only when its artifact is
@@ -106,14 +105,17 @@
 # the producing run of a reused phase). With no candidate, --delta exits 12 and changes no run
 # state; it never falls back to the story base. The first gate of a story passes the story base with
 # --base. The run and its acceptance are keyed on (base, HEAD, spec), so a delta run has its own run
-# directory and its own stamps. The story base is provenance, not a diff range, and is never stored:
-# a first gate's story base is its own base, and a re-gate's is --story-base, else the merge base of
-# origin/HEAD and HEAD, else the re-gate exits 12. An explicit story base need not be an ancestor of
-# HEAD. An inherited ADVERSARIAL_BASE is overridden by an explicit --delta; an explicit --base
-# together with --delta is a usage error.
+# directory and its own stamps. The story base is provenance, not a diff range: it is only ever the
+# explicit --story-base REF, never looked up, stored or derived. --delta without --story-base exits
+# 12 ("--delta requires --story-base <ref>"), as does a story base that does not resolve or shares
+# no history with HEAD. An inherited ADVERSARIAL_BASE is overridden by an explicit --delta; an
+# explicit --base together with --delta is a usage error.
 #
-# Every dossier names the story base and the run's base (the delta base) and states the reviewed
-# commit range, a first gate included, where the two bases are equal and the range is the whole diff.
+# The dossier header is a pure function of the refs given. The BASE: line is the run's base and the
+# REVIEWED RANGE: line is always <base SHA>..<HEAD SHA>. With --story-base, the STORY-BASE: line
+# names that ref and the merge base of it and HEAD; without it (a non-delta run), the line says no
+# story base was supplied and the range is relative to BASE only. The DELTA-BASE: line names the
+# run's base on every run (equal to BASE: on a non-delta run), so the header has one fixed shape.
 #
 # Reuse of an identical tree: a run's reuse identity is the tree OID of the merge base of
 # (base, HEAD), the tree OID of HEAD, and the sha256 of the spec, written
@@ -1216,26 +1218,20 @@ resolve_delta_base() {
   BASE="$BASE_SHA"
 }
 
-# True when the base is the head of a run the arbiter accepted for this invocation's spec: a run
-# from that base re-gates this story's delta. An acceptance under another spec (another story, or
-# this story before a spec edit) leaves an explicit base a first gate.
-base_is_accepted_head() {  # $1 base SHA
-  local rundir name base head spec ns
-  for rundir in "$OUT_BASE"/runs/*; do
-    [ -d "$rundir" ] || continue
-    name="$(basename -- "$rundir")"
-    [[ "$name" =~ $RUN_NAME_RE ]] || continue
-    base="${BASH_REMATCH[1]}"; head="${BASH_REMATCH[2]}"
-    [ "$head" = "$1" ] || continue
-    spec="$(run_field "$rundir" spec)" || continue
-    [ "$spec" = "$SPEC_SHA" ] || continue
-    ns="$(run_field "$rundir" no_sweep)" || ns=0
-    phase_accepted_in_run "$rundir" "$base" "$head" "$spec" "$ns" arbitrate && return 0
-  done
-  return 1
-}
-
 if [ -n "$SPEC_FILE" ]; then SPEC_SHA="$(sha_of "$SPEC_FILE")"; else SPEC_SHA="none"; fi
+
+# --delta needs the story base for its header, and the story base is never inferred.
+if [ "$DELTA" -eq 1 ] && [ "$STORY_BASE_SET" -eq 0 ]; then
+  die 12 "--delta requires --story-base <ref> (the story's base, for example origin/<integration branch>); the script never infers a story base."
+fi
+STORY_BASE_SHA=""
+if [ "$STORY_BASE_SET" -eq 1 ]; then
+  [ -n "$STORY_BASE" ] || die 12 "--story-base needs a non-empty ref."
+  story_tip="$(git rev-parse --verify -q "${STORY_BASE}^{commit}")" \
+    || die 12 "story base ref '$STORY_BASE' does not exist (fetch it first)."
+  STORY_BASE_SHA="$(git merge-base "$story_tip" "$HEAD_SHA")" \
+    || die 12 "story base ref '$STORY_BASE' shares no history with HEAD."
+fi
 
 if [ "$DELTA" -eq 1 ]; then
   resolve_delta_base
@@ -1243,27 +1239,6 @@ else
   [ -n "$BASE" ] || die 12 "--base (or ADVERSARIAL_BASE) is required; use origin/<profile.git.integration_branch> after a fetch."
   BASE_SHA="$(git rev-parse --verify -q "${BASE}^{commit}")" || die 12 "base ref '$BASE' does not exist (fetch it first)."
 fi
-
-# The story base is derived when a gate writes dossiers, never stored. A first gate (a --base that
-# is not the head of a run accepted for this spec) reviews the whole diff, so its story base is its own base. Any
-# other run (--delta, or a --base at such a head) takes an explicit --story-base, else
-# the merge base of origin/HEAD and HEAD; with neither it refuses rather than present the delta
-# base as the story base. The story base is provenance, not a diff range: the reviewed range is
-# always the run's own base...HEAD.
-case "$cmd" in
-  preflight|dossier|run)
-    if [ "$STORY_BASE_SET" -eq 1 ]; then
-      STORY_BASE_SHA="$(git rev-parse --verify -q "${STORY_BASE}^{commit}")" \
-        || die 12 "story base ref '$STORY_BASE' does not exist (fetch it first)."
-    elif [ "$DELTA" -eq 0 ] && ! base_is_accepted_head "$BASE_SHA"; then
-      STORY_BASE="$BASE"; STORY_BASE_SHA="$BASE_SHA"
-    elif STORY_BASE_SHA="$(git merge-base refs/remotes/origin/HEAD "$HEAD_SHA" 2>/dev/null)"; then
-      STORY_BASE="merge-base(origin/HEAD, HEAD)"
-    else
-      die 12 "this run re-gates from base $BASE_SHA, and its story base cannot be derived: origin/HEAD is not set or shares no history with HEAD; pass --story-base <the story's base> (for example origin/<integration branch>)."
-    fi
-    ;;
-esac
 
 RUN_ID="${BASE_SHA}-${HEAD_SHA}"
 RUN_DIR="$OUT_BASE/runs/$RUN_ID"
@@ -2837,9 +2812,13 @@ pinned_enum() {  # the arguments of one git diff invocation
 emit_context() {  # $1 = 1 to embed the unified diff, 0 for the diffstat only
   echo "===== RUN (the first BASE:, HEAD: and CHECKOUT: lines below are this run's; read anything not embedded here in your checkout: git diff ${BASE_SHA}...HEAD) ====="
   echo "BASE: ${BASE} ${BASE_SHA}"
-  echo "STORY-BASE: ${STORY_BASE} ${STORY_BASE_SHA}"
+  if [ "$STORY_BASE_SET" -eq 1 ]; then
+    echo "STORY-BASE: ${STORY_BASE} ${STORY_BASE_SHA}"
+  else
+    echo "STORY-BASE: not supplied (reviewed range is relative to BASE only)"
+  fi
   echo "DELTA-BASE: ${BASE} ${BASE_SHA}"
-  echo "REVIEWED RANGE: ${BASE_SHA}...${HEAD_SHA} (the range this run reviewed; the story base is ${STORY_BASE_SHA})"
+  echo "REVIEWED RANGE: ${BASE_SHA}..${HEAD_SHA}"
   echo "HEAD: ${HEAD_SHA}"
   echo "$CHECKOUT_LINE"
   echo

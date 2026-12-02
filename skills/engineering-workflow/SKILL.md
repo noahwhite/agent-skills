@@ -117,7 +117,7 @@ Any PR a spike produces runs every gate steps 4 to 10 define: the `spike` path c
 
 Load the `adversarial-review-pipeline` skill and run it to completion on every review; its arbitration report is this gate's output.
 No fixes before its hunt phase.
-The re-gate base follows that skill's "Delta re-gate and reuse" section: the first gate of a story passes `--base origin/<integration branch>`, a re-gate after a fix must pass `--delta`, and when `--delta` exits 12 because no accepted run is an ancestor of HEAD (usually after a rebase onto a moved base) the re-gate must pass `--base origin/<integration branch>`, a full review the script never falls back to by itself.
+The re-gate base follows that skill's "Delta re-gate and reuse" section: the first gate of a story passes `--base origin/<integration branch>`, a re-gate after a fix must pass `--delta --story-base origin/<integration branch>`, and when `--delta` exits 12 because no accepted run is an ancestor of HEAD (usually after a rebase onto a moved base) the re-gate must pass `--base origin/<integration branch>`, a full review the script never falls back to by itself.
 
 ### Escalation: the gated two-lens loop
 
