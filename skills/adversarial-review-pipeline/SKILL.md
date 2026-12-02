@@ -280,19 +280,19 @@ Its output is the gate's deliverable.
 
 ### Delta re-gate and reuse
 
-The first gate of a story passes `--base origin/<integration branch>`.
+The first gate of a story passes `--base origin/<integration branch> --story-base origin/<integration branch>`.
 A re-gate after a fix must pass `--delta --story-base origin/<integration branch>`: `--delta` resolves the head of the last accepted run from the run store and reviews only the delta since it.
 HEAD is its own ancestor, so an accepted run at HEAD itself makes HEAD the delta base.
 `--delta` considers only runs accepted for the same spec, so a re-gate passes the same `--spec "$SPEC"` on every command, the preflight included.
-When `--delta` exits 12 because no accepted run for the spec is an ancestor of HEAD, it changes no run state, and the re-gate must then pass `--base origin/<integration branch>`, which reviews the whole diff.
+When `--delta` exits 12 because no accepted run for the spec is an ancestor of HEAD, it changes no run state, and the re-gate must then pass `--base origin/<integration branch> --story-base origin/<integration branch>`, which reviews the whole diff.
 The usual cause of exit 12 is a rebase onto a moved base, which leaves no accepted head in HEAD's ancestry.
 The script never falls back to a full review by itself, so that fallback is the caller's explicit choice, and a delta with no ancestor is always a full review: no case is left where the rule cannot be followed.
 The story base is only ever the explicit `--story-base REF`: the script never looks it up, stores it or infers it.
 `--delta` requires `--story-base`; without it, or with a story base that does not resolve or shares no history with HEAD, every command exits 12 before any run state.
 A re-gate passes the same `--delta --story-base origin/<integration branch>` on every command, the preflight included.
 The dossier header is a pure function of the refs given.
-`BASE:` is the run's base and `REVIEWED RANGE:` is always `<base SHA>..<HEAD SHA>`.
-`STORY-BASE:` names the story base ref and its merge base with HEAD, so a wrong or advanced `--story-base` is visible; on a first gate without `--story-base` it says no story base was supplied and the reviewed range is relative to `BASE:` only.
+`BASE:` is the run's base and `REVIEWED RANGE:` is always `<base SHA>...<HEAD SHA>`, the three-dot range the diff is taken over.
+`STORY-BASE:` names the story base ref and its merge base with HEAD, so a wrong or advanced `--story-base` is visible; on a run without `--story-base` it says no story base was supplied and the reviewed range is relative to `BASE:` only.
 `DELTA-BASE:` names the run's base on every run, equal to `BASE:` on a non-delta run, so the header has one fixed shape.
 The story base is provenance, not a diff range, so it need not be an ancestor of HEAD.
 A pipeline update that changes a phase prompt lapses the acceptances stamped under the old prompt and the arbitrations built on them, so such a run is neither a delta base (exit 12) nor a reuse producer (exit 13) until its head is gated afresh.

@@ -664,9 +664,9 @@ NO_DEPLOYMENT_QA_SHA256 = "cb1e875107f7823661515ab7d71329c4329a8d9a8bde381a932ac
 # arbitration rule and the review-of-record line the engineer brief assets carry. SKL-411 re-pinned all three for
 # the re-gate line's --story-base.
 ENGINEER_SHA256 = {
-    "deployed": "69234443c7512e8b336d38e23b7f5d27dba0b25f4fdb885ca8b21154ff9456bb",
-    "no-deployment": "de17ed89a6d61d0ec159a3d5df871fb9430068788132ab86a9bce46b9c36416a",
-    "spike": "efa0873766458908516ccc64d377f2887e443acc6ab9883538b0638752502869",
+    "deployed": "c3aee2a1a1ce503e309b418cc0ea8670ad99a5e4d66b316d0c2ba8b5b87d65de",
+    "no-deployment": "d4a2c11a63229a61392b12b74e87d587793bd98517b9bf5f2788da1429c3e7d8",
+    "spike": "ad7354d5246bbd5bdad59ac00ab2b5718d7a046de45603f30bf5cc6b24481c49",
 }
 
 

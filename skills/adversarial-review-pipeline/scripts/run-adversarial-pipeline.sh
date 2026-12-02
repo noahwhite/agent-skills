@@ -112,7 +112,7 @@
 # explicit --base together with --delta is a usage error.
 #
 # The dossier header is a pure function of the refs given. The BASE: line is the run's base and the
-# REVIEWED RANGE: line is always <base SHA>..<HEAD SHA>. With --story-base, the STORY-BASE: line
+# REVIEWED RANGE: line is always <base SHA>...<HEAD SHA>, the range the diff is taken over. With --story-base, the STORY-BASE: line
 # names that ref and the merge base of it and HEAD; without it (a non-delta run), the line says no
 # story base was supplied and the range is relative to BASE only. The DELTA-BASE: line names the
 # run's base on every run (equal to BASE: on a non-delta run), so the header has one fixed shape.
@@ -2821,7 +2821,7 @@ emit_context() {  # $1 = 1 to embed the unified diff, 0 for the diffstat only
     echo "STORY-BASE: not supplied (reviewed range is relative to BASE only)"
   fi
   echo "DELTA-BASE: ${BASE} ${BASE_SHA}"
-  echo "REVIEWED RANGE: ${BASE_SHA}..${HEAD_SHA}"
+  echo "REVIEWED RANGE: ${BASE_SHA}...${HEAD_SHA}"
   echo "HEAD: ${HEAD_SHA}"
   echo "$CHECKOUT_LINE"
   echo

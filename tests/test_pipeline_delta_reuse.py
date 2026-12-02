@@ -278,7 +278,7 @@ def test_a_delta_dossier_names_both_bases_and_reviews_only_the_delta_range(gate)
     assert header_lines(dossier) == [
         f"STORY-BASE: base {base_a}",
         f"DELTA-BASE: {head_b} {head_b}",
-        f"REVIEWED RANGE: {head_b}..{head_c}",
+        f"REVIEWED RANGE: {head_b}...{head_c}",
     ], dossier
     diff = dossier.split("===== DIFF (", 1)[1]
     assert "-two" in diff and "+three" in diff and "-one" not in diff, diff
@@ -299,7 +299,7 @@ def test_a_first_gate_header_says_the_story_base_was_not_supplied(gate):
     assert result.returncode == 0, result.stdout + result.stderr
     dossier = copy.read_text()
     assert header_lines(dossier) == [
-        NOT_SUPPLIED, f"DELTA-BASE: base {base_a}", f"REVIEWED RANGE: {base_a}..{head_b}"], dossier
+        NOT_SUPPLIED, f"DELTA-BASE: base {base_a}", f"REVIEWED RANGE: {base_a}...{head_b}"], dossier
     diff = dossier.split("===== BLUEPRINT", 1)[1]
     assert "tracked.txt" in diff, diff
 
@@ -316,7 +316,7 @@ def test_a_first_gate_with_its_own_base_as_story_base_names_it_twice(gate):
     assert result.returncode == 0, result.stdout + result.stderr
     assert header_lines(copy.read_text()) == [
         f"STORY-BASE: base {base_a}", f"DELTA-BASE: base {base_a}",
-        f"REVIEWED RANGE: {base_a}..{head_b}"], copy.read_text()
+        f"REVIEWED RANGE: {base_a}...{head_b}"], copy.read_text()
 
 
 def test_delta_and_an_explicit_base_at_an_accepted_head_give_the_same_header(gate):
@@ -337,7 +337,7 @@ def test_delta_and_an_explicit_base_at_an_accepted_head_give_the_same_header(gat
     assert headers[0] == headers[1] == [
         f"STORY-BASE: base {base_a}",
         f"DELTA-BASE: {head_b} {head_b}",
-        f"REVIEWED RANGE: {head_b}..{head_c}",
+        f"REVIEWED RANGE: {head_b}...{head_c}",
     ], headers
 
 
@@ -530,7 +530,7 @@ def test_delta_at_an_accepted_current_head_takes_that_head_as_the_base(gate):
     sweep = gate.run_phase("sweep", capturing_agent(gate.scratch / "at-head.launched", copy), delta=True)
     assert sweep.returncode == 0, sweep.stdout + sweep.stderr
     assert header_lines(copy.read_text()) == [
-        f"STORY-BASE: base {base_a}", f"DELTA-BASE: {head} {head}", f"REVIEWED RANGE: {head}..{head}",
+        f"STORY-BASE: base {base_a}", f"DELTA-BASE: {head} {head}", f"REVIEWED RANGE: {head}...{head}",
     ], copy.read_text()
 
 
@@ -581,7 +581,7 @@ def test_delta_names_the_story_base_it_is_given(gate):
     dossier = copy.read_text()
     assert header_lines(dossier) == [
         f"STORY-BASE: {head_b} {head_b}", f"DELTA-BASE: {head_b} {head_b}",
-        f"REVIEWED RANGE: {head_b}..{head_c}",
+        f"REVIEWED RANGE: {head_b}...{head_c}",
     ], dossier
     assert f"BASE: {head_b} {head_b}" in dossier, dossier
 
@@ -610,10 +610,10 @@ def test_a_polluted_run_store_leaves_the_headers_a_function_of_the_refs_given(ga
     _git(gate.repo, gate.env, "branch", "side-0", "base")
     clean = first_gate_and_delta_headers(gate, ("base", "side-0"))
     assert clean == [
-        [NOT_SUPPLIED, f"DELTA-BASE: base {base_a}", f"REVIEWED RANGE: {base_a}..{head_c}"],
-        [f"STORY-BASE: base {base_a}", f"DELTA-BASE: {head_b} {head_b}", f"REVIEWED RANGE: {head_b}..{head_c}"],
+        [NOT_SUPPLIED, f"DELTA-BASE: base {base_a}", f"REVIEWED RANGE: {base_a}...{head_c}"],
+        [f"STORY-BASE: base {base_a}", f"DELTA-BASE: {head_b} {head_b}", f"REVIEWED RANGE: {head_b}...{head_c}"],
         [f"STORY-BASE: side-0 {base_a}", f"DELTA-BASE: {head_b} {head_b}",
-         f"REVIEWED RANGE: {head_b}..{head_c}"],
+         f"REVIEWED RANGE: {head_b}...{head_c}"],
     ], clean
     # Pollute: another spec accepted at this story's own HEAD (from a base of its own, so it keeps its
     # own run directory), and this spec and another accepted on divergent side branches.
@@ -657,10 +657,10 @@ def test_the_header_does_not_depend_on_unrelated_accepted_runs(gate):
             assert sweep.returncode == 0, sweep.stdout + sweep.stderr
             headers.append(header_lines(copy.read_text()))
     assert headers[0] == headers[2] == [
-        NOT_SUPPLIED, f"DELTA-BASE: {head_a} {head_a}", f"REVIEWED RANGE: {head_a}..{head_b}"], headers
+        NOT_SUPPLIED, f"DELTA-BASE: {head_a} {head_a}", f"REVIEWED RANGE: {head_a}...{head_b}"], headers
     assert headers[1] == headers[3] == [
         f"STORY-BASE: {head_a} {head_a}", f"DELTA-BASE: {head_a} {head_a}",
-        f"REVIEWED RANGE: {head_a}..{head_b}"], headers
+        f"REVIEWED RANGE: {head_a}...{head_b}"], headers
 
 
 def store_listing(gate: Gate) -> list[str]:
@@ -721,7 +721,7 @@ def test_the_documented_re_gate_names_an_integration_branch_that_is_not_the_defa
     assert header_lines(copy.read_text()) == [
         f"STORY-BASE: origin/integration {integration_b}",
         f"DELTA-BASE: {head_c} {head_c}",
-        f"REVIEWED RANGE: {head_c}..{head_d}",
+        f"REVIEWED RANGE: {head_c}...{head_d}",
     ], copy.read_text()
     assert integration_b != base_a
     skill = (ROOT / "skills" / "adversarial-review-pipeline" / "SKILL.md").read_text()
@@ -751,7 +751,7 @@ def test_a_base_older_than_the_previous_accepted_head_reviews_that_range(gate):
     dossier = copy.read_text()
     assert header_lines(dossier) == [
         f"STORY-BASE: base {base_a}", f"DELTA-BASE: {head_b} {head_b}",
-        f"REVIEWED RANGE: {head_b}..{head_e}",
+        f"REVIEWED RANGE: {head_b}...{head_e}",
     ], dossier
 
 
@@ -861,7 +861,7 @@ def test_an_explicit_story_base_is_named_as_given(gate):
     assert run.returncode == 0, run.stdout + run.stderr
     assert header_lines(copy.read_text()) == [
         f"STORY-BASE: {head_b} {head_b}", f"DELTA-BASE: base {base_a}",
-        f"REVIEWED RANGE: {base_a}..{head_b}",
+        f"REVIEWED RANGE: {base_a}...{head_b}",
     ], copy.read_text()
 
 
@@ -1041,7 +1041,31 @@ def test_a_story_base_that_is_not_an_ancestor_is_kept_as_provenance(gate):
     base_sha = _git(gate.repo, gate.env, "rev-parse", "base^{commit}")
     # The story base names the given ref and its merge base with HEAD.
     assert f"STORY-BASE: {sibling} {base_sha}" in dossier, dossier
-    assert f"REVIEWED RANGE: {base_sha}..{head}" in dossier, dossier
+    assert f"REVIEWED RANGE: {base_sha}...{head}" in dossier, dossier
+
+
+def test_a_first_gate_on_a_moved_integration_tip_prints_the_range_it_reviewed(gate):
+    """The documented first gate (`--base <tip> --story-base <tip>`) on a tip HEAD does not contain."""
+    write_spec(gate)
+    _git(gate.repo, gate.env, "checkout", "-q", "base")
+    (gate.repo / "moved.txt").write_text("integration moved\n")
+    _git(gate.repo, gate.env, "add", "moved.txt")
+    _git(gate.repo, gate.env, "commit", "-q", "-m", "integration moved")
+    tip = _git(gate.repo, gate.env, "rev-parse", "HEAD")
+    _git(gate.repo, gate.env, "checkout", "-q", "-")
+    result = gate.preflight(base=tip, story_base=tip)
+    assert result.returncode == 0, result.stdout + result.stderr
+    copy = gate.scratch / "sweep-dossier-copy.md"
+    result = gate.run_phase("sweep", capturing_agent(gate.scratch / "sweep.launched", copy),
+                            base=tip, story_base=tip)
+    assert result.returncode == 0, result.stdout + result.stderr
+    head = _git(gate.repo, gate.env, "rev-parse", "HEAD")
+    fork = _git(gate.repo, gate.env, "rev-parse", "base^{commit}")
+    assert header_lines(copy.read_text()) == [
+        f"STORY-BASE: {tip} {fork}", f"DELTA-BASE: {tip} {tip}", f"REVIEWED RANGE: {tip}...{head}"]
+    # Replaying the printed range gives the reviewed diff, without the integration-only file.
+    replay = _git(gate.repo, gate.env, "diff", "--name-only", f"{tip}...{head}")
+    assert "moved.txt" not in replay.split(), replay
 
 
 def test_a_user_attributes_file_cannot_hide_a_textual_change(tmp_path):
@@ -1591,7 +1615,7 @@ _C = b"<COMMIT-ID" + b"-" * 29 + b">"
 AC1_HEADER_LINES = [
     b"STORY-BASE: not supplied (reviewed range is relative to BASE only)\n",
     b"DELTA-BASE: base " + _C + b"\n",
-    b"REVIEWED RANGE: " + _C + b".." + _C + b"\n",
+    b"REVIEWED RANGE: " + _C + b"..." + _C + b"\n",
 ]
 
 APP_BASE = (
