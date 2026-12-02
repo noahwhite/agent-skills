@@ -2,9 +2,10 @@
 
 SKL-86. The arbitrate dossier carries no unified diff: it carries the story, the diffstat, both
 phase reports, the base ref and head SHA, and the arbiter's checkout on a `CHECKOUT: ` line. Every
-dossier - sweep, hunt and arbitrate, on the `run` and the `dossier` flows - states the absolute
-path of that phase's checkout on a `CHECKOUT: ` line and the base on a `BASE: <ref> <sha>` line,
-and the checkout exists before the dossier is written. A dossier that cannot be written leaves no
+dossier - sweep, hunt and arbitrate, on the `run` and the `dossier` flows - names that phase's
+checkout on a `CHECKOUT: ` line through `ADVERSARIAL_CHECKOUT`, never by path (SKL-411 AC7: the
+dossier bytes are the same on any machine), and the base on a `BASE: <ref> <sha>` line; the
+checkout exists before the dossier is written. A dossier that cannot be written leaves no
 registered checkout behind on either flow.
 
 Every test seeds a two-commit repository and reviews the head against its base commit, so the
@@ -24,6 +25,8 @@ SCRIPT = SKILL_DIR / "scripts" / "run-adversarial-pipeline.sh"
 SKILL_MD = SKILL_DIR / "SKILL.md"
 PHASES = ("sweep", "hunt", "arbitrate")
 BASE_REF = "base"
+CHECKOUT_VALUE = ("$ADVERSARIAL_CHECKOUT (the throwaway checkout of HEAD: your working directory when "
+                  "the gate launched you, otherwise the path your brief names)")
 
 
 def git(repo: Path, *args: str) -> str:
@@ -113,12 +116,13 @@ def registry_lines(repo: Path) -> list[str]:
     return [line for line in registry.read_text().splitlines() if line] if registry.exists() else []
 
 
-# The fake agent snapshots what it was handed at delivery: the dossier, whether the advertised
-# checkout existed, where it was run, and that checkout's HEAD and detached state.
+# The fake agent snapshots what it was handed at delivery: the dossier, whether the checkout the
+# dossier names (ADVERSARIAL_CHECKOUT) existed, where it was run, and that checkout's HEAD and
+# detached state.
 OBSERVER_AGENT = (
     'd={prompt_file}; s="$ADVERSARIAL_SESSION_SCRATCH/seen-$PHASE_NAME"; mkdir -p "$s"; '
     'cp "$d" "$s/dossier.md"; '
-    'c="$(sed -n "s/^CHECKOUT: //p" "$d")"; '
+    'c="$ADVERSARIAL_CHECKOUT"; '
     '{ printf "REVIEW-RAN: yes\\n"; '
     'if [ -n "$c" ] && [ -d "$c" ]; then echo "exists=yes"; else echo "exists=no"; fi; '
     'echo "pwd=$(pwd -P)"; echo "checkout_arg=$(cd {checkout} && pwd -P)"; '
@@ -284,8 +288,8 @@ def test_every_run_dossier_names_its_checkout_and_base(gate):
     seen = run_all_phases(gate)
     for phase in PHASES:
         dossier, observed = seen[phase]
-        checkout = line_value(dossier, "CHECKOUT: ")
-        assert Path(checkout).is_absolute(), f"{phase}: the checkout path is not absolute: {checkout}"
+        assert line_value(dossier, "CHECKOUT: ") == CHECKOUT_VALUE, phase
+        assert observed["advertised"] not in dossier, f"{phase}: the dossier names a per-run path"
         assert line_value(dossier, "BASE: ") == f"{BASE_REF} {gate['base']}", phase
 
 
@@ -294,11 +298,11 @@ def test_every_run_checkout_exists_at_delivery_detached_at_head_and_is_the_one_u
     used = set()
     for phase in PHASES:
         dossier, observed = seen[phase]
-        checkout = line_value(dossier, "CHECKOUT: ")
+        checkout = observed["advertised"]
+        assert Path(checkout).is_absolute(), f"{phase}: the checkout path is not absolute: {checkout}"
         assert observed["exists"] == "yes", f"{phase}: the advertised checkout did not exist at delivery"
         assert observed["advertised"] == observed["pwd"] == observed["checkout_arg"], \
             f"{phase}: the advertised checkout is not the one the agent ran in: {observed}"
-        assert observed["advertised"] == str(Path(checkout).resolve())
         assert observed["head"] == gate["head"], f"{phase}: the checkout is not at the reviewed head"
         assert observed["detached"] == "yes", f"{phase}: the checkout is not detached"
         used.add(checkout)
@@ -310,9 +314,9 @@ def test_every_dossier_flow_dossier_names_its_checkout_and_base(gate):
     for phase in PHASES:
         dossier, checkout, _ = dossier_phase(gate, phase)
         text = dossier.read_text()
-        assert line_value(text, "CHECKOUT: ") == str(checkout), \
-            f"{phase}: the dossier's checkout is not the one the command printed"
-        assert checkout.is_absolute(), checkout
+        assert line_value(text, "CHECKOUT: ") == CHECKOUT_VALUE, phase
+        assert str(checkout) not in text, f"{phase}: the dossier names the per-run checkout path"
+        assert checkout.is_absolute() and checkout.is_dir(), checkout
         assert line_value(text, "BASE: ") == f"{BASE_REF} {gate['base']}", phase
         if phase == "arbitrate":
             assert "===== DIFF" not in text and "diff --git" not in text
@@ -443,7 +447,7 @@ def test_the_run_header_names_the_first_markers_as_authoritative(gate):
     header = next(line for line in text.splitlines() if line.startswith("===== RUN"))
     assert "first" in header and "CHECKOUT:" in header, header
     first = next(line for line in text.splitlines() if line.startswith("CHECKOUT: "))
-    assert first == f"CHECKOUT: {checkout}", first
+    assert first == f"CHECKOUT: {CHECKOUT_VALUE}", first
 
 
 # --- SKILL.md no longer claims every dossier holds the whole diff ----------------------------------

@@ -147,7 +147,7 @@
 #
 # Isolation: every model phase runs in its own throwaway detached worktree at HEAD ({checkout},
 # also the command's working directory), never in the primary checkout. The checkout exists before
-# the phase's dossier is written, and every dossier names it on a 'CHECKOUT: <path>' line beside
+# the phase's dossier is written, and every dossier names it on a 'CHECKOUT: $ADVERSARIAL_CHECKOUT ...' line beside
 # 'BASE: <ref> <base SHA>' and 'HEAD: <sha>', so what a dossier does not embed is readable there:
 # the sweep and hunt dossiers embed the diff, the arbitrate dossier only its diffstat. A dossier
 # that cannot be written removes its checkout: `run` through its exit teardown, `dossier` itself
@@ -215,10 +215,10 @@
 # start and drops the rest; only when the header lines plus the first hunk already exceed the cap is
 # that hunk clipped, and a header that alone exceeds the cap is cut, both at a line boundary (zero
 # bytes when no complete line fits). The dropped remainder becomes one marker line,
-#   <!-- TRUNCATED: <path> (<shown>/<total> bytes) - the full diff of this file is in your checkout at <CHECKOUT> -->
+#   <!-- TRUNCATED: <path> (<shown>/<total> bytes) - the full diff of this file is in your checkout (the CHECKOUT: line) -->
 # where <path> is the destination path (the source path of a deletion), git-quoted only when it holds
 # a double quote, backslash or control byte, <total> is the file's uncapped section and <shown> what
-# was emitted, in bytes, and <CHECKOUT> is the dossier's own CHECKOUT: value. The diffstat is untouched,
+# was emitted, in bytes. The diffstat is untouched,
 # and a failing `git diff` still fails the dossier write. The call pins --no-color, the a/ and b/
 # prefixes, --submodule=short, --diff-algorithm=myers and --no-indent-heuristic, so a user's
 # color.ui, diff.noprefix, diff.mnemonicPrefix, diff.submodule, diff.algorithm or
@@ -406,6 +406,10 @@ set -euo pipefail
 
 DIFF_CAP_BYTES=4096   # bytes of unified-diff text per file in an embedded diff (see "Embedded diff" above)
 CHECKLIST_CAP_CHARS=8192   # characters of matched items in the sweep dossier (see "Review checklist" above)
+# A dossier names the phase's checkout and the session scratch directory through the environment the
+# gate exports to the agent, never by path, so its bytes are the same on any machine and in any run.
+CHECKOUT_LINE='CHECKOUT: $ADVERSARIAL_CHECKOUT (the throwaway checkout of HEAD: your working directory when the gate launched you, otherwise the path your brief names)'
+SCRATCH_SENTENCE="The session's scratch directory is \$ADVERSARIAL_SESSION_SCRATCH (otherwise the path your brief names); keep any artifact you create there."
 
 SCRIPT_DIR="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"   # the real directory, through any symlink
 
@@ -695,7 +699,7 @@ remove_checkout() {  # $1 = absolute path
   mv -- "$REGISTRY.tmp" "$REGISTRY"
   parent="$(dirname -- "$path")"
   case "$(basename -- "$parent")" in
-    adversarial-checkout.*) rmdir -- "$parent" 2>/dev/null || true ;;   # our own container, only if empty
+    adversarial-checkout.*) rmdir -- "$parent" 2>/dev/null || true ;;   # our own mktemp dir, only if empty
   esac
   git worktree prune
 }
@@ -775,15 +779,15 @@ hunt_budget_lines() {  # $1 = 1 when the dossier embeds an accepted sweep report
   echo "- End your report with the list of candidates you did not check, or 'none'."
 }
 
-# The hunt prompt, one emission per mode. $2 is the per-run scratch directory the prompt names; it is
-# passed in so the prompt's identity never depends on where this invocation's scratch happens to be.
-hunt_prompt_text() {  # $1 = 1 when a sweep report is embedded, $2 = the scratch directory to name
-  local has_sweep="${1:-0}" scratch="$2"
+# The hunt prompt, one emission per mode. It names no per-run path, so its identity and the dossier
+# bytes never depend on where this invocation's checkout or scratch happens to be.
+hunt_prompt_text() {  # $1 = 1 when a sweep report is embedded
+  local has_sweep="${1:-0}"
   echo "You are an empirical adversarial reviewer working in a THROWAWAY checkout of the unfixed head: the"
   echo "one on the CHECKOUT: line below. You may edit files in that checkout to run experiments; never"
   echo "commit, push, or touch any other tree."
   echo "Never write secrets to files or command arguments."
-  printf "The session's scratch directory is %s; keep any artifact you create there.\n" "$scratch"
+  echo "$SCRATCH_SENTENCE"
   echo
   if [ "$has_sweep" -eq 1 ]; then
     echo "Job 1 - VERIFY. For each candidate in the sweep report below:"
@@ -838,7 +842,7 @@ hunt_candidates_body() {  # $1 = 1 when a sweep report is embedded
 hunt_prompt_id() {  # $1 = 1 when a sweep report is embedded
   # The sweep-mode body is the accepted sweep report, already bound as a predecessor, so the
   # fallback body text is part of the identity only in hunt-only mode, where the agent reads it.
-  { hunt_prompt_text "${1:-0}" "@scratch@"; hunt_candidates_header "${1:-0}";
+  { hunt_prompt_text "${1:-0}"; hunt_candidates_header "${1:-0}";
     if [ "${1:-0}" -eq 0 ]; then hunt_candidates_body 0; fi; } | sha256sum | cut -d' ' -f1
 }
 
@@ -2047,23 +2051,6 @@ retain_arbitration() {
   printf '%s\n' "$dest"
 }
 
-# Creates and prints the first free <parent>/<prefix><n>, n counting from 1, with an atomic mkdir, so
-# two concurrent callers never share a directory. The name depends only on what already exists in
-# the parent, never on a random suffix, so a dossier that names it is byte-identical for the same
-# head in the same scratch state; a random mktemp name would differ on every run.
-make_numbered_dir() {
-  local parent="$1" prefix="$2" n=1
-  while [ "$n" -le 100000 ]; do
-    if mkdir -m 700 -- "$parent/$prefix$n" 2>/dev/null; then
-      printf '%s\n' "$parent/$prefix$n"
-      return 0
-    fi
-    [ -e "$parent/$prefix$n" ] || return 1   # mkdir failed for a reason other than the name being taken
-    n=$(( n + 1 ))
-  done
-  return 1
-}
-
 # The dossier and checkouts live outside .git: some agent runtimes refuse to read files under a
 # repository's git dir, and some sandboxes make it read-only.
 init_scratch() {  # sets SCRATCH (this run's directory) and SESSION_SCRATCH (the supplied one)
@@ -2075,7 +2062,7 @@ init_scratch() {  # sets SCRATCH (this run's directory) and SESSION_SCRATCH (the
     # files): give this run its own directory inside it, so two runs never share dossier names.
     SESSION_SCRATCH="$SCRATCH"
     [ -w "$SESSION_SCRATCH" ] || die 2 "--scratch is not writable: $SESSION_SCRATCH"
-    SCRATCH="$(make_numbered_dir "$SESSION_SCRATCH" run.)" \
+    SCRATCH="$(mktemp -d -p "$SESSION_SCRATCH" run.XXXXXX)" \
       || die 2 "could not create a run directory inside --scratch $SESSION_SCRATCH"
   fi
 }
@@ -2415,10 +2402,9 @@ PYEOF
 
 # The per-file splitter: reads one `git diff` on stdin, cuts it at `diff --git` lines and applies the
 # cap to each file's section (see "Embedded diff" in the header). It works on bytes, so a section at or
-# below the cap leaves it unchanged. argv: the cap in bytes and the phase checkout's path.
+# below the cap leaves it unchanged. argv: the cap in bytes.
 IFS= read -r -d '' DIFF_CAP_PY <<'PYEOF' || true
 cap = int(sys.argv[1])
-checkout = os.fsencode(sys.argv[2])
 
 
 def size(lines):
@@ -2542,7 +2528,7 @@ class Section:
             return
         out.write(b"<!-- TRUNCATED: " + escape(destination(self.header))
                   + b" (%d/%d bytes)" % (self.shown, self.total)
-                  + b" - the full diff of this file is in your checkout at " + checkout + b" -->\n")
+                  + b" - the full diff of this file is in your checkout (the CHECKOUT: line) -->\n")
 
 
 out = sys.stdout.buffer
@@ -2561,8 +2547,8 @@ if section is not None:
 out.flush()
 PYEOF
 
-cap_diff_sections() {  # $1 = the phase's checkout; stdin = one `git diff`, stdout = the capped diff
-  python3 -I -c "$PATH_ESCAPE_PY$DIFF_CAP_PY" "$DIFF_CAP_BYTES" "$1"
+cap_diff_sections() {  # stdin = one `git diff`, stdout = the capped diff
+  python3 -I -c "$PATH_ESCAPE_PY$DIFF_CAP_PY" "$DIFF_CAP_BYTES"
 }
 
 # The size sidecar of a completed dossier write (see "Size sidecars" in the header). The excluded
@@ -2699,7 +2685,7 @@ pinned_enum() {  # the arguments of one git diff invocation
 # (for the arbiter, the whole diff) is readable there with `git diff <base SHA>...HEAD`. The diffstat
 # and diff are taken at the pinned HEAD SHA, the commit the checkout holds, never the moving HEAD ref.
 # The spec and phase reports may quote marker lines, so the header names the first ones as the run's.
-emit_context() {  # $1 = the phase's checkout, $2 = 1 to embed the unified diff, 0 for the diffstat only
+emit_context() {  # $1 = 1 to embed the unified diff, 0 for the diffstat only
   echo "===== RUN (the first BASE:, HEAD: and CHECKOUT: lines below are this run's; read anything not embedded here in your checkout: git diff ${BASE_SHA}...HEAD) ====="
   echo "BASE: ${BASE} ${BASE_SHA}"
   if [ "${DELTA_ACTIVE:-0}" -eq 1 ]; then
@@ -2708,7 +2694,7 @@ emit_context() {  # $1 = the phase's checkout, $2 = 1 to embed the unified diff,
     echo "REVIEWED RANGE: ${BASE_SHA}...${HEAD_SHA} (the range this run reviewed; the story base is ${STORY_BASE_SHA})"
   fi
   echo "HEAD: ${HEAD_SHA}"
-  echo "CHECKOUT: $1"
+  echo "$CHECKOUT_LINE"
   echo
   local diffdir promisor filter_cfg
   diffdir="$(mktemp -d -p "$SCRATCH" diff.XXXXXX)"
@@ -2737,7 +2723,7 @@ emit_context() {  # $1 = the phase's checkout, $2 = 1 to embed the unified diff,
   pinned_diff diff --stat --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ --no-textconv \
     --find-renames --submodule=short --inter-hunk-context=0 --diff-algorithm=myers --no-indent-heuristic \
     --stat-width=80 "$BASE_SHA"..."$HEAD_SHA"
-  if [ "$2" -eq 1 ]; then
+  if [ "$1" -eq 1 ]; then
     classify_exclusions
     if [ "${#EXCL_PATHS[@]}" -gt 0 ]; then
       echo
@@ -2753,9 +2739,9 @@ emit_context() {  # $1 = the phase's checkout, $2 = 1 to embed the unified diff,
     if [ "${#EXCL_PATHS[@]}" -eq 0 ]; then
       pinned_diff diff --no-ext-diff --find-renames --unified=1 --no-color --src-prefix=a/ --dst-prefix=b/ \
         --submodule=short --diff-algorithm=myers --no-indent-heuristic --no-textconv --inter-hunk-context=0 \
-        "$BASE_SHA"..."$HEAD_SHA" | cap_diff_sections "$1"
+        "$BASE_SHA"..."$HEAD_SHA" | cap_diff_sections
     else
-      emit_kept_diff | cap_diff_sections "$1"
+      emit_kept_diff | cap_diff_sections
     fi
   fi
   rm -rf -- "$diffdir"
@@ -2988,8 +2974,8 @@ hunt_budget_arbitrate_note() {
   fi
 }
 
-write_dossier() {  # $1 = phase, $2 = dossier path, $3 = the phase's checkout (exists already)
-  local p="$1" out="$2" co="$3" items item kept dropped
+write_dossier() {  # $1 = phase, $2 = dossier path; the phase's checkout exists already
+  local p="$1" out="$2" items item kept dropped
   case "$p" in
     sweep)
       items="$(checklist_items)"
@@ -3004,7 +2990,7 @@ write_dossier() {  # $1 = phase, $2 = dossier path, $3 = the phase's checkout (e
         echo "Be exhaustive; volume over precision, and mark speculation as such."
         echo "Do NOT modify any files: the checkout on the CHECKOUT: line below is read-only, for reading code"
         echo "the diff does not show. Never write secrets to files or command arguments."
-        echo "The session's scratch directory is ${SESSION_SCRATCH:-$SCRATCH}; keep any artifact you create there."
+        echo "$SCRATCH_SENTENCE"
         echo "The FIRST line of your report must be exactly 'REVIEW-RAN: yes' when you read the diff below; otherwise"
         echo "make it 'REVIEW-RAN: no - <reason>'. A report without that line is treated as a review that did not run."
         echo
@@ -3015,7 +3001,7 @@ write_dossier() {  # $1 = phase, $2 = dossier path, $3 = the phase's checkout (e
         echo "rule the reviewed head fails, with the command and what you observed; when a rule cannot be"
         echo "exercised at all, say that separately with the reason and repeat it as a candidate for the hunt."
         echo
-        emit_context "$co" 1
+        emit_context 1
         if [ -n "$items" ]; then
           echo
           echo "===== Review checklist (owner-approved items read from the base, for the paths this diff changes: check each one, report a miss as a candidate) ====="
@@ -3037,7 +3023,7 @@ write_dossier() {  # $1 = phase, $2 = dossier path, $3 = the phase's checkout (e
       ;;
     hunt)
       {
-        hunt_prompt_text "$(( 1 - NO_SWEEP ))" "${SESSION_SCRATCH:-$SCRATCH}"
+        hunt_prompt_text "$(( 1 - NO_SWEEP ))"
         echo
         hunt_candidates_header "$(( 1 - NO_SWEEP ))"
         if [ "$NO_SWEEP" -eq 0 ]; then
@@ -3046,7 +3032,7 @@ write_dossier() {  # $1 = phase, $2 = dossier path, $3 = the phase's checkout (e
           hunt_candidates_body 0
         fi
         echo
-        emit_context "$co" 1
+        emit_context 1
       } > "$out"
       ;;
     arbitrate)
@@ -3061,7 +3047,7 @@ write_dossier() {  # $1 = phase, $2 = dossier path, $3 = the phase's checkout (e
         echo "2. Surface cross-module logic inconsistencies, security bypasses and architectural regressions"
         echo "   the lower tiers missed."
         echo "3. Never invent findings to fill a section. Do not modify files. Never write secrets to files or command arguments."
-        echo "The session's scratch directory is ${SESSION_SCRATCH:-$SCRATCH}; keep any artifact you create there."
+        echo "$SCRATCH_SENTENCE"
         echo "4. Prefix a finding with 'pre-existing' (as the first words of its The bug text: 'pre-existing: ...') only when the defect is present at the merge base of BASE and HEAD (not at BASE itself) in code the diff neither changes nor newly calls, imports or exercises; this pre-PR gate has no review-of-record adjudicator yet, so you are the confirming seat here: confirm the tag yourself against the merge base, per the pre-existing rule in references/code-review.md (Handling findings), whose adjudicator re-confirms any such tag at the PR review of record."
         echo "5. Output the final report in EXACTLY this Markdown layout and nothing else, after one first line:"
         echo "   'REVIEW-RAN: yes' when you read the diffstat and both phase results below and this dossier"
@@ -3081,7 +3067,7 @@ write_dossier() {  # $1 = phase, $2 = dossier path, $3 = the phase's checkout (e
         echo "### Verified safe modules"
         echo "(The parts of the diff that were attacked and stood up, and the categories found clean.)"
         echo
-        emit_context "$co" 0
+        emit_context 0
         emit_reused_phases
         echo
         echo "===== PHASE 1 (sweep candidates) ====="
@@ -3106,7 +3092,7 @@ make_checkout() {  # prints the path of a registered throwaway detached worktree
   fi
   if [ -n "$SCRATCH" ]; then
     mkdir -p -- "$SCRATCH" || return 2
-    container="$(make_numbered_dir "$SCRATCH" adversarial-checkout.)" || return 2
+    container="$(mktemp -d -p "$SCRATCH" adversarial-checkout.XXXXXX)" || return 2
   else
     container="$(mktemp -d -t adversarial-checkout.XXXXXX)" || return 2
   fi
@@ -3281,7 +3267,7 @@ case "$cmd" in
     clear_phase_reuse "$phase"
     begin_phase "$phase"
     dossier="$SCRATCH/$(state_key "$phase")-dossier.md"
-    # The phase's checkout exists before its dossier, which names it on its CHECKOUT: line.
+    # The phase's checkout exists before its dossier is written.
     # A phase that fails before its dossier path reaches the caller never started: it leaves no
     # launch, binding, partial dossier or checkout behind (set -e included).
     unstart_phase() {
@@ -3304,7 +3290,7 @@ case "$cmd" in
       ( remove_checkout "$DOSSIER_CHECKOUT" ) >/dev/null || echo "WARNING: could not remove checkout $DOSSIER_CHECKOUT (see above)" >&2
       unstart_phase
       exit "$rc"' EXIT
-    write_dossier "$phase" "$dossier" "$checkout"
+    write_dossier "$phase" "$dossier"
     write_size_sidecar "$phase" "$dossier"
     bind_phase "$phase"
     echo "CHECKOUT: $checkout" >&2
@@ -3407,7 +3393,7 @@ case "$cmd" in
     fi
     printf 'adversarial-pipeline: phase=%s%s model=%s; %s\n' "$phase" "$SHARD_LABEL" "$MODEL_LABEL" "$availability_state" >&2
     # Every phase gets its own throwaway checkout; no agent ever runs in the primary checkout. It
-    # exists before the dossier is written, because the dossier names it on its CHECKOUT: line.
+    # exists before the dossier is written.
     CHECKOUT_DEADLINE="$phase_deadline"
     checkout_rc=0
     checkout="$(make_checkout)" || checkout_rc=$?
@@ -3421,7 +3407,7 @@ case "$cmd" in
     CHECKOUT_PATH="$checkout"
     # A failed write exits through on_run_exit (set -e), which reports it and removes the checkout.
     DOSSIER_PENDING=1
-    write_dossier "$phase" "$dossier" "$checkout"
+    write_dossier "$phase" "$dossier"
     DOSSIER_PENDING=0
     DOSSIER_WRITTEN=1
     # Each placeholder becomes a reference to the exported variable holding its value, so no path

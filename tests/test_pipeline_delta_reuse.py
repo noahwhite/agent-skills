@@ -1270,13 +1270,12 @@ def dossier_section(text: bytes, header: bytes) -> bytes:
 
 
 def test_hostile_git_config_leaves_the_dossier_bytes_unchanged(tmp_path):
-    """AC7: the same head at the same paths gives the phase the same raw dossier bytes, whatever
-    the git config. The two runs are built one after the other at one path, so the only input that
-    differs is GIT_CONFIG_GLOBAL."""
-    root = tmp_path / "work"
+    """AC7: the same head gives every phase the same raw dossier bytes on two machines (distinct
+    roots, one with a hostile git config) and on a successive invocation in one session, with
+    nothing cleared in between."""
     config = hostile_config(tmp_path / "hostile.gitconfig")
 
-    def run(global_config: str) -> tuple[bytes, str]:
+    def machine(root: Path, global_config: str) -> tuple[Gate, dict[str, bytes], str]:
         root.mkdir()
         env = fixed_env(root)
         env["GIT_CONFIG_GLOBAL"] = global_config
@@ -1289,18 +1288,32 @@ def test_hostile_git_config_leaves_the_dossier_bytes_unchanged(tmp_path):
         spec = root / "spec.txt"
         spec.write_text(SPEC_TEXT)
         gate = Gate(repo, scratch, env, spec)
-        dossier = sweep_dossier_bytes(gate)
-        identity = tree_identity(gate, "base", "HEAD")
-        shutil.rmtree(root)
-        return dossier, identity
+        result = gate.preflight()
+        assert result.returncode == 0, result.stdout + result.stderr
+        dossiers = {}
+        for phase in ("sweep", "hunt", "arbitrate"):
+            copy = scratch / f"dossier-{phase}.md"
+            result = gate.run_phase(phase, capturing_agent(scratch / f"{phase}.launched", copy))
+            assert result.returncode == 0, result.stdout + result.stderr
+            dossiers[phase] = copy.read_bytes()
+        return gate, dossiers, tree_identity(gate, "base", "HEAD")
 
-    default_bytes, default_identity = run("/dev/null")
-    hostile_bytes, hostile_identity = run(str(config))
+    gate_a, default_dossiers, default_identity = machine(tmp_path / "machine-a", "/dev/null")
+    _, hostile_dossiers, hostile_identity = machine(tmp_path / "other-machine-b", str(config))
 
-    assert dossier_section(hostile_bytes, b"DIFF") == dossier_section(default_bytes, b"DIFF")
-    assert dossier_section(hostile_bytes, b"BLUEPRINT") == dossier_section(default_bytes, b"BLUEPRINT")
-    assert b"\n+++ b/" in dossier_section(default_bytes, b"DIFF")
-    assert hostile_bytes == default_bytes
+    default_sweep = default_dossiers["sweep"]
+    assert b"\n+++ b/" in dossier_section(default_sweep, b"DIFF")
+    assert str(tmp_path).encode() not in default_sweep
+    for phase in ("sweep", "hunt", "arbitrate"):
+        assert hostile_dossiers[phase] == default_dossiers[phase], phase
+    assert dossier_section(hostile_dossiers["sweep"], b"DIFF") == dossier_section(default_sweep, b"DIFF")
+    assert (dossier_section(hostile_dossiers["arbitrate"], b"BLUEPRINT")
+            == dossier_section(default_dossiers["arbitrate"], b"BLUEPRINT"))
+    # A successive invocation in the same session, with the first run's scratch left in place.
+    again = gate_a.scratch / "dossier-sweep-again.md"
+    result = gate_a.run_phase("sweep", capturing_agent(gate_a.scratch / "sweep-again.launched", again))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert again.read_bytes() == default_sweep
     # Determinism is the point of AC7; the content-addressed identity is unchanged as well.
     assert hostile_identity == default_identity
 

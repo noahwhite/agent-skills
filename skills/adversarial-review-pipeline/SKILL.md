@@ -71,7 +71,8 @@ Every phase belongs to one run, keyed by the base and head commit SHAs, under `g
 - A phase's inputs (the spec, `--no-sweep`, and each predecessor artifact, plus for the hunt the identity of its emitted prompt) are bound when its dossier is written; a report whose inputs changed since then is refused (exit 13).
 - Re-running a phase, or the preflight, discards every later phase, including a report still in flight (its `record` then exits 15), so arbitration never pairs a new sweep with an old hunt.
 - A new commit is a new run: every phase starts again from the preflight.
-- Every model phase runs in its own throwaway detached worktree at HEAD, the one its dossier names on its `CHECKOUT:` line; no agent runs in the primary checkout.
+- Every model phase runs in its own throwaway detached worktree at HEAD; no agent runs in the primary checkout.
+  The dossier names no per-run path, so its bytes are the same on any machine: its `CHECKOUT:` line and its scratch sentence refer to `ADVERSARIAL_CHECKOUT` and `ADVERSARIAL_SESSION_SCRATCH`, which `run` exports to the agent.
   Under `run` that worktree is also the agent command's working directory; under `dossier` the subagent is told to work there.
   A tripwire compares the primary checkout before and after each agent: HEAD, tracked and untracked status, the diff, the shared git config, and the hooks directory (the default one and any `core.hooksPath`); any change fails the phase (exit 18).
   It does not see ignored files or edits to files that were already untracked, so it is a tripwire, not a boundary: the agent's sandbox is the boundary (see `references/runtimes.md`).
@@ -103,9 +104,9 @@ Launching a phase depends on the profile agent's `runtime`:
   Never default to `-s danger-full-access`; see the hunt phase for when it is allowed.
   For `runtime: opencode`, run it non-interactively with the agent's model and a short instruction to read `{prompt_file}` with its file tools and output only the report.
 - A subagent runtime (`claude-code`, or the runtime you are in): run `dossier <phase> --scratch "$scratch"` for every phase.
-  It creates the phase's throwaway detached checkout of the head first, then writes the dossier, prints the dossier's path on stdout and the checkout's path on stderr as `CHECKOUT: <path>`; the dossier carries the same `CHECKOUT: ` line and the base on a `BASE: <ref> <base SHA>` line.
+  It creates the phase's throwaway detached checkout of the head first, then writes the dossier, prints the dossier's path on stdout and the checkout's path on stderr as `CHECKOUT: <path>`; the dossier carries the base on a `BASE: <ref> <base SHA>` line, but names the checkout only through `ADVERSARIAL_CHECKOUT`.
   If the dossier cannot be written, the command removes that checkout itself before it exits.
-  Spawn a clean, neutral subagent (its whole brief is the dossier) with the agent's model, tell it to read the dossier and work only in that checkout, and save its final report to the phase's artifact path (`paths` prints them).
+  Spawn a clean, neutral subagent (its whole brief is the dossier) with the agent's model, tell it to read the dossier and work only in that checkout, give it the checkout's path and the session scratch directory's path, and save its final report to the phase's artifact path (`paths` prints them).
   The sweep and the arbiter treat the checkout as read-only; only the hunter mutates its own.
   Then run `record <phase>` with the same `--base`, `--spec` and `--no-sweep` as the dossier (for a hunt, also the same `--shard`, or no `--shard` with `ADVERSARIAL_SHARD` unset when the dossier recorded `shard=none`; for arbitration, also the arbiter's `--model` and `--agent`, see "Arbiter identity and retained rounds"); it reads the script's own run state, not a scratch directory.
   It accepts the report only if it is non-empty, newer than the dossier, starts with `REVIEW-RAN: yes`, its inputs still match the dossier's, and the tripwire saw no change to the primary checkout since the dossier was written.
