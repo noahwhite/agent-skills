@@ -8,7 +8,7 @@
 # location, and the skills repository itself is refused unless --repo names it explicitly.
 #
 # Usage:
-#   run-adversarial-pipeline.sh preflight --base REF [--full-suite on|off] [--test-cmd CMD] [--test-dir DIR] [--scratch DIR]
+#   run-adversarial-pipeline.sh preflight --base REF [--full-suite on|off] [--test-cmd CMD] [--test-dir DIR] [--spec FILE] [--scratch DIR]
 #                               # --full-suite off: no suite run, 'full-suite: off' logged in its place;
 #                               # omitted: resolve-full-suite.py resolves it from the profile (off when none)
 #   run-adversarial-pipeline.sh run <sweep|hunt|arbitrate> --base REF --agent-cmd TEMPLATE
@@ -1200,6 +1200,12 @@ resolve_delta_base() {
   if [ "$STORY_BASE_SET" -eq 0 ]; then
     STORY_BASE_SHA="$(run_story_base "${cand_dirs[$best]}" "${best_name%%-*}")"
     STORY_BASE="$(run_story_base_ref "${cand_dirs[$best]}" "${best_name%%-*}")"
+    # A winning run based at its own head with no record would make the story base the delta base
+    # and drop the reviewed range from the dossier, so the caller must name it. A recorded base equal
+    # to that head is a gate that really started there (--base HEAD) and stands.
+    if [ "$STORY_BASE_SHA" = "$BASE_SHA" ] && ! story_record_text "${cand_dirs[$best]}" >/dev/null; then
+      die 12 "--delta resolved run $best_name, which records no story base; pass --story-base <the story's base>"
+    fi
   fi
 }
 
@@ -1283,9 +1289,9 @@ if rec_text="$(story_record_text "$RUN_DIR")"; then
 fi
 # A gate start records its provenance: per spec when a spec is given, else the single legacy record.
 if [ "$GATE_START" -eq 1 ] && [ -n "${STORY_BASE_SHA:-}" ]; then
-  if [ "$STORY_BASE_SET" -eq 1 ] || { [ "$SPEC_SHA" != "none" ] && [ ! -f "$RUN_DIR/story-base.$SPEC_SHA" ]; }; then
-    rec_name="story-base"
-    [ "$SPEC_SHA" = "none" ] || rec_name="story-base.$SPEC_SHA"
+  rec_name="story-base"
+  [ "$SPEC_SHA" = "none" ] || rec_name="story-base.$SPEC_SHA"
+  if [ "$STORY_BASE_SET" -eq 1 ] || [ ! -f "$RUN_DIR/$rec_name" ]; then
     rec_tmp="$(mktemp -p "$RUN_DIR" "$rec_name.tmp.XXXXXX")" \
       || die 2 "could not record the story base in $RUN_DIR."
     if printf 'sha=%s\nref=%s\n' "$STORY_BASE_SHA" "$STORY_BASE" > "$rec_tmp" \

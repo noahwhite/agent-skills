@@ -170,7 +170,7 @@ SPEC="$scratch/spec.md"                                      # the story text an
 ```
 
 ```bash
-"$PIPELINE" preflight --base "$BASE" --full-suite "<on or off>" --test-cmd "<profile.project.test_command>" --scratch "$scratch"
+"$PIPELINE" preflight --base "$BASE" --full-suite "<on or off>" --test-cmd "<profile.project.test_command>" --spec "$SPEC" --scratch "$scratch"
 ```
 
 `--full-suite` is the full-suite option, `on` or `off`.
@@ -279,6 +279,7 @@ Its output is the gate's deliverable.
 The first gate of a story passes `--base origin/<integration branch>`.
 A re-gate after a fix must pass `--delta`, which resolves the head of the last accepted run from the run store and reviews only the delta since it.
 HEAD is its own ancestor, so an accepted run at HEAD itself makes HEAD the delta base.
+`--delta` considers only runs accepted for the same spec, so a re-gate passes the same `--spec "$SPEC"` on every command, the preflight included.
 When `--delta` exits 12 because no accepted run for the spec is an ancestor of HEAD, it changes no run state, and the re-gate must then pass `--base origin/<integration branch>`, which reviews the whole diff.
 The usual cause of exit 12 is a rebase onto a moved base, which leaves no accepted head in HEAD's ancestry.
 The script never falls back to a full review by itself, so that fallback is the caller's explicit choice, and a delta with no ancestor is always a full review: no case is left where the rule cannot be followed.
@@ -288,6 +289,8 @@ diff range, so it need not be an ancestor of HEAD; it is recorded per spec at a 
 (`preflight` or a phase `run`), where an explicit `--story-base` is authoritative and rewrites that
 spec's record, while an inspection command only reads it: `paths --spec <other>` can neither create
 it nor override a recorded value.
+A spec-less gate start records it too, in the run's single legacy record.
+When `--delta` resolves a run based at its own head that records no story base, it exits 12 before any run state and asks for `--story-base`, so the dossier never loses the reviewed range.
 
 When an accepted run for the same spec has the same tree identity
 (`<mergeBaseTree>-<headTree>-<specSha>`), `run sweep` and `run hunt` accept its artifact without

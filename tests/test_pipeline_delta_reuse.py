@@ -408,6 +408,70 @@ def test_delta_at_an_accepted_current_head_takes_that_head_as_the_base(gate):
     assert f"sha={base_a}\n" in record.read_text(), record.read_text()
 
 
+def test_the_documented_re_gate_passes_the_spec_on_every_command(gate):
+    """`--delta` matches runs by spec, so the documented preflight must carry the spec as well."""
+    skill = (ROOT / "skills" / "adversarial-review-pipeline" / "SKILL.md").read_text()
+    commands = [line for line in skill.splitlines()
+                if line.startswith('"$PIPELINE" preflight ') or line.startswith('"$PIPELINE" run ')]
+    assert len(commands) >= 4, commands
+    for command in commands:
+        assert '--spec "$SPEC"' in command, command
+    write_spec(gate)
+    accepted = gate.accept_full_run("base")
+    head_b = _git(gate.repo, gate.env, "rev-parse", "HEAD")
+    fixed = commit_change(gate.repo, gate.env, "the first fix\n")
+    spec_less = run_script("preflight", "--full-suite", "off", "--repo", str(gate.repo), "--delta",
+                           "--scratch", str(gate.scratch), env=gate.env)
+    assert spec_less.returncode == 12, spec_less.stdout + spec_less.stderr
+    pre = gate.preflight(delta=True)
+    assert pre.returncode == 0, pre.stdout + pre.stderr
+    assert gate.run_dir(delta=True).name == f"{head_b}-{fixed}"
+    assert accepted.name != f"{head_b}-{fixed}"
+
+
+def spec_less_full_run(gate: Gate, base_args: list[str]) -> None:
+    common = ["--repo", str(gate.repo), "--scratch", str(gate.scratch), *base_args]
+    result = run_script("preflight", "--full-suite", "off", *common, env=gate.env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for phase in ("sweep", "hunt", "arbitrate"):
+        extra = ["--agent", "Test Arbiter"] if phase == "arbitrate" else []
+        result = run_script("run", phase, *common, "--model", "test/model", *extra, "--agent-cmd",
+                            report_agent(gate.scratch / f"spec-less-{phase}.launched"), env=gate.env)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_spec_less_delta_run_records_its_inherited_story_base(gate):
+    """A spec-less gate start persists the story base it inferred, as a spec'd one does."""
+    spec_less_full_run(gate, ["--base", "base"])
+    base_a = _git(gate.repo, gate.env, "rev-parse", "base^{commit}")
+    head = _git(gate.repo, gate.env, "rev-parse", "HEAD")
+    result = run_script("preflight", "--full-suite", "off", "--repo", str(gate.repo), "--delta",
+                        "--scratch", str(gate.scratch), env=gate.env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    out_base = Path(_git(gate.repo, gate.env, "rev-parse", "--path-format=absolute",
+                         "--git-path", "adversarial-pipeline"))
+    record = out_base / "runs" / f"{head}-{head}" / "story-base"
+    assert record.is_file(), sorted(p.name for p in record.parent.iterdir())
+    assert f"sha={base_a}\n" in record.read_text(), record.read_text()
+
+
+def test_delta_refuses_a_resolved_run_that_records_no_story_base(gate):
+    """A winner based at its own head with no record would drop the reviewed range: exit 12."""
+    write_spec(gate)
+    producing = gate.accept_full_run("base")
+    delta_run = gate.accept_full_run(delta=True)
+    head = _git(gate.repo, gate.env, "rev-parse", "HEAD")
+    assert delta_run.name == f"{head}-{head}"
+    shutil.rmtree(producing)
+    for record in delta_run.glob("story-base*"):
+        record.unlink()
+    result = gate.preflight(delta=True)
+    assert result.returncode == 12, result.stdout + result.stderr
+    assert f"--delta resolved run {head}-{head}, which records no story base; pass --story-base" \
+        in result.stderr, result.stderr
+    assert not list(delta_run.glob("story-base*"))
+
+
 def test_delta_honours_an_explicit_story_base(gate):
     """--delta must not overwrite an explicit --story-base with the inherited one."""
     write_spec(gate)
