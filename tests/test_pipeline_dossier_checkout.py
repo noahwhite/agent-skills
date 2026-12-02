@@ -312,8 +312,11 @@ def test_every_run_checkout_exists_at_delivery_detached_at_head_and_is_the_one_u
 
 def test_every_dossier_flow_dossier_names_its_checkout_and_base(gate):
     for phase in PHASES:
-        dossier, checkout, _ = dossier_phase(gate, phase)
+        dossier, checkout, result = dossier_phase(gate, phase)
         text = dossier.read_text()
+        # The dossier names the session scratch only as a variable, so the caller gets its path.
+        assert line_value(result.stderr, "SESSION-SCRATCH: ") == str(gate["scratch"]), result.stderr
+        assert str(gate["scratch"]) not in text, f"{phase}: the dossier names the session scratch path"
         assert line_value(text, "CHECKOUT: ") == CHECKOUT_VALUE, phase
         assert str(checkout) not in text, f"{phase}: the dossier names the per-run checkout path"
         assert checkout.is_absolute() and checkout.is_dir(), checkout

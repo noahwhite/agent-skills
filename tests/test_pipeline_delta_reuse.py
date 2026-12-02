@@ -13,7 +13,6 @@ import hashlib
 import os
 import re
 import shlex
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -174,9 +173,24 @@ class Gate:
 def gate(tmp_path):
     env = fixed_env(tmp_path)
     repo, _ = make_repo(tmp_path, env)
+    set_origin_head(repo, env, "base")
     scratch = tmp_path / "session-scratch"
     scratch.mkdir()
     return Gate(repo, scratch, env, tmp_path / "spec.txt")
+
+
+def set_origin_head(repo: Path, env: dict[str, str], ref: str) -> None:
+    """Stands in for a clone's origin/HEAD, from which a re-gate derives the story base."""
+    _git(repo, env, "update-ref", "refs/remotes/origin/HEAD", ref)
+
+
+MERGE_BASE_LABEL = "merge-base(origin/HEAD, HEAD)"
+
+
+def header_lines(dossier: str) -> list[str]:
+    """The story-base, delta-base and reviewed-range header lines, in order."""
+    return [line for line in dossier.splitlines()
+            if line.startswith(("STORY-BASE: ", "DELTA-BASE: ", "REVIEWED RANGE: "))]
 
 
 def write_spec(gate: Gate, text: str = SPEC_TEXT) -> None:
@@ -243,8 +257,10 @@ def test_delta_ignores_an_accepted_run_for_a_different_spec(gate):
 
 
 def test_a_delta_dossier_names_both_bases_and_reviews_only_the_delta_range(gate):
+    """A delta whose base differs from the story base: the header names both, and the diff is the
+    delta range only."""
     write_spec(gate)
-    first = gate.accept_full_run("base")
+    gate.accept_full_run("base")
     base_a = _git(gate.repo, gate.env, "rev-parse", "base^{commit}")
     head_b = _git(gate.repo, gate.env, "rev-parse", "HEAD")
     head_c = commit_change(gate.repo, gate.env, "three\n")
@@ -257,32 +273,81 @@ def test_a_delta_dossier_names_both_bases_and_reviews_only_the_delta_range(gate)
     assert result.returncode == 0, result.stdout + result.stderr
     dossier = copy.read_text()
     assert f"BASE: {head_b} {head_b}" in dossier, dossier
-    assert f"STORY-BASE: base {base_a}" in dossier, dossier
-    assert f"DELTA-BASE: {head_b} {head_b}" in dossier, dossier
-    assert f"REVIEWED RANGE: {head_b}...{head_c}" in dossier, dossier
+    assert header_lines(dossier) == [
+        f"STORY-BASE: {MERGE_BASE_LABEL} {base_a}",
+        f"DELTA-BASE: {head_b} {head_b}",
+        f"REVIEWED RANGE: {head_b}...{head_c} (the range this run reviewed; the story base is {base_a})",
+    ], dossier
     diff = dossier.split("===== DIFF (", 1)[1]
     assert "-two" in diff and "+three" in diff and "-one" not in diff, diff
-    # The first gate's run is the source of the story base, not a delta run itself.
-    first_dossier = (first / "phase1-sweep.md").read_text()
-    assert "STORY-BASE:" not in first_dossier, first_dossier
 
 
-def test_a_base_at_an_accepted_head_inherits_the_story_base(gate):
+def test_a_first_gate_header_names_its_own_base_and_the_whole_diff(gate):
+    """A first gate's story base is its own base, taken without a lookup: origin/HEAD is unset."""
+    write_spec(gate)
+    _git(gate.repo, gate.env, "update-ref", "-d", "refs/remotes/origin/HEAD")
+    base_a = _git(gate.repo, gate.env, "rev-parse", "base^{commit}")
+    head_b = _git(gate.repo, gate.env, "rev-parse", "HEAD")
+    result = gate.preflight()
+    assert result.returncode == 0, result.stdout + result.stderr
+    for phase in ("sweep", "hunt"):
+        result = gate.run_phase(phase, report_agent(gate.scratch / f"{phase}.launched"))
+        assert result.returncode == 0, result.stdout + result.stderr
+    copy = gate.scratch / "first-gate-arbitrate.md"
+    result = gate.run_phase("arbitrate", capturing_agent(gate.scratch / "arb.launched", copy))
+    assert result.returncode == 0, result.stdout + result.stderr
+    dossier = copy.read_text()
+    assert header_lines(dossier) == [
+        f"STORY-BASE: base {base_a}",
+        f"DELTA-BASE: base {base_a}",
+        f"REVIEWED RANGE: {base_a}...{head_b} (the range this run reviewed; the story base is {base_a})",
+    ], dossier
+    diff = dossier.split("===== BLUEPRINT", 1)[1]
+    assert "tracked.txt" in diff, diff
+
+
+def test_delta_and_an_explicit_base_at_an_accepted_head_give_the_same_header(gate):
     write_spec(gate)
     gate.accept_full_run("base")
     base_a = _git(gate.repo, gate.env, "rev-parse", "base^{commit}")
     head_b = _git(gate.repo, gate.env, "rev-parse", "HEAD")
     head_c = commit_change(gate.repo, gate.env, "three\n")
-    result = gate.preflight(base=head_b)
-    assert result.returncode == 0, result.stdout + result.stderr
-    copy = gate.scratch / "sweep-dossier-copy.md"
-    result = gate.run_phase("sweep", capturing_agent(gate.scratch / "sweep.launched", copy),
-                            base=head_b)
-    assert result.returncode == 0, result.stdout + result.stderr
-    dossier = copy.read_text()
-    assert f"STORY-BASE: base {base_a}" in dossier, dossier
-    assert f"DELTA-BASE: {head_b} {head_b}" in dossier, dossier
-    assert f"REVIEWED RANGE: {head_b}...{head_c}" in dossier, dossier
+    headers = []
+    for label, kwargs in (("delta", {"delta": True}), ("base", {"base": head_b})):
+        result = gate.preflight(**kwargs)
+        assert result.returncode == 0, result.stdout + result.stderr
+        copy = gate.scratch / f"sweep-dossier-{label}.md"
+        result = gate.run_phase("sweep", capturing_agent(gate.scratch / f"{label}.launched", copy),
+                                **kwargs)
+        assert result.returncode == 0, result.stdout + result.stderr
+        headers.append(header_lines(copy.read_text()))
+    assert headers[0] == headers[1] == [
+        f"STORY-BASE: {MERGE_BASE_LABEL} {base_a}",
+        f"DELTA-BASE: {head_b} {head_b}",
+        f"REVIEWED RANGE: {head_b}...{head_c} (the range this run reviewed; the story base is {base_a})",
+    ], headers
+
+
+def test_a_re_gate_without_origin_head_or_story_base_refuses(gate):
+    """With no remote, a re-gate cannot derive its story base and must not present the delta base
+    as the story base: it refuses at exit 12 before any run state, for --delta and --base alike."""
+    write_spec(gate)
+    gate.accept_full_run("base")
+    head_b = _git(gate.repo, gate.env, "rev-parse", "HEAD")
+    commit_change(gate.repo, gate.env, "three\n")
+    _git(gate.repo, gate.env, "update-ref", "-d", "refs/remotes/origin/HEAD")
+    before = runs_in_store(gate)
+    for kwargs in ({"delta": True}, {"base": head_b}):
+        result = gate.preflight(**kwargs)
+        assert result.returncode == 12, result.stdout + result.stderr
+        assert "its story base cannot be derived" in result.stderr, result.stderr
+        assert "pass --story-base" in result.stderr, result.stderr
+        result = gate.run_phase("sweep", report_agent(gate.scratch / "refused.launched"), **kwargs)
+        assert result.returncode == 12, result.stdout + result.stderr
+        assert not (gate.scratch / "refused.launched").exists()
+    assert runs_in_store(gate) == before
+    pre = gate.preflight(delta=True, story_base="base")
+    assert pre.returncode == 0, pre.stdout + pre.stderr
 
 
 # --- AC2 / AC3: identity, reuse, reporting, and the exit-13 rules ---------------------------------
@@ -340,6 +405,30 @@ def test_reuse_refuses_at_exit_13_when_the_producing_run_no_longer_accepts(gate)
     listed = gate.paths().stdout
     assert "reused sweep" not in listed, listed
     assert "reuse_hits 0" in listed, listed
+
+
+def test_a_retry_refused_over_a_lapsed_donor_leaves_no_local_sweep_to_record(gate):
+    """A sweep launched fresh, then retried after an identical-tree donor appeared and lapsed, must
+    not leave the earlier local report acceptable to `record sweep`."""
+    write_spec(gate)
+    head_h = _git(gate.repo, gate.env, "rev-parse", "HEAD")
+    head_e = commit_empty(gate.repo, gate.env)
+    # The local run at E launches its sweep fresh: no donor exists yet.
+    assert gate.preflight().returncode == 0
+    first = gate.run_phase("sweep", report_agent(gate.scratch / "first-sweep.launched"))
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert "reuse: miss " in first.stderr, first.stderr
+    # A donor with the same tree identity is then accepted at H, and lapses.
+    _git(gate.repo, gate.env, "checkout", "-q", "--detach", head_h)
+    producing = gate.accept_full_run("base")
+    _git(gate.repo, gate.env, "checkout", "-q", "--detach", head_e)
+    (producing / "phase0-preflight.md.stamp").unlink()
+    retry = gate.run_phase("sweep", report_agent(gate.scratch / "retry-sweep.launched"))
+    assert retry.returncode == 13, retry.stdout + retry.stderr
+    assert "reuse: miss reason=acceptance lapsed" in retry.stderr, retry.stderr
+    recorded = run_script("record", "sweep", "--repo", str(gate.repo), "--base", "base",
+                          "--spec", str(gate.spec), env=gate.env)
+    assert recorded.returncode != 0, recorded.stdout + recorded.stderr
 
 
 def test_a_hunt_miss_caused_by_the_local_sweep_says_no_accepted_run(gate):
@@ -401,11 +490,13 @@ def test_delta_at_an_accepted_current_head_takes_that_head_as_the_base(gate):
     again = gate.paths(delta=True)
     assert again.returncode == 0, again.stdout + again.stderr
     assert again.stdout == first.stdout
-    # The resolved run inherits the accepted run's story base, so its dossier would name both bases.
+    # The story base is derived, so the dossier still names both bases.
     pre = gate.preflight(delta=True)
     assert pre.returncode == 0, pre.stdout + pre.stderr
-    record = (Path(run) / f"story-base.{hashlib.sha256(gate.spec.read_bytes()).hexdigest()}")
-    assert f"sha={base_a}\n" in record.read_text(), record.read_text()
+    copy = gate.scratch / "at-head-sweep.md"
+    sweep = gate.run_phase("sweep", capturing_agent(gate.scratch / "at-head.launched", copy), delta=True)
+    assert sweep.returncode == 0, sweep.stdout + sweep.stderr
+    assert f"STORY-BASE: {MERGE_BASE_LABEL} {base_a}" in copy.read_text(), copy.read_text()
 
 
 def test_the_documented_re_gate_passes_the_spec_on_every_command(gate):
@@ -440,46 +531,13 @@ def spec_less_full_run(gate: Gate, base_args: list[str]) -> None:
         assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_a_spec_less_delta_run_records_its_inherited_story_base(gate):
-    """A spec-less gate start persists the story base it inferred, as a spec'd one does."""
-    spec_less_full_run(gate, ["--base", "base"])
-    base_a = _git(gate.repo, gate.env, "rev-parse", "base^{commit}")
-    head = _git(gate.repo, gate.env, "rev-parse", "HEAD")
-    result = run_script("preflight", "--full-suite", "off", "--repo", str(gate.repo), "--delta",
-                        "--scratch", str(gate.scratch), env=gate.env)
-    assert result.returncode == 0, result.stdout + result.stderr
-    out_base = Path(_git(gate.repo, gate.env, "rev-parse", "--path-format=absolute",
-                         "--git-path", "adversarial-pipeline"))
-    record = out_base / "runs" / f"{head}-{head}" / "story-base"
-    assert record.is_file(), sorted(p.name for p in record.parent.iterdir())
-    assert f"sha={base_a}\n" in record.read_text(), record.read_text()
-
-
-def test_delta_refuses_a_resolved_run_that_records_no_story_base(gate):
-    """A winner based at its own head with no record would drop the reviewed range: exit 12."""
-    write_spec(gate)
-    producing = gate.accept_full_run("base")
-    delta_run = gate.accept_full_run(delta=True)
-    head = _git(gate.repo, gate.env, "rev-parse", "HEAD")
-    assert delta_run.name == f"{head}-{head}"
-    shutil.rmtree(producing)
-    for record in delta_run.glob("story-base*"):
-        record.unlink()
-    result = gate.preflight(delta=True)
-    assert result.returncode == 12, result.stdout + result.stderr
-    assert f"--delta resolved run {head}-{head}, which records no story base; pass --story-base" \
-        in result.stderr, result.stderr
-    assert not list(delta_run.glob("story-base*"))
-
-
 def test_delta_honours_an_explicit_story_base(gate):
-    """--delta must not overwrite an explicit --story-base with the inherited one."""
+    """--delta must not overwrite an explicit --story-base with the derived one."""
     write_spec(gate)
     gate.accept_full_run("base")
     head_b = _git(gate.repo, gate.env, "rev-parse", "HEAD")
     commit_change(gate.repo, gate.env, "three\n")
-    # The inherited story base is `base` (A); name the delta base itself instead, so a delta header
-    # would only appear if the inherited value won.
+    # The derived story base is `base` (A); name the delta base itself instead.
     pre = gate.preflight(delta=True, story_base=head_b)
     assert pre.returncode == 0, pre.stdout + pre.stderr
     copy = gate.scratch / "sweep-dossier-copy.md"
@@ -488,68 +546,33 @@ def test_delta_honours_an_explicit_story_base(gate):
     assert sweep.returncode == 0, sweep.stdout + sweep.stderr
     dossier = copy.read_text()
     assert f"STORY-BASE: {head_b} {head_b}" in dossier, dossier
-    assert "STORY-BASE: base " not in dossier, dossier
+    assert MERGE_BASE_LABEL not in dossier, dossier
     assert f"BASE: {head_b} {head_b}" in dossier, dossier
 
 
-def test_a_delta_from_a_gate_started_at_its_own_head_names_the_reviewed_range(gate):
-    """A first gate with `--base HEAD` at A records story base A on run (A,A); a --delta re-gate at
-    B reviews A...B, so its dossier names both bases and the range though they are equal (AC1)."""
+def test_a_delta_whose_base_equals_the_story_base_still_names_the_reviewed_range(gate):
+    """When origin/HEAD is the delta base, the story base equals the delta base, and the dossier
+    still names both bases and the range (AC1)."""
     write_spec(gate)
     head_a = _git(gate.repo, gate.env, "rev-parse", "HEAD")
     gate.accept_full_run("HEAD")
     head_b = commit_change(gate.repo, gate.env, "three\n")
+    set_origin_head(gate.repo, gate.env, head_a)
     pre = gate.preflight(delta=True)
     assert pre.returncode == 0, pre.stdout + pre.stderr
     copy = gate.scratch / "sweep-dossier-copy.md"
     sweep = gate.run_phase("sweep", capturing_agent(gate.scratch / "aa-sweep.launched", copy), delta=True)
     assert sweep.returncode == 0, sweep.stdout + sweep.stderr
     dossier = copy.read_text()
-    assert f"STORY-BASE: HEAD {head_a}" in dossier, dossier
+    assert f"STORY-BASE: {MERGE_BASE_LABEL} {head_a}" in dossier, dossier
     assert f"DELTA-BASE: {head_a} {head_a}" in dossier, dossier
     assert f"REVIEWED RANGE: {head_a}...{head_b}" in dossier, dossier
-
-
-def unusable_story_base_run(gate: Gate) -> tuple[Path, str]:
-    """An accepted run whose story-base records name a commit this repository does not have."""
-    write_spec(gate)
-    accepted = gate.accept_full_run("base")
-    missing = "0123456789abcdef0123456789abcdef01234567"
-    records = list(accepted.glob("story-base*"))
-    assert records, sorted(p.name for p in accepted.iterdir())
-    for record in records:
-        record.write_text(f"sha={missing}\nref=base\n")
-    return accepted, _git(gate.repo, gate.env, "rev-parse", "HEAD")
 
 
 def runs_in_store(gate: Gate) -> list[str]:
     out_base = Path(_git(gate.repo, gate.env, "rev-parse", "--path-format=absolute",
                          "--git-path", "adversarial-pipeline"))
     return sorted(p.name for p in (out_base / "runs").iterdir())
-
-
-def test_delta_refuses_a_resolved_run_whose_recorded_story_base_is_unavailable(gate):
-    accepted, head_b = unusable_story_base_run(gate)
-    commit_change(gate.repo, gate.env, "three\n")
-    before = runs_in_store(gate)
-    result = gate.preflight(delta=True)
-    assert result.returncode == 12, result.stdout + result.stderr
-    assert (f"--delta resolved run {accepted.name}, whose recorded story base is not available here; "
-            "pass --story-base") in result.stderr, result.stderr
-    assert runs_in_store(gate) == before
-
-
-def test_a_base_at_an_accepted_head_refuses_an_unavailable_recorded_story_base(gate):
-    accepted, head_b = unusable_story_base_run(gate)
-    commit_change(gate.repo, gate.env, "three\n")
-    before = runs_in_store(gate)
-    result = gate.preflight(head_b)
-    assert result.returncode == 12, result.stdout + result.stderr
-    assert (f"the accepted run {accepted.name} records a story base that is not available here; "
-            "pass --story-base") in result.stderr, result.stderr
-    assert runs_in_store(gate) == before
-    pre = gate.preflight(head_b, story_base="base")
-    assert pre.returncode == 0, pre.stdout + pre.stderr
 
 
 def test_a_base_older_than_the_previous_accepted_head_reviews_that_range(gate):
@@ -567,7 +590,7 @@ def test_a_base_older_than_the_previous_accepted_head_reviews_that_range(gate):
                            base=head_b)
     assert sweep.returncode == 0, sweep.stdout + sweep.stderr
     dossier = copy.read_text()
-    assert f"STORY-BASE: base {base_a}" in dossier, dossier
+    assert f"STORY-BASE: {MERGE_BASE_LABEL} {base_a}" in dossier, dossier
     assert f"DELTA-BASE: {head_b} {head_b}" in dossier, dossier
     assert f"REVIEWED RANGE: {head_b}...{head_e}" in dossier, dossier
 
@@ -665,10 +688,9 @@ def test_a_fresh_run_reports_four_reuse_misses(gate):
     assert "reuse_misses 4" in listed, listed
 
 
-def test_an_explicit_story_base_wins_over_the_recorded_one(gate):
-    """--story-base is authoritative, so a conflicting record cannot lock a gate out of its run."""
+def test_an_explicit_story_base_wins_over_the_derived_one(gate):
+    """--story-base is authoritative over both a first gate's base and the derived merge base."""
     write_spec(gate)
-    gate.accept_full_run("base")
     head_b = _git(gate.repo, gate.env, "rev-parse", "HEAD")
     result = gate.preflight(story_base=head_b)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -789,26 +811,6 @@ def test_a_story_base_that_is_not_an_ancestor_is_kept_as_provenance(gate):
     head = _git(gate.repo, gate.env, "rev-parse", "HEAD")
     base_sha = _git(gate.repo, gate.env, "rev-parse", "base^{commit}")
     assert f"REVIEWED RANGE: {base_sha}...{head}" in dossier, dossier
-
-
-def test_an_inspection_command_neither_creates_nor_overwrites_a_story_base(gate):
-    """`paths` with another spec must not write the record a gate start wrote for its own spec."""
-    write_spec(gate)
-    pre = gate.preflight()
-    assert pre.returncode == 0, pre.stdout + pre.stderr
-    run_dir = gate.run_dir()
-    spec_one = hashlib.sha256(gate.spec.read_bytes()).hexdigest()
-    record = run_dir / f"story-base.{spec_one}"
-    assert record.is_file(), sorted(p.name for p in run_dir.iterdir())
-    before = record.read_bytes()
-    other = gate.scratch / "other-spec.txt"
-    other.write_text("a different spec\n")
-    listed = run_script("paths", "--repo", str(gate.repo), "--spec", str(other),
-                        "--base", "base", env=gate.env)
-    assert listed.returncode == 0, listed.stdout + listed.stderr
-    spec_two = hashlib.sha256(other.read_bytes()).hexdigest()
-    assert not (run_dir / f"story-base.{spec_two}").exists(), "an inspection wrote provenance"
-    assert record.read_bytes() == before, "an inspection overwrote another spec's provenance"
 
 
 def test_a_user_attributes_file_cannot_hide_a_textual_change(tmp_path):
@@ -1078,68 +1080,8 @@ def test_the_diffstat_keeps_gits_default_allocation_at_the_pinned_width(tmp_path
         f"dossier blueprint:\n{blueprint}\nplain git:\n{plain}")
 
 
-def test_a_spec_less_gate_persists_its_explicit_story_base(gate):
-    """Without a spec, the single legacy record still carries an explicit --story-base."""
-    _git(gate.repo, gate.env, "checkout", "-q", "base")
-    _git(gate.repo, gate.env, "commit", "-q", "--allow-empty", "-m", "sibling")
-    sibling = _git(gate.repo, gate.env, "rev-parse", "HEAD")
-    _git(gate.repo, gate.env, "checkout", "-q", "-")
-    result = run_script("preflight", "--full-suite", "off", "--repo", str(gate.repo),
-                        "--base", "base", "--story-base", sibling, "--scratch", str(gate.scratch),
-                        env=gate.env)
-    assert result.returncode == 0, result.stdout + result.stderr
-    result = run_script("dossier", "sweep", "--repo", str(gate.repo), "--base", "base",
-                        "--scratch", str(gate.scratch), env=gate.env)
-    assert result.returncode == 0, result.stdout + result.stderr
-    dossier = Path(result.stdout.strip().splitlines()[-1]).read_text()
-    assert f"STORY-BASE: {sibling} {sibling}" in dossier, dossier
-
-
-def test_an_inspection_cannot_override_a_recorded_story_base(gate):
-    """`dossier`/`paths` read provenance; only a gate start may name a different base."""
-    write_spec(gate)
-    gate.accept_full_run("base")
-    head_b = _git(gate.repo, gate.env, "rev-parse", "HEAD")
-    base_sha = _git(gate.repo, gate.env, "rev-parse", "base^{commit}")
-    assert gate.preflight(base=head_b).returncode == 0
-    result = run_script("dossier", "sweep", "--repo", str(gate.repo), "--base", head_b,
-                        "--spec", str(gate.spec), "--story-base", head_b,
-                        "--scratch", str(gate.scratch), env=gate.env)
-    assert result.returncode == 12, result.stdout + result.stderr
-    assert "an inspection cannot override it" in result.stderr, result.stderr
-    assert base_sha != head_b
-
-
-def test_an_inspection_cannot_smuggle_a_base_past_disagreeing_records(gate):
-    """The inspection guard holds even when the run's own records disagree."""
-    write_spec(gate)
-    assert gate.preflight().returncode == 0
-    base_sha = _git(gate.repo, gate.env, "rev-parse", "base^{commit}")
-    _git(gate.repo, gate.env, "checkout", "-q", "base")
-    _git(gate.repo, gate.env, "commit", "-q", "--allow-empty", "-m", "sibling one")
-    sibling = _git(gate.repo, gate.env, "rev-parse", "HEAD")
-    _git(gate.repo, gate.env, "checkout", "-q", "-")
-    other_spec = gate.scratch / "other-spec.txt"
-    other_spec.write_text("another spec\n")
-    # A gate start for another spec, naming a base that contradicts the first spec's record.
-    other = run_script("preflight", "--full-suite", "off", "--repo", str(gate.repo),
-                       "--base", "base", "--spec", str(other_spec), "--story-base", sibling,
-                       "--scratch", str(gate.scratch), env=gate.env)
-    assert other.returncode == 0, other.stdout + other.stderr
-    _git(gate.repo, gate.env, "checkout", "-q", "base")
-    _git(gate.repo, gate.env, "commit", "-q", "--allow-empty", "-m", "sibling two")
-    third = _git(gate.repo, gate.env, "rev-parse", "HEAD")
-    _git(gate.repo, gate.env, "checkout", "-q", "-")
-    assert third not in (base_sha, sibling)
-    result = run_script("dossier", "sweep", "--repo", str(gate.repo), "--base", "base",
-                        "--spec", str(gate.spec), "--story-base", third,
-                        "--scratch", str(gate.scratch), env=gate.env)
-    assert result.returncode == 12, result.stdout + result.stderr
-    assert "an inspection cannot override it" in result.stderr, result.stderr
-
-
 def test_a_spec_edit_at_the_same_run_keeps_the_delta_header(gate):
-    """A spec edit reuses the same base/head run directory, which already pins the story base."""
+    """A spec edit at the same base and head still derives the same story base."""
     write_spec(gate)
     gate.accept_full_run("base")
     base_sha = _git(gate.repo, gate.env, "rev-parse", "base^{commit}")
@@ -1154,7 +1096,7 @@ def test_a_spec_edit_at_the_same_run_keeps_the_delta_header(gate):
                             base=head_b)
     assert result.returncode == 0, result.stdout + result.stderr
     dossier = copy.read_text()
-    assert f"STORY-BASE: base {base_sha}" in dossier, dossier
+    assert f"STORY-BASE: {MERGE_BASE_LABEL} {base_sha}" in dossier, dossier
     assert f"DELTA-BASE: {head_b} {head_b}" in dossier, dossier
     assert f"REVIEWED RANGE: {head_b}...{head_c}" in dossier, dossier
 
@@ -1420,7 +1362,7 @@ def test_hostile_git_config_still_reuses_the_identical_tree(tmp_path):
     assert b"file changed" in default_stat or b"files changed" in default_stat, default_stat
 
 
-# --- AC4: the non-delta path is byte-identical to the pre-change script, apart from the AC7 lines ---
+# --- AC4: the non-delta path is byte-identical to the pre-change script, apart from exempt lines ---
 
 # AC4 (amended 2026-12-02) exempts exactly the dossier's checkout and session-scratch path lines,
 # which AC7 makes machine-independent: each historical line maps to the one line that replaces it.
@@ -1433,6 +1375,16 @@ AC7_LINE_CHANGES = {
         b"when the gate launched you, otherwise the path your brief names)\n",
 }
 
+# The same amendment exempts the story-base, delta-base and reviewed-range lines AC1 requires on
+# every dossier: on a first gate the story base is the delta base and the range is the whole diff.
+_C = b"<COMMIT-ID" + b"-" * 29 + b">"
+AC1_HEADER_LINES = [
+    b"STORY-BASE: base " + _C + b"\n",
+    b"DELTA-BASE: base " + _C + b"\n",
+    b"REVIEWED RANGE: " + _C + b"..." + _C + b" (the range this run reviewed; the story base is "
+    + _C + b")\n",
+]
+
 APP_BASE = (
     "def total(items):\n    ans = 0\n    for item in items:\n        ans += item\n"
     "    return ans\n\n\ndef label(x):\n    return 'value: ' + str(x)\n"
@@ -1444,12 +1396,12 @@ APP_HEAD = (
 )
 
 
-def test_the_non_delta_sweep_dossier_matches_the_pre_change_script_apart_from_the_ac7_lines(tmp_path):
+def test_the_non_delta_sweep_dossier_matches_the_pre_change_script_apart_from_the_exempt_lines(tmp_path):
     # GOLDEN was captured from the pre-change script - origin/main 73cc334, the base this change is
     # merged onto, whose sweep prompt carries SKL-404's acceptance-rule probe block: the same
     # deterministic repository, `preflight --full-suite off` then `dossier sweep`, with the
     # checkout/scratch paths and commit ids normalized. It is not regenerated from this script, and
-    # every byte outside the two AC7 lines must still match it.
+    # every byte outside the two AC7 lines and the three inserted AC1 header lines must still match it.
     env = fixed_env(tmp_path)
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1492,9 +1444,13 @@ def test_the_non_delta_sweep_dossier_matches_the_pre_change_script_apart_from_th
     normalized = normalized.replace(head_sha.encode(), commit_placeholder.encode())
     got = normalized.splitlines(keepends=True)
     golden = GOLDEN.read_bytes().splitlines(keepends=True)
+    # The base header AC1 requires is the only insertion: exactly these lines, right after BASE:.
+    at = got.index(b"BASE: base " + commit_placeholder.encode() + b"\n") + 1
+    assert got[at:at + len(AC1_HEADER_LINES)] == AC1_HEADER_LINES, normalized.decode(errors="replace")
+    del got[at:at + len(AC1_HEADER_LINES)]
     assert len(got) == len(golden), normalized.decode(errors="replace")
     changed = {golden[i]: got[i] for i in range(len(golden)) if got[i] != golden[i]}
     assert changed == AC7_LINE_CHANGES, (
-        "the non-delta sweep dossier differs from the pre-change script outside the AC7 lines, or an "
+        "the non-delta sweep dossier differs from the pre-change script outside the exempt lines, or an "
         f"AC7 line lacks its new form: {changed}"
     )

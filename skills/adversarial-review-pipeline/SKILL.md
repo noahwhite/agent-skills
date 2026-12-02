@@ -104,7 +104,7 @@ Launching a phase depends on the profile agent's `runtime`:
   Never default to `-s danger-full-access`; see the hunt phase for when it is allowed.
   For `runtime: opencode`, run it non-interactively with the agent's model and a short instruction to read `{prompt_file}` with its file tools and output only the report.
 - A subagent runtime (`claude-code`, or the runtime you are in): run `dossier <phase> --scratch "$scratch"` for every phase.
-  It creates the phase's throwaway detached checkout of the head first, then writes the dossier, prints the dossier's path on stdout and the checkout's path on stderr as `CHECKOUT: <path>`; the dossier carries the base on a `BASE: <ref> <base SHA>` line, but names the checkout only through `ADVERSARIAL_CHECKOUT`.
+  It creates the phase's throwaway detached checkout of the head first, then writes the dossier, prints the dossier's path on stdout, and the checkout's path and the session scratch directory's path on stderr as `CHECKOUT: <path>` and `SESSION-SCRATCH: <path>`; the dossier carries the base on a `BASE: <ref> <base SHA>` line, but names those two directories only through `ADVERSARIAL_CHECKOUT` and `ADVERSARIAL_SESSION_SCRATCH`.
   If the dossier cannot be written, the command removes that checkout itself before it exits.
   Spawn a clean, neutral subagent (its whole brief is the dossier) with the agent's model, tell it to read the dossier and work only in that checkout, give it the checkout's path and the session scratch directory's path, and save its final report to the phase's artifact path (`paths` prints them).
   The sweep and the arbiter treat the checkout as read-only; only the hunter mutates its own.
@@ -284,16 +284,12 @@ HEAD is its own ancestor, so an accepted run at HEAD itself makes HEAD the delta
 When `--delta` exits 12 because no accepted run for the spec is an ancestor of HEAD, it changes no run state, and the re-gate must then pass `--base origin/<integration branch>`, which reviews the whole diff.
 The usual cause of exit 12 is a rebase onto a moved base, which leaves no accepted head in HEAD's ancestry.
 The script never falls back to a full review by itself, so that fallback is the caller's explicit choice, and a delta with no ancestor is always a full review: no case is left where the rule cannot be followed.
-`--story-base REF` names the story's own base when it differs from the delta base, and the
-arbitrate dossier then names both bases and the reviewed range. The story base is provenance, not a
-diff range, so it need not be an ancestor of HEAD; it is recorded per spec at a gate start
-(`preflight` or a phase `run`), where an explicit `--story-base` is authoritative and rewrites that
-spec's record, while an inspection command only reads it: `paths --spec <other>` can neither create
-it nor override a recorded value.
-A spec-less gate start records it too, in the run's single legacy record.
-When `--delta` resolves a run based at its own head that records no story base, it exits 12 before any run state and asks for `--story-base`, so the dossier never loses the reviewed range.
-A `--delta` dossier names both bases and the reviewed range even when the two bases are equal, as after a first gate started at its own head.
-When the run a gate start inherits its story base from records a commit this repository does not have, it also exits 12 before any run state and asks for `--story-base`, rather than pairing the recorded ref with another SHA.
+Every dossier names the story base, the delta base and the reviewed range on `STORY-BASE:`, `DELTA-BASE:` and `REVIEWED RANGE:` lines.
+The story base is derived when the dossier is written and is never stored.
+A first gate (a `--base` that is not the head of an accepted run) takes its own base as the story base, so the two bases are equal and the reviewed range is the whole diff.
+A re-gate (`--delta`, or a `--base` at an accepted run's head) takes `--story-base REF` when it is passed, and otherwise the merge base of `origin/HEAD` and HEAD, so `--delta` and the equivalent explicit `--base` name the same story base.
+When a re-gate has neither (no `origin/HEAD`, or one that shares no history with HEAD), `preflight`, `dossier` and `run` exit 12 before any run state and ask for `--story-base`, rather than present the delta base as the story base.
+The story base is provenance, not a diff range, so it need not be an ancestor of HEAD.
 A pipeline update that changes a phase prompt lapses the acceptances stamped under the old prompt and the arbitrations built on them, so such a run is neither a delta base (exit 12) nor a reuse producer (exit 13) until its head is gated afresh.
 
 When an accepted run for the same spec has the same tree identity
