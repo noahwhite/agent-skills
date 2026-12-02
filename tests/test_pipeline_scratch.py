@@ -195,9 +195,11 @@ def test_the_phase_agent_receives_the_session_scratch_directory(tmp_path):
     assert f"scratch={scratch}" in lines, f"the agent did not get the session directory: {lines}"
     cwd = next(line for line in lines if line.startswith("cwd=")).removeprefix("cwd=")
     assert scratch in Path(cwd).parents, f"the run checkout is outside the session directory: {cwd}"
-    dossier = next(p for p in scratch.rglob("sweep-dossier.md"))
-    assert str(scratch) in dossier.read_text(), \
-        "the dossier does not carry the session scratch directory for a subagent-driven phase"
+    # SKL-411 AC7: the dossier names the session scratch directory through the variable, never by
+    # path, so its bytes are the same on any machine; a subagent's brief gives it the path.
+    text = next(p for p in scratch.rglob("sweep-dossier.md")).read_text()
+    assert "$ADVERSARIAL_SESSION_SCRATCH" in text, "the dossier does not name the session scratch directory"
+    assert str(scratch) not in text, "the dossier names the per-run session scratch path"
 
 
 def test_a_scratch_directory_inside_the_repository_is_refused(tmp_path):

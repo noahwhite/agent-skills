@@ -2,9 +2,9 @@
 
 SKL-87. Each file's diff section (the `diff --git` header, the hunk headers and every hunk) is
 capped at 4096 bytes. A section over the cap loses whole hunks from the end, and its remainder is
-replaced by exactly one marker line naming the file and its byte counts and the phase checkout
-the dossier names on its own `CHECKOUT: ` line. A section at or below the cap is the byte-identical
-`git diff --no-ext-diff --unified=1` output. The tests exercise sweep and hunt on the `run` and the
+replaced by exactly one marker line naming the file and its byte counts and pointing at the
+phase checkout the dossier's `CHECKOUT: ` line names, never at a per-run path. A section at or
+below the cap is the byte-identical `git diff --no-ext-diff --unified=1` output. The tests exercise sweep and hunt on the `run` and the
 `dossier` flows over a real two-commit repository (never `--base HEAD`, whose empty diff would pass
 vacuously), and compare every dossier section with the sections git itself produced.
 """
@@ -25,7 +25,7 @@ PHASES = ("sweep", "hunt")
 
 MARKER_RE = re.compile(
     rb"<!-- TRUNCATED: (?P<path>.*) \((?P<shown>\d+)/(?P<total>\d+) bytes\)"
-    rb" - the full diff of this file is in your checkout at (?P<checkout>.*) -->\n"
+    rb" - the full diff of this file is in your checkout \(the CHECKOUT: line\) -->\n"
 )
 
 
@@ -217,12 +217,6 @@ def parse_diff_region(dossier: bytes) -> list[tuple[bytes, re.Match | None]]:
     return parsed
 
 
-def checkout_of(dossier: bytes) -> str:
-    found = [line for line in dossier.decode().splitlines() if line.startswith("CHECKOUT: ")]
-    assert len(found) == 1, found
-    return found[0].removeprefix("CHECKOUT: ")
-
-
 def blueprint_of(dossier: bytes) -> bytes:
     start = dossier.index(b"===== BLUEPRINT")
     start = dossier.index(b"\n", start) + 1
@@ -236,7 +230,6 @@ def assert_capped(g: dict, phase: str, flow: str, truncated_paths: list[str]) ->
     sections = git_sections(g)
     parsed = parse_diff_region(dossier)
     assert len(parsed) == len(sections), (len(parsed), len(sections))
-    checkout = checkout_of(dossier)
     paths = iter(truncated_paths)
     for full, (text, marker) in zip(sections, parsed):
         emitted = expected_emission(full)
@@ -250,7 +243,6 @@ def assert_capped(g: dict, phase: str, flow: str, truncated_paths: list[str]) ->
         assert full.startswith(text)
         assert marker["path"].decode() == next(paths)
         assert int(marker["shown"]) == len(text) and int(marker["total"]) == len(full)
-        assert marker["checkout"].decode() == checkout
     assert next(paths, None) is None, "fewer truncated sections than expected"
     marker_lines = [line for line in lines_of(dossier) if line.startswith(b"<!-- TRUNCATED:")]
     assert len(marker_lines) == len(truncated_paths), "not exactly one marker per section"
@@ -321,7 +313,7 @@ def test_an_over_cap_section_loses_whole_hunks_from_the_end_and_gets_one_exact_m
     assert len(text) + len(hunks[len(kept)]) > CAP, "a further whole hunk would still have fit"
     assert marker[0] == (
         f"<!-- TRUNCATED: big.txt ({len(text)}/{len(sections[0])} bytes) - the full diff of this file "
-        f"is in your checkout at {checkout_of(dossier)} -->\n"
+        "is in your checkout (the CHECKOUT: line) -->\n"
     ).encode()
     assert f"{len(text)}/{len(sections[0])} bytes".encode() in marker[0]
 

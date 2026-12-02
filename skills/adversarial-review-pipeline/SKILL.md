@@ -71,7 +71,8 @@ Every phase belongs to one run, keyed by the base and head commit SHAs, under `g
 - A phase's inputs (the spec, `--no-sweep`, and each predecessor artifact, plus for the hunt the identity of its emitted prompt) are bound when its dossier is written; a report whose inputs changed since then is refused (exit 13).
 - Re-running a phase, or the preflight, discards every later phase, including a report still in flight (its `record` then exits 15), so arbitration never pairs a new sweep with an old hunt.
 - A new commit is a new run: every phase starts again from the preflight.
-- Every model phase runs in its own throwaway detached worktree at HEAD, the one its dossier names on its `CHECKOUT:` line; no agent runs in the primary checkout.
+- Every model phase runs in its own throwaway detached worktree at HEAD; no agent runs in the primary checkout.
+  The dossier names no per-run path, so its bytes are the same on any machine: its `CHECKOUT:` line and its scratch sentence refer to `ADVERSARIAL_CHECKOUT` and `ADVERSARIAL_SESSION_SCRATCH`, which `run` exports to the agent.
   Under `run` that worktree is also the agent command's working directory; under `dossier` the subagent is told to work there.
   A tripwire compares the primary checkout before and after each agent and the availability probe: HEAD and its branch, tracked and untracked status, the diff, the git config keys and values (the shared config and the primary checkout's own `config.worktree`, read by git's parser without include expansion), and the hooks directory (the default one and any `core.hooksPath`); any change fails the phase (exit 18), and a config change is reported by key name only, with a subsection that could carry a credential (such as a URL) shown as a hash.
   Any part git cannot read (a config it cannot parse, an unreadable index) fails the phase too, before the agent starts when it is unreadable at launch; git's own error text is never forwarded, because it can quote a config value.
@@ -83,7 +84,7 @@ Common inputs:
 
 - `--base origin/<integration branch>`, the integration branch being `profile.git.integration_branch`, after `git fetch origin <integration branch>`.
   A local branch of that name is usually stale and would hand reviewers the whole merged delta.
-  Every command except `cleanup` needs it.
+  Every command except `cleanup` needs it, or `--delta --story-base origin/<integration branch>` in its place on a re-gate after a fix ("Delta re-gate and reuse").
 - `--spec <file>`: the story text and acceptance criteria, so reviewers can reject out-of-scope work as a category.
   Write it to the session's scratch directory (`references/runtimes.md`, Scratch files), never the profile's base directory.
   A `--spec` naming a missing file is an error; only omitting it gives the "judge scope from the diff alone" fallback.
@@ -106,9 +107,9 @@ Launching a phase depends on the profile agent's `runtime`:
   Never default to `-s danger-full-access`; see the hunt phase for when it is allowed.
   For `runtime: opencode`, run it non-interactively with the agent's model and a short instruction to read `{prompt_file}` with its file tools and output only the report.
 - A subagent runtime (`claude-code`, or the runtime you are in): run `dossier <phase> --scratch "$scratch"` for every phase.
-  It creates the phase's throwaway detached checkout of the head first, then writes the dossier, prints the dossier's path on stdout and the checkout's path on stderr as `CHECKOUT: <path>`; the dossier carries the same `CHECKOUT: ` line and the base on a `BASE: <ref> <base SHA>` line.
+  It creates the phase's throwaway detached checkout of the head first, then writes the dossier, prints the dossier's path on stdout, and the checkout's path and the session scratch directory's path on stderr as `CHECKOUT: <path>` and `SESSION-SCRATCH: <path>`; the dossier carries the base on a `BASE: <ref> <base SHA>` line, but names those two directories only through `ADVERSARIAL_CHECKOUT` and `ADVERSARIAL_SESSION_SCRATCH`.
   If the dossier cannot be written, the command removes that checkout itself before it exits.
-  Spawn a clean, neutral subagent (its whole brief is the dossier) with the agent's model, tell it to read the dossier and work only in that checkout, and save its final report to the phase's artifact path (`paths` prints them).
+  Spawn a clean, neutral subagent (its whole brief is the dossier) with the agent's model, tell it to read the dossier and work only in that checkout, give it the checkout's path and the session scratch directory's path, and save its final report to the phase's artifact path (`paths` prints them).
   The sweep and the arbiter treat the checkout as read-only; only the hunter mutates its own.
   Then run `record <phase>` with the same `--base`, `--spec` and `--no-sweep` as the dossier (for a hunt, also the same `--shard`, or no `--shard` with `ADVERSARIAL_SHARD` unset when the dossier recorded `shard=none`; for arbitration, also the arbiter's `--model` and `--agent`, see "Arbiter identity and retained rounds"); it reads the script's own run state, not a scratch directory.
   It accepts the report only if it is non-empty, newer than the dossier, starts with `REVIEW-RAN: yes`, its inputs still match the dossier's, and the tripwire saw no change to the primary checkout since the dossier was written.
@@ -173,7 +174,7 @@ SPEC="$scratch/spec.md"                                      # the story text an
 ```
 
 ```bash
-"$PIPELINE" preflight --base "$BASE" --full-suite "<on or off>" --test-cmd "<profile.project.test_command>" --scratch "$scratch"
+"$PIPELINE" preflight --base "$BASE" --full-suite "<on or off>" --test-cmd "<profile.project.test_command>" --spec "$SPEC" --scratch "$scratch"
 ```
 
 `--full-suite` is the full-suite option, `on` or `off`.
@@ -273,21 +274,28 @@ The mode, set by `--no-sweep` and nothing else, decides the candidate source: a 
 "$PIPELINE" run arbitrate --base "$BASE" --model "<profile.review.pre_pr.arbiter model>" --agent "<profile.review.pre_pr.arbiter name>" --spec "$SPEC" --scratch "$scratch" --agent-cmd "<template>"
 ```
 
-Its dossier carries the story, the diffstat, both phase reports, the base and head, and the path of its own read-only checkout, but no diff: the arbiter reads the diff and any file it needs in that checkout.
+Its dossier carries the story, the diffstat, both phase reports, the base and head, and names its own read-only checkout through `ADVERSARIAL_CHECKOUT`, but carries no diff: the arbiter reads the diff and any file it needs in that checkout.
 The arbiter filters hallucinations and unexploitable edge cases, weighs Phase-2 empirical results over Phase-1 theory, surfaces cross-module and architectural regressions, writes the report, and states which categories it found clean.
 Its output is the gate's deliverable.
 
 ### Delta re-gate and reuse
 
-A re-gate after a fix may review only the delta since the last accepted head: pass `--base <head of
-the last accepted run>`, or `--delta`, which resolves that head from the run store (an already
-accepted HEAD resolves to its own run; with no accepted ancestor it exits 12 and changes no run
-state). `--story-base REF` names the story's own base when it differs from the delta base, and the
-arbitrate dossier then names both bases and the reviewed range. The story base is provenance, not a
-diff range, so it need not be an ancestor of HEAD; it is recorded per spec at a gate start
-(`preflight` or a phase `run`), where an explicit `--story-base` is authoritative and rewrites that
-spec's record, while an inspection command only reads it: `paths --spec <other>` can neither create
-it nor override a recorded value. The first gate of a story still passes `--base origin/<integration branch>`.
+The first gate of a story passes `--base origin/<integration branch> --story-base origin/<integration branch>`.
+A re-gate after a fix must pass `--delta --story-base origin/<integration branch>`: `--delta` resolves the head of the last accepted run from the run store and reviews only the delta since it.
+HEAD is its own ancestor, so an accepted run at HEAD itself makes HEAD the delta base.
+`--delta` considers only runs accepted for the same spec, so a re-gate passes the same `--spec "$SPEC"` on every command, the preflight included.
+When `--delta` exits 12 because no accepted run for the spec is an ancestor of HEAD, it changes no run state, and the re-gate must then pass `--base origin/<integration branch> --story-base origin/<integration branch>`, which reviews the whole diff.
+The usual cause of exit 12 is a rebase onto a moved base, which leaves no accepted head in HEAD's ancestry.
+The script never falls back to a full review by itself, so that fallback is the caller's explicit choice, and a delta with no ancestor is always a full review: no case is left where the rule cannot be followed.
+The story base is only ever the explicit `--story-base REF`: the script never looks it up, stores it or infers it.
+`--delta` requires `--story-base`; without it, or with a story base that does not resolve or shares no history with HEAD, every command exits 12 before any run state.
+A re-gate passes the same `--delta --story-base origin/<integration branch>` on every command, the preflight included.
+The dossier header is a pure function of the refs given.
+`BASE:` is the run's base and `REVIEWED RANGE:` is always `<base SHA>...<HEAD SHA>`, the three-dot range the diff is taken over.
+`STORY-BASE:` names the story base ref and its merge base with HEAD, so a wrong or advanced `--story-base` is visible; on a run without `--story-base` it says no story base was supplied and the reviewed range is relative to `BASE:` only.
+`DELTA-BASE:` names the run's base on every run, equal to `BASE:` on a non-delta run, so the header has one fixed shape.
+The story base is provenance, not a diff range, so it need not be an ancestor of HEAD.
+A pipeline update that changes a phase prompt lapses the acceptances stamped under the old prompt and the arbitrations built on them, so such a run is neither a delta base (exit 12) nor a reuse producer (exit 13) until its head is gated afresh.
 
 When an accepted run for the same spec has the same tree identity
 (`<mergeBaseTree>-<headTree>-<specSha>`), `run sweep` and `run hunt` accept its artifact without

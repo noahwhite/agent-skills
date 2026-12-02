@@ -1159,7 +1159,7 @@ def test_a_sharded_runs_sweep_is_reused_at_an_identical_tree_and_delta_resolves_
     reuse_lines = [line for line in again.stderr.splitlines() if line.startswith("reuse: hit ")]
     assert len(reuse_lines) == 1, again.stderr
     # And the sharded run is a valid delta base: an accepted ancestor of the new head.
-    delta = run_script("paths", "--repo", str(repo), "--delta", env=env)
+    delta = run_script("paths", "--repo", str(repo), "--delta", "--story-base", accepted_head, env=env)
     assert delta.returncode == 0, delta.stdout + delta.stderr
     run_dir = Path(next(line.split(" ", 1)[1] for line in delta.stdout.splitlines()
                         if line.startswith("run ")))

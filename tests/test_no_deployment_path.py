@@ -353,6 +353,16 @@ VERIFIER_LINES = (
     "   The optional accelerator below writes neither line and saves no report, so a round whose report must be "
     "cited runs this stage by hand.\n"
 )
+# SKL-411 (AC8) adds the re-gate base line to step 4. The digest above is kept the same way: the line is
+# pinned here and cut out before hashing, so every other byte still has to match.
+REGATE_LINE = (
+    "The re-gate base follows that skill's \"Delta re-gate and reuse\" section: the first gate of a story passes "
+    "`--base origin/<integration branch> --story-base origin/<integration branch>`, a re-gate after a fix must pass "
+    "`--delta --story-base origin/<integration branch>`, and when `--delta` exits 12 "
+    "because no accepted run is an ancestor of HEAD (usually after a rebase onto a moved base) the re-gate must "
+    "pass `--base origin/<integration branch> --story-base origin/<integration branch>`, a full review the script "
+    "never falls back to by itself.\n"
+)
 
 
 def steps_two_to_twelve() -> str:
@@ -394,6 +404,8 @@ def test_steps_two_to_twelve_outside_the_handoff_blocks_are_unchanged() -> None:
     text = text.replace(f"\n{NO_RECUT_CLAUSE}\n", "\n", 1)
     assert text.count(VERIFIER_LINES) == 1, "the Verify stage must carry the SKL-346 verifier line once"
     text = text.replace(VERIFIER_LINES, "", 1)
+    assert text.count(REGATE_LINE) == 1, "step 4 must carry the SKL-411 re-gate base line once"
+    text = text.replace(REGATE_LINE, "", 1)
     assert hashlib.sha256(text.encode()).hexdigest() == STEPS_TWO_TO_TWELVE_SHA256
 
 

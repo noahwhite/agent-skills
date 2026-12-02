@@ -661,11 +661,12 @@ NO_DEPLOYMENT_QA_SHA256 = "cb1e875107f7823661515ab7d71329c4329a8d9a8bde381a932ac
 # Fixed inputs: story ABC-123, one engineer render per path. SKL-346 pinned them for the ledger; SKL-410 re-pinned
 # all three for the role permission lines and their per-path state move. SKL-70 re-pinned all three because it moves
 # the engineering-workflow lines that the engineer brief assets cite. The severity gate re-pinned all three for the
-# arbitration rule and the review-of-record line the engineer brief assets carry.
+# arbitration rule and the review-of-record line the engineer brief assets carry. SKL-411 re-pinned all three for
+# the re-gate line's --story-base.
 ENGINEER_SHA256 = {
-    "deployed": "1ac4346cac36097eaca6c7e814a5f9c46364a6c6f972cde5e8eeba4772bcef40",
-    "no-deployment": "a0eafa209af8b028fd9c8f4e36bfd0400b6f819d7cfdbde21447c317bf62238d",
-    "spike": "2c27811591472d879e7a9ce4713bf8ccaf482888fcb21366d2c188074b17c988",
+    "deployed": "c3aee2a1a1ce503e309b418cc0ea8670ad99a5e4d66b316d0c2ba8b5b87d65de",
+    "no-deployment": "d4a2c11a63229a61392b12b74e87d587793bd98517b9bf5f2788da1429c3e7d8",
+    "spike": "ad7354d5246bbd5bdad59ac00ab2b5718d7a046de45603f30bf5cc6b24481c49",
 }
 
 

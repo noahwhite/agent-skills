@@ -8,7 +8,7 @@
 # location, and the skills repository itself is refused unless --repo names it explicitly.
 #
 # Usage:
-#   run-adversarial-pipeline.sh preflight --base REF [--full-suite on|off] [--test-cmd CMD] [--test-dir DIR] [--scratch DIR]
+#   run-adversarial-pipeline.sh preflight --base REF [--full-suite on|off] [--test-cmd CMD] [--test-dir DIR] [--spec FILE] [--scratch DIR]
 #                               # --full-suite off: no suite run, 'full-suite: off' logged in its place;
 #                               # omitted: resolve-full-suite.py resolves it from the profile (off when none)
 #   run-adversarial-pipeline.sh run <sweep|hunt|arbitrate> --base REF --agent-cmd TEMPLATE
@@ -31,9 +31,8 @@
 #                               # for the paths changed in REF...HEAD (see "Review checklist")
 # Every command also takes --repo DIR. Every command except cleanup takes its run's base as
 # --base REF or, for a re-gate, --delta (which resolves the base from the run store; see
-# "Delta base and reuse"). --story-base REF names the story's own base when --base or --delta
-# names only the delta; omitted, it is inherited from the accepted run the base came from, and
-# otherwise equals the run's base.
+# "Delta base and reuse"). --story-base REF names the story's own base; --delta requires it, and the
+# script never infers a story base.
 #
 # Runs: artifacts live in a run directory keyed by the base and head commit SHAs, under
 # `git rev-parse --git-path adversarial-pipeline`. A phase is accepted only when its artifact is
@@ -95,10 +94,9 @@
 # does not carry `--shard`; one shard is one invocation.
 #
 # Delta base and reuse: a re-gate may pass the head of the last accepted run as --base, or pass
-# --delta and let the script resolve that head from the run store. When HEAD itself already has an
-# accepted run for this spec, --delta resolves to that run's own base, so evidence retrieval and a
-# forced re-gate name the existing run instead of an empty successor. Otherwise `--delta` takes the
-# accepted run whose head is a proper ancestor of HEAD, whose arbitrate stamp records this
+# --delta and let the script resolve that head from the run store. `--delta` takes the
+# accepted run whose head is an ancestor of HEAD (HEAD itself counts, so an accepted run at HEAD
+# makes HEAD the delta base and the reviewed range empty), whose arbitrate stamp records this
 # invocation's spec= value, and whose head is a descendant of every other such candidate's head;
 # equally maximal (divergent) candidates break on the latest head committer date, then on the run
 # directory name in LC_ALL=C order (the greatest of each). An accepted run is one whose arbitrate
@@ -107,15 +105,17 @@
 # the producing run of a reused phase). With no candidate, --delta exits 12 and changes no run
 # state; it never falls back to the story base. The first gate of a story passes the story base with
 # --base. The run and its acceptance are keyed on (base, HEAD, spec), so a delta run has its own run
-# directory and its own stamps. The story base is provenance, not a diff range: it is recorded once
-# per spec in the run directory at a gate start and never rewritten, an explicit story base need not
-# be an ancestor of HEAD, and a conflicting explicit value is refused (exit 12). An inspection
-# command only reads it. An inherited ADVERSARIAL_BASE is overridden by an explicit --delta; an
+# directory and its own stamps. The story base is provenance, not a diff range: it is only ever the
+# explicit --story-base REF, never looked up, stored or derived. --delta without --story-base exits
+# 12 ("--delta requires --story-base <ref>"), as does a story base that does not resolve or shares
+# no history with HEAD. An inherited ADVERSARIAL_BASE is overridden by an explicit --delta; an
 # explicit --base together with --delta is a usage error.
 #
-# The arbitrate dossier names both the story base and the run's base (the delta base) and states
-# the reviewed commit range whenever the two differ. A non-delta run emits no such lines, so its
-# dossier bytes are unchanged.
+# The dossier header is a pure function of the refs given. The BASE: line is the run's base and the
+# REVIEWED RANGE: line is always <base SHA>...<HEAD SHA>, the range the diff is taken over. With --story-base, the STORY-BASE: line
+# names that ref and the merge base of it and HEAD; without it (a non-delta run), the line says no
+# story base was supplied and the range is relative to BASE only. The DELTA-BASE: line names the
+# run's base on every run (equal to BASE: on a non-delta run), so the header has one fixed shape.
 #
 # Reuse of an identical tree: a run's reuse identity is the tree OID of the merge base of
 # (base, HEAD), the tree OID of HEAD, and the sha256 of the spec, written
@@ -148,7 +148,7 @@
 #
 # Isolation: every model phase runs in its own throwaway detached worktree at HEAD ({checkout},
 # also the command's working directory), never in the primary checkout. The checkout exists before
-# the phase's dossier is written, and every dossier names it on a 'CHECKOUT: <path>' line beside
+# the phase's dossier is written, and every dossier names it on a 'CHECKOUT: $ADVERSARIAL_CHECKOUT ...' line beside
 # 'BASE: <ref> <base SHA>' and 'HEAD: <sha>', so what a dossier does not embed is readable there:
 # the sweep and hunt dossiers embed the diff, the arbitrate dossier only its diffstat. A dossier
 # that cannot be written removes its checkout: `run` through its exit teardown, `dossier` itself
@@ -227,10 +227,10 @@
 # start and drops the rest; only when the header lines plus the first hunk already exceed the cap is
 # that hunk clipped, and a header that alone exceeds the cap is cut, both at a line boundary (zero
 # bytes when no complete line fits). The dropped remainder becomes one marker line,
-#   <!-- TRUNCATED: <path> (<shown>/<total> bytes) - the full diff of this file is in your checkout at <CHECKOUT> -->
+#   <!-- TRUNCATED: <path> (<shown>/<total> bytes) - the full diff of this file is in your checkout (the CHECKOUT: line) -->
 # where <path> is the destination path (the source path of a deletion), git-quoted only when it holds
 # a double quote, backslash or control byte, <total> is the file's uncapped section and <shown> what
-# was emitted, in bytes, and <CHECKOUT> is the dossier's own CHECKOUT: value. The diffstat is untouched,
+# was emitted, in bytes. The diffstat is untouched,
 # and a failing `git diff` still fails the dossier write. The call pins --no-color, the a/ and b/
 # prefixes, --submodule=short, --diff-algorithm=myers and --no-indent-heuristic, so a user's
 # color.ui, diff.noprefix, diff.mnemonicPrefix, diff.submodule, diff.algorithm or
@@ -418,6 +418,10 @@ set -euo pipefail
 
 DIFF_CAP_BYTES=4096   # bytes of unified-diff text per file in an embedded diff (see "Embedded diff" above)
 CHECKLIST_CAP_CHARS=8192   # characters of matched items in the sweep dossier (see "Review checklist" above)
+# A dossier names the phase's checkout and the session scratch directory through the environment the
+# gate exports to the agent, never by path, so its bytes are the same on any machine and in any run.
+CHECKOUT_LINE='CHECKOUT: $ADVERSARIAL_CHECKOUT (the throwaway checkout of HEAD: your working directory when the gate launched you, otherwise the path your brief names)'
+SCRATCH_SENTENCE="The session's scratch directory is \$ADVERSARIAL_SESSION_SCRATCH (otherwise the path your brief names); keep any artifact you create there."
 
 SCRIPT_DIR="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"   # the real directory, through any symlink
 
@@ -834,15 +838,15 @@ hunt_budget_lines() {  # $1 = 1 when the dossier embeds an accepted sweep report
   echo "- End your report with the list of candidates you did not check, or 'none'."
 }
 
-# The hunt prompt, one emission per mode. $2 is the per-run scratch directory the prompt names; it is
-# passed in so the prompt's identity never depends on where this invocation's scratch happens to be.
-hunt_prompt_text() {  # $1 = 1 when a sweep report is embedded, $2 = the scratch directory to name
-  local has_sweep="${1:-0}" scratch="$2"
+# The hunt prompt, one emission per mode. It names no per-run path, so its identity and the dossier
+# bytes never depend on where this invocation's checkout or scratch happens to be.
+hunt_prompt_text() {  # $1 = 1 when a sweep report is embedded
+  local has_sweep="${1:-0}"
   echo "You are an empirical adversarial reviewer working in a THROWAWAY checkout of the unfixed head: the"
   echo "one on the CHECKOUT: line below. You may edit files in that checkout to run experiments; never"
   echo "commit, push, or touch any other tree."
   echo "Never write secrets to files or command arguments."
-  printf "The session's scratch directory is %s; keep any artifact you create there.\n" "$scratch"
+  echo "$SCRATCH_SENTENCE"
   echo
   if [ "$has_sweep" -eq 1 ]; then
     echo "Job 1 - VERIFY. For each candidate in the sweep report below:"
@@ -897,7 +901,7 @@ hunt_candidates_body() {  # $1 = 1 when a sweep report is embedded
 hunt_prompt_id() {  # $1 = 1 when a sweep report is embedded
   # The sweep-mode body is the accepted sweep report, already bound as a predecessor, so the
   # fallback body text is part of the identity only in hunt-only mode, where the agent reads it.
-  { hunt_prompt_text "${1:-0}" "@scratch@"; hunt_candidates_header "${1:-0}";
+  { hunt_prompt_text "${1:-0}"; hunt_candidates_header "${1:-0}";
     if [ "${1:-0}" -eq 0 ]; then hunt_candidates_body 0; fi; } | sha256sum | cut -d' ' -f1
 }
 
@@ -1145,127 +1149,65 @@ reuse_identity() {  # $1 base, $2 head, $3 spec sha -> "<mergeBaseTree>-<headTre
   printf '%s-%s\n' "$prefix" "$3"
 }
 
-# The distinct story bases a run directory records, one per line (its per-spec records and the
-# single legacy record). Fails when it records none.
-story_record_shas() {  # $1 run dir
-  local -A seen=()
-  local f sha
-  for f in "$1/story-base" "$1"/story-base.*; do
-    [ -f "$f" ] || continue
-    sha="$(sed -n 's/^sha=//p' "$f" | head -n 1)"
-    [ -n "$sha" ] || continue
-    seen[$sha]=1
-  done
-  [ "${#seen[@]}" -gt 0 ] || return 1
-  printf '%s\n' "${!seen[@]}"
-}
-
-# The story-base record a run carries. A run directory pins one base and one head, so every spec it
-# served shares one story base: the per-spec records and the single legacy record must agree. Prints
-# one record's lines; fails when the run carries none, or when its records disagree.
-story_record_text() {  # $1 run dir
-  local shas first="" f sha
-  shas="$(story_record_shas "$1")" || return 1
-  [ "$(printf '%s\n' "$shas" | sed -n '$=')" -eq 1 ] || return 1
-  for f in "$1/story-base" "$1"/story-base.*; do
-    [ -f "$f" ] || continue
-    sha="$(sed -n 's/^sha=//p' "$f" | head -n 1)"
-    if [ "$sha" = "$shas" ]; then first="$f"; break; fi
-  done
-  [ -n "$first" ] || return 1
-  cat -- "$first"
-}
-
-# True when a run directory carries story-base records that name different bases: the run cannot say
-# which base it reviewed, so a gate start must be told rather than pick one.
-story_records_disagree() {  # $1 run dir
-  local shas
-  shas="$(story_record_shas "$1")" || return 1
-  [ "$(printf '%s\n' "$shas" | sed -n '$=')" -gt 1 ]
-}
-
-# The story base recorded beside a run directory at that run's first gate; the run's base otherwise.
-run_story_base() {  # $1 run dir, $2 the run's base SHA
-  local text sha
-  if text="$(story_record_text "$1")"; then
-    sha="$(printf '%s\n' "$text" | sed -n 's/^sha=//p' | head -n 1)"
-    if [ -n "$sha" ] && git rev-parse --verify -q "${sha}^{commit}" >/dev/null; then
-      printf '%s\n' "$sha"; return 0
-    fi
-  fi
-  printf '%s\n' "$2"
-}
-run_story_base_ref() {  # $1 run dir, $2 the run's base ref
-  local text ref
-  if text="$(story_record_text "$1")"; then
-    ref="$(printf '%s\n' "$text" | sed -n 's/^ref=//p' | head -n 1)"
-    if [ -n "$ref" ]; then printf '%s\n' "$ref"; return 0; fi
-  fi
-  printf '%s\n' "$2"
-}
-
-# --delta: if HEAD itself already has an accepted run for this spec, resolve to that run's base, so
-# evidence retrieval and a forced re-gate name the existing run instead of an empty successor.
-# Otherwise take the accepted run whose head is a proper ancestor of HEAD and whose arbitrate stamp
-# records this spec, keeping those whose head is a descendant of every other candidate's head;
+# --delta: take the accepted run whose head is an ancestor of HEAD (HEAD itself included) and whose
+# arbitrate stamp records this spec, keeping those whose head is a descendant of every other candidate's head;
 # equally maximal (divergent) candidates break on the latest head committer date, then the greatest
-# run directory name in LC_ALL=C order. Sets BASE, BASE_SHA, STORY_BASE and STORY_BASE_SHA. No
+# run directory name in LC_ALL=C order. Sets BASE and BASE_SHA. No
 # candidate exits 12 before any run state.
 resolve_delta_base() {
-  local rundir name base head spec ns date
-  local -a cand_heads=() cand_dirs=() max_idx=()
-  local cur_dir="" cur_base="" cur_date="" cur_name=""
+  local rundir name base head spec ns
+  local -a cand_heads=() cand_dirs=() max_idx=() uniq=()
+  # Git is asked once per distinct head (usable, an ancestor of HEAD, its date), never once per run
+  # or per pair of runs, so the cost follows the distinct heads in the store.
+  local -A usable=() head_date=() lower=()
   for rundir in "$OUT_BASE"/runs/*; do
     [ -d "$rundir" ] || continue
     name="$(basename -- "$rundir")"
     [[ "$name" =~ $RUN_NAME_RE ]] || continue
     base="${BASH_REMATCH[1]}"; head="${BASH_REMATCH[2]}"
-    git rev-parse --verify -q "${head}^{commit}" >/dev/null || continue
     spec="$(run_field "$rundir" spec)" || continue
     [ "$spec" = "$SPEC_SHA" ] || continue
+    if [ -z "${usable[$head]+set}" ]; then
+      # HEAD is its own ancestor, so an accepted run at HEAD is a candidate like any other.
+      if git rev-parse --verify -q "${head}^{commit}" >/dev/null \
+        && git merge-base --is-ancestor "$head" "$HEAD_SHA" 2>/dev/null; then
+        usable[$head]=1
+      else
+        usable[$head]=0
+      fi
+    fi
+    [ "${usable[$head]}" -eq 1 ] || continue
     ns="$(run_field "$rundir" no_sweep)" || ns=0
     phase_accepted_in_run "$rundir" "$base" "$head" "$spec" "$ns" arbitrate || continue
-    date="$(git show -s --format=%ct "$head" 2>/dev/null)" || continue
-    if [ "$head" = "$HEAD_SHA" ]; then
-      if [ -z "$cur_dir" ] || [ "$date" -gt "$cur_date" ] \
-        || { [ "$date" -eq "$cur_date" ] && name_greater "$name" "$cur_name"; }; then
-        cur_dir="$rundir"; cur_base="$base"; cur_date="$date"; cur_name="$name"
-      fi
-      continue
-    fi
-    git merge-base --is-ancestor "$head" "$HEAD_SHA" 2>/dev/null || continue
     cand_heads+=("$head"); cand_dirs+=("$rundir")
+    [ -n "${head_date[$head]+set}" ] || { head_date[$head]=0; uniq+=("$head"); }
   done
-  if [ -n "$cur_dir" ]; then
-    BASE_SHA="$cur_base"; BASE="$BASE_SHA"
-    if [ "$STORY_BASE_SET" -eq 0 ]; then
-      STORY_BASE_SHA="$(run_story_base "$cur_dir" "$cur_base")"
-      STORY_BASE="$(run_story_base_ref "$cur_dir" "$cur_base")"
-    fi
-    return 0
-  fi
   if [ "${#cand_heads[@]}" -eq 0 ]; then
     die 12 "--delta found no accepted run whose head is an ancestor of HEAD and whose spec matches; pass --base <head> instead"
   fi
-  local i j ancestor
-  for i in "${!cand_heads[@]}"; do
-    ancestor=0
-    for j in "${!cand_heads[@]}"; do
-      [ "$i" = "$j" ] && continue
-      # Two runs at the same head are equally maximal; only a strictly lower head eliminates one.
-      [ "${cand_heads[$i]}" = "${cand_heads[$j]}" ] && continue
-      if git merge-base --is-ancestor "${cand_heads[$i]}" "${cand_heads[$j]}" 2>/dev/null; then
-        ancestor=1; break
-      fi
+  local h d
+  while read -r h d; do
+    [ -n "${head_date[$h]+set}" ] && head_date[$h]="$d"
+  done < <(git show -s --no-walk=unsorted --format='%H %ct' "${uniq[@]}" 2>/dev/null)
+  # A head is not maximal when it is an ancestor of another distinct candidate head; two runs at the
+  # same head are equally maximal.
+  local a b
+  for a in "${uniq[@]}"; do
+    for b in "${uniq[@]}"; do
+      [ "$a" = "$b" ] && continue
+      if git merge-base --is-ancestor "$a" "$b" 2>/dev/null; then lower[$a]=1; break; fi
     done
-    [ "$ancestor" -eq 0 ] && max_idx+=("$i")
+  done
+  local i
+  for i in "${!cand_heads[@]}"; do
+    [ -n "${lower[${cand_heads[$i]}]+set}" ] || max_idx+=("$i")
   done
   [ "${#max_idx[@]}" -gt 0 ] || max_idx=(0)
   local best="${max_idx[0]}" best_date best_name date_i name_i
-  best_date="$(git show -s --format=%ct "${cand_heads[$best]}" 2>/dev/null || echo 0)"
+  best_date="${head_date[${cand_heads[$best]}]}"
   best_name="$(basename -- "${cand_dirs[$best]}")"
   for i in "${max_idx[@]:1}"; do
-    date_i="$(git show -s --format=%ct "${cand_heads[$i]}" 2>/dev/null)" || continue
+    date_i="${head_date[${cand_heads[$i]}]}"
     name_i="$(basename -- "${cand_dirs[$i]}")"
     if [ "$date_i" -gt "$best_date" ] \
       || { [ "$date_i" -eq "$best_date" ] && name_greater "$name_i" "$best_name"; }; then
@@ -1274,36 +1216,25 @@ resolve_delta_base() {
   done
   BASE_SHA="${cand_heads[$best]}"
   BASE="$BASE_SHA"
-  if [ "$STORY_BASE_SET" -eq 0 ]; then
-    STORY_BASE_SHA="$(run_story_base "${cand_dirs[$best]}" "${best_name%%-*}")"
-    STORY_BASE="$(run_story_base_ref "${cand_dirs[$best]}" "${best_name%%-*}")"
-  fi
-}
-
-# A --base at an accepted run's head inherits that run's story base, so a re-gate names both bases.
-lookup_story_base() {  # $1 base SHA -> "<story sha> <story ref>", or fail
-  local rundir name base head spec ns best="" best_date="" best_name="" date
-  for rundir in "$OUT_BASE"/runs/*; do
-    [ -d "$rundir" ] || continue
-    name="$(basename -- "$rundir")"
-    [[ "$name" =~ $RUN_NAME_RE ]] || continue
-    base="${BASH_REMATCH[1]}"; head="${BASH_REMATCH[2]}"
-    [ "$head" = "$1" ] || continue
-    spec="$(run_field "$rundir" spec)" || continue
-    [ "$spec" = "$SPEC_SHA" ] || continue
-    ns="$(run_field "$rundir" no_sweep)" || ns=0
-    phase_accepted_in_run "$rundir" "$base" "$head" "$spec" "$ns" arbitrate || continue
-    date="$(git show -s --format=%ct "$head" 2>/dev/null)" || continue
-    if [ -z "$best" ] || [ "$date" -gt "$best_date" ] \
-      || { [ "$date" -eq "$best_date" ] && name_greater "$name" "$best_name"; }; then
-      best="$rundir"; best_date="$date"; best_name="$name"
-    fi
-  done
-  [ -n "$best" ] || return 1
-  printf '%s %s\n' "$(run_story_base "$best" "$1")" "$(run_story_base_ref "$best" "$1")"
 }
 
 if [ -n "$SPEC_FILE" ]; then SPEC_SHA="$(sha_of "$SPEC_FILE")"; else SPEC_SHA="none"; fi
+
+# --delta needs the story base for its header, and the story base is never inferred.
+if [ "$DELTA" -eq 1 ] && [ "$STORY_BASE_SET" -eq 0 ]; then
+  die 12 "--delta requires --story-base <ref> (the story's base, for example origin/<integration branch>); the script never infers a story base."
+fi
+STORY_BASE_SHA=""
+if [ "$STORY_BASE_SET" -eq 1 ]; then
+  # On --delta an unresolvable story base is the same refusal as a missing one (AC1).
+  sb_why=""
+  [ "$DELTA" -eq 1 ] && sb_why="--delta requires --story-base <ref>: "
+  [ -n "$STORY_BASE" ] || die 12 "${sb_why}--story-base needs a non-empty ref."
+  story_tip="$(git rev-parse --verify -q "${STORY_BASE}^{commit}")" \
+    || die 12 "${sb_why}story base ref '$STORY_BASE' does not exist (fetch it first)."
+  STORY_BASE_SHA="$(git merge-base "$story_tip" "$HEAD_SHA")" \
+    || die 12 "${sb_why}story base ref '$STORY_BASE' shares no history with HEAD."
+fi
 
 if [ "$DELTA" -eq 1 ]; then
   resolve_delta_base
@@ -1312,69 +1243,9 @@ else
   BASE_SHA="$(git rev-parse --verify -q "${BASE}^{commit}")" || die 12 "base ref '$BASE' does not exist (fetch it first)."
 fi
 
-# The story base is provenance for the arbitrate dossier, not a diff range, so it need not be an
-# ancestor of HEAD: a re-gate may name an integration tip the branch does not contain, and the
-# reviewed range is always the run's own base...HEAD. The value is an explicit --story-base, else
-# the accepted run the base came from, else the base itself.
-if [ "$STORY_BASE_SET" -eq 1 ]; then
-  STORY_BASE_SHA="$(git rev-parse --verify -q "${STORY_BASE}^{commit}")" \
-    || die 12 "story base ref '$STORY_BASE' does not exist (fetch it first)."
-fi
-if [ -z "${STORY_BASE_SHA:-}" ]; then
-  if lookup="$(lookup_story_base "$BASE_SHA")"; then
-    STORY_BASE_SHA="${lookup%% *}"; STORY_BASE="${lookup#* }"
-  fi
-fi
-if [ -z "${STORY_BASE_SHA:-}" ]; then STORY_BASE_SHA="$BASE_SHA"; STORY_BASE="$BASE"; fi
-
 RUN_ID="${BASE_SHA}-${HEAD_SHA}"
 RUN_DIR="$OUT_BASE/runs/$RUN_ID"
 mkdir -p "$RUN_DIR"
-# Provenance is recorded per spec at a gate start (the preflight or a phase run). An explicit
-# --story-base is authoritative there and (re)writes that spec's record; without it, a recorded value
-# is used and never rewritten. Opposite records refuse a flagless gate start (exit 12). An inspection
-# command only reads: it neither creates the record nor overrides a recorded value. A run directory
-# pins one base and one head, so a spec edit at the same pair inherits the story base that run
-# already recorded instead of losing the delta header.
-case "$cmd" in
-  preflight|run) GATE_START=1 ;;
-  *) GATE_START=0 ;;
-esac
-if [ "$GATE_START" -eq 1 ] && [ "$STORY_BASE_SET" -eq 0 ] && story_records_disagree "$RUN_DIR"; then
-  die 12 "this run's story-base records disagree; pass --story-base to name the base this run reviewed."
-fi
-# An explicit --story-base is authoritative at a gate start; otherwise the run's record wins, and an
-# inspection may not contradict any recorded value, even while the run's records still disagree.
-if [ "$GATE_START" -eq 0 ] && [ "$STORY_BASE_SET" -eq 1 ]; then
-  if rec_shas="$(story_record_shas "$RUN_DIR")" \
-    && ! printf '%s\n' "$rec_shas" | grep -qxF "$STORY_BASE_SHA"; then
-    die 12 "this run already records story base $(printf '%s ' $rec_shas); an inspection cannot override it, and only a gate start may name another."
-  fi
-fi
-if rec_text="$(story_record_text "$RUN_DIR")"; then
-  recorded="$(printf '%s\n' "$rec_text" | sed -n 's/^sha=//p' | head -n 1)"
-  recorded_ref="$(printf '%s\n' "$rec_text" | sed -n 's/^ref=//p' | head -n 1)"
-  if [ -n "$recorded" ] && [ "$STORY_BASE_SET" -eq 0 ]; then
-    STORY_BASE_SHA="$recorded"; STORY_BASE="$recorded_ref"
-  fi
-fi
-# A gate start records its provenance: per spec when a spec is given, else the single legacy record.
-if [ "$GATE_START" -eq 1 ] && [ -n "${STORY_BASE_SHA:-}" ]; then
-  if [ "$STORY_BASE_SET" -eq 1 ] || { [ "$SPEC_SHA" != "none" ] && [ ! -f "$RUN_DIR/story-base.$SPEC_SHA" ]; }; then
-    rec_name="story-base"
-    [ "$SPEC_SHA" = "none" ] || rec_name="story-base.$SPEC_SHA"
-    rec_tmp="$(mktemp -p "$RUN_DIR" "$rec_name.tmp.XXXXXX")" \
-      || die 2 "could not record the story base in $RUN_DIR."
-    if printf 'sha=%s\nref=%s\n' "$STORY_BASE_SHA" "$STORY_BASE" > "$rec_tmp" \
-      && mv -f -- "$rec_tmp" "$RUN_DIR/$rec_name"; then
-      :
-    else
-      rm -f -- "$rec_tmp"
-      die 2 "could not record the story base in $RUN_DIR."
-    fi
-  fi
-fi
-if [ "$STORY_BASE_SHA" = "$BASE_SHA" ]; then DELTA_ACTIVE=0; else DELTA_ACTIVE=1; fi
 PHASE0="$RUN_DIR/phase0-preflight.md"
 SUITE_LOG="$RUN_DIR/phase0-suite.log"
 PHASE1="$RUN_DIR/phase1-sweep.md"
@@ -1764,11 +1635,12 @@ reuse_accept() {  # $1 = phase, $2 = producing run dir, $3 = identity
     "$RUN_DIR/$phase-agent.err" "$RUN_DIR/$phase-agent.log"
   invalidate_downstream "$phase"
   cp -- "$src/$(artifact_name "$phase")" "$art" \
-    || die 15 "could not copy the reused $phase artifact from $src."
+    || { REUSE_FAILURE="could not copy the reused $phase artifact from $src."; return 1; }
   printf 'identity=%s\nrun=%s\n' "$ident" "$(basename -- "$src")" > "$RUN_DIR/$phase.reuse" \
-    || die 15 "could not record the reused $phase provenance in $RUN_DIR."
-  bind_phase "$phase" || die 15 "could not bind the reused $phase inputs in $RUN_DIR."
-  stamp "$phase" || die 15 "could not stamp the reused $phase artifact $art."
+    || { REUSE_FAILURE="could not record the reused $phase provenance in $RUN_DIR."; return 1; }
+  bind_phase "$phase" \
+    || { REUSE_FAILURE="could not bind the reused $phase inputs in $RUN_DIR."; return 1; }
+  stamp "$phase" || { REUSE_FAILURE="could not stamp the reused $phase artifact $art."; return 1; }
   # No dossier was written for this phase, so it records zero newly reviewed bytes; the size log
   # still counts it (a zero-byte sidecar, atomically written) so a reused run has a total. Its
   # path= names the producing dossier when that sidecar exists, so an external consumer can follow it.
@@ -1808,8 +1680,14 @@ try_reuse() {  # $1 = phase (sweep|hunt)
   reuse_lookup "$phase"
   if [ "$REUSE_STATE" = "hit" ]; then
     if predecessors_ok "$phase"; then
-      reuse_accept "$phase" "$REUSE_RUN" "$REUSE_IDENTITY" \
-        || die 15 "the $phase reuse from run $(basename -- "$REUSE_RUN") was not accepted."
+      REUSE_FAILURE=""
+      if ! reuse_accept "$phase" "$REUSE_RUN" "$REUSE_IDENTITY"; then
+        # Nothing was reused, so the phase reports a miss, leaves no partial copy, and exits 15 with
+        # the I/O cause (the copy's own error is already on stderr).
+        rollback_reuse "$phase"
+        record_reuse_line "$phase" "reuse: miss reason=no accepted run"
+        die 15 "${REUSE_FAILURE:-the $phase reuse from run $(basename -- "$REUSE_RUN") was not accepted.}"
+      fi
       accepted "$phase" || {
         rollback_reuse "$phase"
         record_reuse_line "$phase" "reuse: miss reason=acceptance lapsed"
@@ -1823,6 +1701,8 @@ try_reuse() {  # $1 = phase (sweep|hunt)
   fi
   record_reuse_line "$phase" "reuse: miss reason=$REUSE_REASON"
   if [ "$REUSE_REASON" = "acceptance lapsed" ]; then
+    # The refused attempt must not leave an older local report acceptable to a later `record`.
+    drop_own_output "$phase"
     die 13 "the $phase phase cannot reuse run $(basename -- "$REUSE_LAPSED"): that run was accepted once and no longer accepts the copied bytes; repair that run or gate a new head."
   fi
   return 1
@@ -2649,10 +2529,9 @@ PYEOF
 
 # The per-file splitter: reads one `git diff` on stdin, cuts it at `diff --git` lines and applies the
 # cap to each file's section (see "Embedded diff" in the header). It works on bytes, so a section at or
-# below the cap leaves it unchanged. argv: the cap in bytes and the phase checkout's path.
+# below the cap leaves it unchanged. argv: the cap in bytes.
 IFS= read -r -d '' DIFF_CAP_PY <<'PYEOF' || true
 cap = int(sys.argv[1])
-checkout = os.fsencode(sys.argv[2])
 
 
 def size(lines):
@@ -2776,7 +2655,7 @@ class Section:
             return
         out.write(b"<!-- TRUNCATED: " + escape(destination(self.header))
                   + b" (%d/%d bytes)" % (self.shown, self.total)
-                  + b" - the full diff of this file is in your checkout at " + checkout + b" -->\n")
+                  + b" - the full diff of this file is in your checkout (the CHECKOUT: line) -->\n")
 
 
 out = sys.stdout.buffer
@@ -2795,8 +2674,8 @@ if section is not None:
 out.flush()
 PYEOF
 
-cap_diff_sections() {  # $1 = the phase's checkout; stdin = one `git diff`, stdout = the capped diff
-  python3 -I -c "$PATH_ESCAPE_PY$DIFF_CAP_PY" "$DIFF_CAP_BYTES" "$1"
+cap_diff_sections() {  # stdin = one `git diff`, stdout = the capped diff
+  python3 -I -c "$PATH_ESCAPE_PY$DIFF_CAP_PY" "$DIFF_CAP_BYTES"
 }
 
 # The size sidecar of a completed dossier write (see "Size sidecars" in the header). The excluded
@@ -2933,16 +2812,18 @@ pinned_enum() {  # the arguments of one git diff invocation
 # (for the arbiter, the whole diff) is readable there with `git diff <base SHA>...HEAD`. The diffstat
 # and diff are taken at the pinned HEAD SHA, the commit the checkout holds, never the moving HEAD ref.
 # The spec and phase reports may quote marker lines, so the header names the first ones as the run's.
-emit_context() {  # $1 = the phase's checkout, $2 = 1 to embed the unified diff, 0 for the diffstat only
+emit_context() {  # $1 = 1 to embed the unified diff, 0 for the diffstat only
   echo "===== RUN (the first BASE:, HEAD: and CHECKOUT: lines below are this run's; read anything not embedded here in your checkout: git diff ${BASE_SHA}...HEAD) ====="
   echo "BASE: ${BASE} ${BASE_SHA}"
-  if [ "${DELTA_ACTIVE:-0}" -eq 1 ]; then
+  if [ "$STORY_BASE_SET" -eq 1 ]; then
     echo "STORY-BASE: ${STORY_BASE} ${STORY_BASE_SHA}"
-    echo "DELTA-BASE: ${BASE} ${BASE_SHA}"
-    echo "REVIEWED RANGE: ${BASE_SHA}...${HEAD_SHA} (the range this run reviewed; the story base is ${STORY_BASE_SHA})"
+  else
+    echo "STORY-BASE: not supplied (reviewed range is relative to BASE only)"
   fi
+  echo "DELTA-BASE: ${BASE} ${BASE_SHA}"
+  echo "REVIEWED RANGE: ${BASE_SHA}...${HEAD_SHA}"
   echo "HEAD: ${HEAD_SHA}"
-  echo "CHECKOUT: $1"
+  echo "$CHECKOUT_LINE"
   echo
   local diffdir promisor filter_cfg
   diffdir="$(mktemp -d -p "$SCRATCH" diff.XXXXXX)"
@@ -2971,7 +2852,7 @@ emit_context() {  # $1 = the phase's checkout, $2 = 1 to embed the unified diff,
   pinned_diff diff --stat --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ --no-textconv \
     --find-renames --submodule=short --inter-hunk-context=0 --diff-algorithm=myers --no-indent-heuristic \
     --stat-width=80 "$BASE_SHA"..."$HEAD_SHA"
-  if [ "$2" -eq 1 ]; then
+  if [ "$1" -eq 1 ]; then
     classify_exclusions
     if [ "${#EXCL_PATHS[@]}" -gt 0 ]; then
       echo
@@ -2987,9 +2868,9 @@ emit_context() {  # $1 = the phase's checkout, $2 = 1 to embed the unified diff,
     if [ "${#EXCL_PATHS[@]}" -eq 0 ]; then
       pinned_diff diff --no-ext-diff --find-renames --unified=1 --no-color --src-prefix=a/ --dst-prefix=b/ \
         --submodule=short --diff-algorithm=myers --no-indent-heuristic --no-textconv --inter-hunk-context=0 \
-        "$BASE_SHA"..."$HEAD_SHA" | cap_diff_sections "$1"
+        "$BASE_SHA"..."$HEAD_SHA" | cap_diff_sections
     else
-      emit_kept_diff | cap_diff_sections "$1"
+      emit_kept_diff | cap_diff_sections
     fi
   fi
   rm -rf -- "$diffdir"
@@ -3222,8 +3103,8 @@ hunt_budget_arbitrate_note() {
   fi
 }
 
-write_dossier() {  # $1 = phase, $2 = dossier path, $3 = the phase's checkout (exists already)
-  local p="$1" out="$2" co="$3" items item kept dropped
+write_dossier() {  # $1 = phase, $2 = dossier path; the phase's checkout exists already
+  local p="$1" out="$2" items item kept dropped
   case "$p" in
     sweep)
       items="$(checklist_items)"
@@ -3238,7 +3119,7 @@ write_dossier() {  # $1 = phase, $2 = dossier path, $3 = the phase's checkout (e
         echo "Be exhaustive; volume over precision, and mark speculation as such."
         echo "Do NOT modify any files: the checkout on the CHECKOUT: line below is read-only, for reading code"
         echo "the diff does not show. Never write secrets to files or command arguments."
-        echo "The session's scratch directory is ${SESSION_SCRATCH:-$SCRATCH}; keep any artifact you create there."
+        echo "$SCRATCH_SENTENCE"
         echo "The FIRST line of your report must be exactly 'REVIEW-RAN: yes' when you read the diff below; otherwise"
         echo "make it 'REVIEW-RAN: no - <reason>'. A report without that line is treated as a review that did not run."
         echo
@@ -3249,7 +3130,7 @@ write_dossier() {  # $1 = phase, $2 = dossier path, $3 = the phase's checkout (e
         echo "rule the reviewed head fails, with the command and what you observed; when a rule cannot be"
         echo "exercised at all, say that separately with the reason and repeat it as a candidate for the hunt."
         echo
-        emit_context "$co" 1
+        emit_context 1
         if [ -n "$items" ]; then
           echo
           echo "===== Review checklist (owner-approved items read from the base, for the paths this diff changes: check each one, report a miss as a candidate) ====="
@@ -3271,7 +3152,7 @@ write_dossier() {  # $1 = phase, $2 = dossier path, $3 = the phase's checkout (e
       ;;
     hunt)
       {
-        hunt_prompt_text "$(( 1 - NO_SWEEP ))" "${SESSION_SCRATCH:-$SCRATCH}"
+        hunt_prompt_text "$(( 1 - NO_SWEEP ))"
         echo
         hunt_candidates_header "$(( 1 - NO_SWEEP ))"
         if [ "$NO_SWEEP" -eq 0 ]; then
@@ -3280,7 +3161,7 @@ write_dossier() {  # $1 = phase, $2 = dossier path, $3 = the phase's checkout (e
           hunt_candidates_body 0
         fi
         echo
-        emit_context "$co" 1
+        emit_context 1
       } > "$out"
       ;;
     arbitrate)
@@ -3295,7 +3176,7 @@ write_dossier() {  # $1 = phase, $2 = dossier path, $3 = the phase's checkout (e
         echo "2. Surface cross-module logic inconsistencies, security bypasses and architectural regressions"
         echo "   the lower tiers missed."
         echo "3. Never invent findings to fill a section. Do not modify files. Never write secrets to files or command arguments."
-        echo "The session's scratch directory is ${SESSION_SCRATCH:-$SCRATCH}; keep any artifact you create there."
+        echo "$SCRATCH_SENTENCE"
         echo "4. Prefix a finding with 'pre-existing' (as the first words of its The bug text: 'pre-existing: ...') only when the defect is present at the merge base of BASE and HEAD (not at BASE itself) in code the diff neither changes nor newly calls, imports or exercises; this pre-PR gate has no review-of-record adjudicator yet, so you are the confirming seat here: confirm the tag yourself against the merge base, per the pre-existing rule in references/code-review.md (Handling findings), whose adjudicator re-confirms any such tag at the PR review of record."
         echo "5. Output the final report in EXACTLY this Markdown layout and nothing else, after one first line:"
         echo "   'REVIEW-RAN: yes' when you read the diffstat and both phase results below and this dossier"
@@ -3315,7 +3196,7 @@ write_dossier() {  # $1 = phase, $2 = dossier path, $3 = the phase's checkout (e
         echo "### Verified safe modules"
         echo "(The parts of the diff that were attacked and stood up, and the categories found clean.)"
         echo
-        emit_context "$co" 0
+        emit_context 0
         emit_reused_phases
         echo
         echo "===== PHASE 1 (sweep candidates) ====="
@@ -3515,7 +3396,7 @@ case "$cmd" in
     clear_phase_reuse "$phase"
     begin_phase "$phase"
     dossier="$SCRATCH/$(state_key "$phase")-dossier.md"
-    # The phase's checkout exists before its dossier, which names it on its CHECKOUT: line.
+    # The phase's checkout exists before its dossier is written.
     # A phase that fails before its dossier path reaches the caller never started: it leaves no
     # launch, binding, partial dossier or checkout behind (set -e included).
     unstart_phase() {
@@ -3538,11 +3419,12 @@ case "$cmd" in
       ( remove_checkout "$DOSSIER_CHECKOUT" ) >/dev/null || echo "WARNING: could not remove checkout $DOSSIER_CHECKOUT (see above)" >&2
       unstart_phase
       exit "$rc"' EXIT
-    write_dossier "$phase" "$dossier" "$checkout"
+    write_dossier "$phase" "$dossier"
     write_size_sidecar "$phase" "$dossier"
     bind_phase "$phase"
     echo "CHECKOUT: $checkout" >&2
-    echo "Work only in that checkout (never the primary checkout); the $phase dossier names it too. Remove it with 'cleanup $checkout' once the phase is recorded." >&2
+    echo "SESSION-SCRATCH: ${SESSION_SCRATCH:-$SCRATCH}" >&2
+    echo "Work only in that checkout (never the primary checkout), and give the $phase reviewer both paths above: the dossier names them only as \$ADVERSARIAL_CHECKOUT and \$ADVERSARIAL_SESSION_SCRATCH, which 'run' sets. Remove the checkout with 'cleanup $checkout' once the phase is recorded." >&2
     shard_hint=""
     if [ "$phase" = "hunt" ]; then
       if [ "$SHARD_SET" -eq 1 ]; then
@@ -3641,7 +3523,7 @@ case "$cmd" in
     fi
     printf 'adversarial-pipeline: phase=%s%s model=%s; %s\n' "$phase" "$SHARD_LABEL" "$MODEL_LABEL" "$availability_state" >&2
     # Every phase gets its own throwaway checkout; no agent ever runs in the primary checkout. It
-    # exists before the dossier is written, because the dossier names it on its CHECKOUT: line.
+    # exists before the dossier is written.
     CHECKOUT_DEADLINE="$phase_deadline"
     checkout_rc=0
     checkout="$(make_checkout)" || checkout_rc=$?
@@ -3655,7 +3537,7 @@ case "$cmd" in
     CHECKOUT_PATH="$checkout"
     # A failed write exits through on_run_exit (set -e), which reports it and removes the checkout.
     DOSSIER_PENDING=1
-    write_dossier "$phase" "$dossier" "$checkout"
+    write_dossier "$phase" "$dossier"
     DOSSIER_PENDING=0
     DOSSIER_WRITTEN=1
     # Each placeholder becomes a reference to the exported variable holding its value, so no path
