@@ -74,7 +74,10 @@ Every phase belongs to one run, keyed by the base and head commit SHAs, under `g
 - Every model phase runs in its own throwaway detached worktree at HEAD; no agent runs in the primary checkout.
   The dossier names no per-run path, so its bytes are the same on any machine: its `CHECKOUT:` line and its scratch sentence refer to `ADVERSARIAL_CHECKOUT` and `ADVERSARIAL_SESSION_SCRATCH`, which `run` exports to the agent.
   Under `run` that worktree is also the agent command's working directory; under `dossier` the subagent is told to work there.
-  A tripwire compares the primary checkout before and after each agent: HEAD, tracked and untracked status, the diff, the shared git config, and the hooks directory (the default one and any `core.hooksPath`); any change fails the phase (exit 18).
+  A tripwire compares the primary checkout before and after each agent and the availability probe: HEAD and its branch, tracked and untracked status, the diff, the git config keys and values (the shared config and the primary checkout's own `config.worktree`, read by git's parser without include expansion), and the hooks directory (the default one and any `core.hooksPath`); any change fails the phase (exit 18), and a config change is reported by key name only, with a subsection that could carry a credential (such as a URL) shown as a hash.
+  Any part git cannot read (a config it cannot parse, an unreadable index) fails the phase too, before the agent starts when it is unreadable at launch; git's own error text is never forwarded, because it can quote a config value.
+  The one excluded set, in the shared config only, is `branch.<name>.*` for every branch other than the one checked out in the primary checkout when the phase starts (nothing on a detached HEAD), because every worktree shares one config and a sibling session's `git push -u`, `git checkout -b x origin/x`, `gh pr checkout` and branch cleanup write those keys.
+  Residual risks: a change to another branch's upstream or push remote is not detected, `include.path` target files are not fingerprinted by content, and a sibling session's write to any other key during a phase still fails it.
   It does not see ignored files or edits to files that were already untracked, so it is a tripwire, not a boundary: the agent's sandbox is the boundary (see `references/runtimes.md`).
 
 Common inputs:
