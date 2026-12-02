@@ -153,8 +153,17 @@
 # the sweep and hunt dossiers embed the diff, the arbitrate dossier only its diffstat. A dossier
 # that cannot be written removes its checkout: `run` through its exit teardown, `dossier` itself
 # before it exits; after a successful `dossier`, `cleanup` removes it. A tripwire, not a boundary,
-# compares the primary checkout before and after the agent: HEAD, tracked and untracked status, the
-# diff, the shared git config and the hooks directory. Any change fails the phase (exit 18). It does
+# compares the primary checkout before and after the agent and the availability probe: HEAD and the
+# branch it names, tracked and untracked status, the diff, the git config keys and values (the
+# shared config and the primary checkout's own config.worktree, read by git's parser without
+# include expansion) and the hooks directory. Any change fails the phase (exit 18), and a config
+# change is reported by key name only, never by value. A config file git cannot parse fails the
+# phase too. Excluded set: `branch.<name>.*` keys for every branch other than the one checked out in
+# the primary checkout when the phase starts (nothing on a detached HEAD), because every worktree
+# shares one config and a sibling session's `git push -u`, `git checkout -b x origin/x`, `gh pr
+# checkout` and branch cleanup write those keys (SKL-147). Residual risks: a change to another
+# branch's upstream or push remote is not detected, include.path target files are not fingerprinted
+# by content, and a sibling session's write to any other key during a phase still fails it. It does
 # not see ignored files or edits to files that were already untracked; the agent's sandbox is the
 # real boundary (see references/runtimes.md).
 #
@@ -1557,7 +1566,13 @@ begin_phase() {  # $1 = phase: drop stale output and later phases, bind the inpu
 bind_phase() {  # $1 = phase: record the inputs its dossier was built from and the primary checkout
   local key; key="$(state_key "$1")"
   binding_text "$1" > "$RUN_DIR/$key.binding" || return 1
-  primary_state > "$RUN_DIR/$key.primary" || return 1
+  local rc=0
+  primary_state > "$RUN_DIR/$key.primary" || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    rm -f -- "$RUN_DIR/$key.primary"
+    die 18 "git could not parse the primary checkout's config ($COMMON_DIR/config) or config.worktree ($WORKTREE_CONFIG), so the $1 phase has no tripwire baseline and is not accepted; repair the file and start the phase again."
+  fi
+  return "$rc"
 }
 
 # --- reuse of an identical tree (sweep and hunt only) --------------------------------------------
@@ -1764,16 +1779,113 @@ try_reuse() {  # $1 = phase (sweep|hunt)
   return 1
 }
 
-# A tripwire fingerprint of the primary checkout: HEAD, status (untracked included), the content diff,
-# the shared git dir's config, and the default and effective (core.hooksPath) hooks dirs. Not ignored files.
+# The config part of primary_state, for one file: argv is the file's label (config or
+# config.worktree) and the checked-out branch (`branch:<name>`, or `detached`); stdin is that file's
+# `git config --no-includes --null --list` output, so git's own parser has already canonicalized
+# section and key names to lower case (subsection names keep their case) and dropped formatting,
+# comments and quoting. Prints one sorted `config-key <label> <sha256 of the value> <quoted key>`
+# line per entry, a repeated key once per value, so reordering a file changes nothing. Only a value's
+# hash is kept, never the value. Leaves out exactly `branch.<name>.*` where <name> is not the
+# checked-out branch, and nothing on a detached HEAD (SKL-147). `read` returns 1 at the end of the
+# here-document: that is how it ends, not a failure.
+IFS= read -r -d '' CONFIG_KEYS_PY <<'PYEOF' || true
+import hashlib
+
+label = os.fsencode(sys.argv[1])
+head = os.fsencode(sys.argv[2])
+checked_out = head[len(b"branch:"):] if head.startswith(b"branch:") else None
+lines = []
+for record in sys.stdin.buffer.read().split(b"\0")[:-1]:
+    key, has_value, value = record.partition(b"\n")
+    if checked_out is not None and key.startswith(b"branch.") and key.count(b".") >= 2:
+        if key[len(b"branch."):key.rindex(b".")] != checked_out:
+            continue
+    token = b"=" + value if has_value else b"!"
+    digest = hashlib.sha256(token).hexdigest().encode()
+    lines.append(b"config-key " + label + b" " + digest + b" " + escape(key, force=True))
+sys.stdout.buffer.write(b"".join(line + b"\n" for line in sorted(lines)))
+PYEOF
+
+# The config part of a changed primary_state, as the one sentence a phase failure appends: argv is
+# the baseline and the current fingerprint. Names each added, removed or changed key, and each
+# config file created, deleted or unreadable; never a value, because a value can carry a credential.
+IFS= read -r -d '' CONFIG_DIFF_PY <<'PYEOF' || true
+LABELS = (b"config", b"config.worktree")
+
+
+def read_state(path):
+    keys, files = {}, {}
+    with open(path, "rb") as fh:
+        for line in fh.read().split(b"\n"):
+            if line.startswith(b"config-key "):
+                _, label, digest, key = line.split(b" ", 3)
+                keys.setdefault(label, {}).setdefault(key, []).append(digest)
+                continue
+            parts = line.split(b" ")
+            if len(parts) == 2 and parts[0] in LABELS and parts[1] in (b"absent", b"present", b"unreadable"):
+                files.setdefault(parts[0], set()).add(parts[1])
+    return keys, files
+
+
+before_keys, before_files = read_state(sys.argv[1])
+after_keys, after_files = read_state(sys.argv[2])
+notes = []
+for label in LABELS:
+    was, now = before_files.get(label, set()), after_files.get(label, set())
+    name = label.decode()
+    if b"unreadable" in now:
+        notes.append(name + " could not be parsed by git")
+    elif b"absent" in was and b"present" in now:
+        notes.append(name + " was created")
+    elif b"present" in was and b"absent" in now:
+        notes.append(name + " was deleted")
+    old, new = before_keys.get(label, {}), after_keys.get(label, {})
+    for verb, keys in (("added", sorted(set(new) - set(old))),
+                       ("removed", sorted(set(old) - set(new))),
+                       ("changed", sorted(k for k in set(old) & set(new) if old[k] != new[k]))):
+        if keys:
+            notes.append("%s %s %s" % (name, verb, ", ".join(k.decode() for k in keys)))
+if notes:
+    print(" Git config changes (key names only; values are never shown): %s." % "; ".join(notes))
+PYEOF
+
+# A tripwire fingerprint of the primary checkout: HEAD and the ref it names, status (untracked
+# included), the content diff, the config keys of the shared git dir's config and of the primary
+# checkout's own config.worktree, and the default and effective (core.hooksPath) hooks dirs. Not
+# ignored files. The config is read by git's own parser without include expansion (CONFIG_KEYS_PY),
+# so an include.* or includeIf.* key is itself fingerprinted but the files it names are not.
+# Excluded set (SKL-147): every worktree of a repository shares one config, and a sibling session's
+# ordinary commands (`git push -u`, `git checkout -b x origin/x`, `gh pr checkout`, branch cleanup)
+# add and remove `branch.<name>.*` entries in it, so those keys are left out for every <name> that is
+# not the branch checked out here when the baseline is taken; on a detached HEAD nothing is left out.
+# Every other key, the checked-out branch's own `branch.<name>.*` included, is compared in full.
+# Residual risks: a change to another branch's upstream or push remote is not detected, the content
+# of an include.path target is not fingerprinted, and a sibling's write to any other key (user.*,
+# gpg.*, remote.*, credential.*) during a phase still fails it. Returns 3, after printing an
+# `<file> unreadable` line, when git cannot parse config or config.worktree: never the same outcome
+# as an absent or empty file, so the caller fails closed.
 COMMON_DIR="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)"
+WORKTREE_CONFIG="$(git -C "$ROOT" rev-parse --path-format=absolute --git-path config.worktree)"
+PRIMARY_STATE_FORMAT="primary-state v2"
 primary_state() {
+  local head_ref branch_spec=detached f path unreadable=0
+  echo "$PRIMARY_STATE_FORMAT"
   git -C "$ROOT" rev-parse HEAD
+  head_ref="$(git -C "$ROOT" symbolic-ref -q HEAD)" || head_ref=""
+  echo "head-ref ${head_ref:-detached}"
+  case "$head_ref" in refs/heads/?*) branch_spec="branch:${head_ref#refs/heads/}" ;; esac
   git -C "$ROOT" status --porcelain --untracked-files=all
   git -C "$ROOT" diff --no-ext-diff --binary HEAD | sha256sum
-  local f
   for f in config config.worktree; do
-    if [ -f "$COMMON_DIR/$f" ]; then printf '%s %s\n' "$f" "$(sha_of "$COMMON_DIR/$f")"; else echo "$f absent"; fi
+    path="$COMMON_DIR/config"
+    if [ "$f" = "config.worktree" ]; then path="$WORKTREE_CONFIG"; fi
+    if [ ! -e "$path" ] && [ ! -L "$path" ]; then echo "$f absent"; continue; fi
+    echo "$f present"
+    if ! git config --file "$path" --no-includes --null --list 2>/dev/null \
+      | python3 -I -c "$PATH_ESCAPE_PY$CONFIG_KEYS_PY" "$f" "$branch_spec"; then
+      echo "$f unreadable"
+      unreadable=1
+    fi
   done
   # The default hooks dir and the effective one (core.hooksPath may point anywhere).
   local d
@@ -1785,6 +1897,24 @@ primary_state() {
       echo "$d absent"
     fi
   done
+  [ "$unreadable" -eq 0 ] || return 3
+}
+
+# Has the primary checkout changed since the baseline bound for state key $1? Returns 0 when it has,
+# or when it cannot be fingerprinted now, and sets PRIMARY_CHANGES to the config sentence a failure
+# appends (empty when no config key or file changed); returns 1 when it is unchanged.
+primary_changed() {  # $1 = state key
+  local base="$RUN_DIR/$1.primary" now="$RUN_DIR/$1.primary-now" rc=0
+  PRIMARY_CHANGES=""
+  primary_state > "$now" || rc=$?
+  if [ "$rc" -eq 0 ] && cmp -s -- "$base" "$now"; then
+    rm -f -- "$now"
+    return 1
+  fi
+  PRIMARY_CHANGES="$(python3 -I -c "$PATH_ESCAPE_PY$CONFIG_DIFF_PY" "$base" "$now" 2>/dev/null)" \
+    || PRIMARY_CHANGES=""
+  rm -f -- "$now"
+  return 0
 }
 
 # Does an agent's stderr log ($1) show a sandbox start-up error? The log also carries whatever the
@@ -1896,9 +2026,13 @@ accept_phase() {  # $1 = phase, $2 = stderr log or "": validate a freshly writte
   if [ "$first" != "REVIEW-RAN: yes" ]; then
     die 17 "the $1 report does not start with 'REVIEW-RAN: yes' (first line: '${first:0:120}'); treat this phase as failed, not clean."
   fi
-  # The agent must not have touched the primary checkout.
-  if [ "$(primary_state)" != "$(cat -- "$RUN_DIR/$key.primary")" ]; then
-    die 18 "the primary checkout ($ROOT) changed while the $1 agent ran; this phase is not accepted. Inspect 'git status' there."
+  # The agent must not have touched the primary checkout. A baseline in an older format is never
+  # compared with this one: it would differ in every line and name every config key as added.
+  if [ "$(head -n 1 -- "$RUN_DIR/$key.primary")" != "$PRIMARY_STATE_FORMAT" ]; then
+    die 15 "the $1 primary-checkout baseline $RUN_DIR/$key.primary was written by an older version of this script; start the $1 phase again with '$dossier_hint'."
+  fi
+  if primary_changed "$key"; then
+    die 18 "the primary checkout ($ROOT) changed while the $1 agent ran; this phase is not accepted. Inspect 'git status' there.$PRIMARY_CHANGES"
   fi
   if [ "$1" = "arbitrate" ]; then
     stamp_and_retain_arbitration
@@ -3397,8 +3531,8 @@ case "$cmd" in
     # The availability check runs before the dossier is built and before any agent command.
     if [ -n "$PROBE_CMD" ]; then
       availability_probe "$phase" "$phase_deadline"
-      if [ "$(primary_state)" != "$(cat -- "$RUN_DIR/$(state_key "$phase").primary")" ]; then
-        fail_phase 18 "the primary checkout ($ROOT) changed while the availability check for the $phase phase ran; this phase is not accepted. Inspect 'git status' there."
+      if primary_changed "$(state_key "$phase")"; then
+        fail_phase 18 "the primary checkout ($ROOT) changed while the availability check for the $phase phase ran; this phase is not accepted. Inspect 'git status' there.$PRIMARY_CHANGES"
       fi
     fi
     printf 'adversarial-pipeline: phase=%s%s model=%s; %s\n' "$phase" "$SHARD_LABEL" "$MODEL_LABEL" "$availability_state" >&2
@@ -3445,8 +3579,8 @@ case "$cmd" in
       cp -- "$out" "$agentlog" 2>/dev/null || true   # the agent's stdout is both the artifact and its log
     fi
     changed_note=""
-    if [ "$(primary_state)" != "$(cat -- "$RUN_DIR/$(state_key "$phase").primary")" ]; then
-      changed_note=" It also changed the primary checkout ($ROOT), which no later phase would accept."
+    if primary_changed "$(state_key "$phase")"; then
+      changed_note=" It also changed the primary checkout ($ROOT), which no later phase would accept.$PRIMARY_CHANGES"
     fi
     if [ "$RUN_TIMED_OUT" -eq 1 ]; then
       fail_phase 19 "the $phase phase was killed by --timeout: its whole process group received SIGKILL ${RUN_ELAPSED}s into the ${TIMEOUT}s deadline (model=$MODEL_LABEL); the phase is a failure, not a clean one, and nothing was substituted for it.${changed_note}"
@@ -3458,7 +3592,7 @@ case "$cmd" in
       fail_phase 15 "the $phase agent command failed (exit $RUN_RC, model=$MODEL_LABEL); this phase is failed, not clean, and nothing was substituted for it.${changed_note}"
     fi
     if [ -n "$changed_note" ]; then
-      fail_phase 18 "the primary checkout ($ROOT) changed while the $phase agent ran; this phase is not accepted. Inspect 'git status' there."
+      fail_phase 18 "the primary checkout ($ROOT) changed while the $phase agent ran; this phase is not accepted. Inspect 'git status' there.$PRIMARY_CHANGES"
     fi
     rc_accept=0
     reason_file="$(mktemp -p "$RUN_DIR" accept-reason.XXXXXX)" \
