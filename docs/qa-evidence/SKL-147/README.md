@@ -10,7 +10,7 @@ The SKL-147 tracker attachments hold the raw command output behind each verdict:
 | --- | --- | --- |
 | AC1 Tamper detection stays fail-closed | Verified | `test_a_change_to_any_key_outside_the_excluded_set_fails_the_phase` covers every key the criterion names, plus `user.name` removed and mixed-case `[CORE]` and `[BRANCH "<checked-out>"]`, on the agent and probe paths, and passed. `test_on_a_detached_head_no_branch_entries_are_excluded` passed. In the QA probe, a sibling worktree writing `user.signingkey` and `remote.origin.pushurl` during the agent gave exit 18. |
 | AC2 Guards | Verified | At the target, `uv run --locked ruff check .` passed, `uv run --locked pytest -q` gave 4344 passed, `bash -n` on the script exited 0, `skills-ref validate` at the pinned ref passed for all 18 skill directories, and `scripts/vendor_shared.py --check` exited 0; the merge changes no generated file. The private-pattern leak scan needs the CI secret, and [CI on the merged commit](https://github.com/noahwhite/agent-skills/actions/runs/46819706304), a push run that calls `leak_scan.py --require-private`, succeeded on every step. |
-| AC3 Config that cannot be read fails closed | Pending owner ruling | See "Pending owner ruling" below. |
+| AC3 Config that cannot be read fails closed | Verified (round 2, amended text) | Round 1 left it pending an owner ruling (below); see "Round 2" for the verdict against the text the product owner amended on 2026-12-02. |
 | AC4 Adjacent protections | Verified | `test_a_change_to_the_rest_of_the_fingerprint_still_fails_the_phase` covers HEAD, tracked and untracked status, the diff, both hooks directories and the primary checkout's own `config.worktree` on the agent, probe and timeout paths, and passed. `test_a_write_to_a_sibling_worktrees_config_worktree_is_accepted` passed. The two named existing tests passed, and the merge removes no line from `tests/test_pipeline_failfast.py`. |
 | AC5 Diagnostics | Verified | In the QA probe the exit 18 message reads `config added "remote.origin.pushurl", "user.signingkey"`, and the written values appear nowhere in the gate's output or run state. An invalid typed value written mid-phase is reported as `config changed "core.filemode"` without the value. `test_a_config_failure_names_the_changed_keys_but_never_their_values` passed. |
 | AC6 Sibling writes do not trip the gate | Verified | In the QA probe, a sibling worktree ran `git config branch.z.*`, `git push -u`, `git checkout -b x origin/x`, `git branch -d x` and `git config --unset` while the phase blocked. On the fix the agent and probe paths exited 0 with a normal phase report, and the timeout path exited 19 with no "changed the primary checkout" note. On the pre-fix script the same runs exited 18, 18, and 19 with that note. |
@@ -32,3 +32,23 @@ Reading 1: the clause applies only once the gate can take a fingerprint, and git
 Reading 2: the fingerprint is taken when the phase starts, so a config git cannot parse at that point must give exit 18; verdict failed for this case.
 Owner: the product owner.
 PR #419 lists this case (C2) as accepted and not fixed.
+The product owner ruled on 2026-12-02 by amending AC3 (Round 2).
+
+## Round 2
+
+Round 2, 2026-12-02, path `no-deployment`, verifies AC3 only, with fresh evidence.
+Target: `30e8142f22f04032c8223f072c68d0cbf3fc952c` on `main`, which contains the fix `5466975` and differs from it only in this file, so the round 1 verdicts on the other items stand.
+Fixtures: throwaway repositories built by a QA probe script, each with a primary checkout, fake agents and probes, and a FIFO that holds the timeout-path agent.
+The SKL-147 tracker attachments hold the probe (`probe-ac3.sh`), its output (`ac3-probe-round2.log`) and the AC3 test run (`ac3-pytest-round2.log`).
+
+Amended AC3 text: "once the repository is discoverable, if `config` or `config.worktree` cannot be parsed by git when the fingerprint is taken, the phase fails with exit 18 and the outcome is never the same as an absent or empty config. Creating or deleting `config` or `config.worktree` during a phase also fails with exit 18. A `.git/config` that is not a regular file (for example a directory) makes the checkout undiscoverable: the gate fails at launch with exit 11 before any fingerprint is taken, and starts no agent."
+
+| Clause | Verdict | Evidence |
+| --- | --- | --- |
+| Unparseable config when the fingerprint is taken exits 18 | Verified | A shared `config` or `config.worktree` (with and without `extensions.worktreeConfig`) that git cannot parse at launch exits 18 and the agent never runs. Either file made unparseable mid-phase or by the availability probe exits 18. `config.worktree` made unparseable on the timeout path exits 19 with the "changed the primary checkout" note and "could not be parsed by git". A shared `config` made unparseable between `dossier` and `record` exits 18 and the artifact is not stamped. |
+| Outcome differs from an absent or empty config | Verified | An absent, empty or comment-only `config.worktree`, and an absent or empty shared `config`, each exit 0. |
+| Creating or deleting a config file during a phase exits 18 | Verified | Creating and deleting `config` and `config.worktree` mid-phase each exit 18, with "was created" or "was deleted" in the message. |
+| A `.git/config` directory fails at launch with exit 11 | Verified | With `--repo` and from inside the checkout without it, the gate exits 11 ("not inside a Git repository"), the agent never runs, no `sweep.primary` baseline is written and the gate's state files are unchanged; `git rev-parse --show-toplevel` fails on that checkout. |
+
+The probe reports 27 checks passed and 0 failed.
+The 18 AC3 tests in `tests/test_pipeline_failfast.py` passed at the target.
