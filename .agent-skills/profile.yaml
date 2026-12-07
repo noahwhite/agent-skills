@@ -113,7 +113,7 @@ review:
     fixer:
       name: Qwen4 35B
       runtime: opencode
-      model: strata/strata/qwen4-35b-a3b-ud-q6_k_xl
+      model: strata/strata/qwen4-35b-a3b-ud-q5_k_xl
 # This repository deploys nothing, so there is no environment to promote to or verify in.
 environments: []
 qa:
@@ -171,7 +171,7 @@ story_to_done:
   engineer:
     name: Qwen4 35B
     runtime: command
-    model: strata/strata/qwen4-35b-a3b-ud-q6_k_xl
+    model: strata/strata/qwen4-35b-a3b-ud-q5_k_xl
     command: >-
       opencode run --model "{model}" "Follow the instructions in the attached file exactly."
       --title "{session_title}"
