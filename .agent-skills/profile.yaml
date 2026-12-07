@@ -98,23 +98,24 @@ review:
     # The hunt mutates and runs code, so give it a phase timeout well above the 900-second default:
     # a Kimi run on a 40-line diff needed 819 seconds and a 900-second run was killed mid-report.
     # MiniMax M3.1 Flash is fast, but the timeout belongs to the phase, not to the model.
+    # Owner directive 2026-12-07: the arbiter runs Opus 5.5 at high effort, the fixer and the
+    # story-to-done engineer run Qwen4 35B on strata, and story-to-done QA runs Opus 5.5 at high
+    # effort. These supersede the arbiter and fixer assignments described in the comments here.
     arbiter:
-      name: GPT-6.2 Astra
-      runtime: opencode
-      model: openai/gpt-6.2-astra
+      name: Opus 5.5
+      runtime: claude-code
+      model: claude-opus-5-5
+      effort: high
     simplicity_reviewer:
       name: DeepSeek V4 Pro
       runtime: opencode
       model: deepseek/deepseek-v4-pro
-    # Owner directive 2026-11-21: the fixer runs MiMo V2.6 Pro on the mimo provider, which reads
-    # the token-plan key (MIMO_API_KEY), replacing Opus 5.5 on the claude-code runtime. That seat
-    # could not authenticate at all here, so the escalation loop's fix step had no seat that ran
-    # (SKL-397); this one answered a probe on 2026-11-21. It stays outside the gate's own phases:
-    # it runs only when the two-lens escalation loop asks for a fix.
+    # The fixer stays outside the gate's own phases: it runs only when the two-lens escalation
+    # loop asks for a fix.
     fixer:
-      name: MiMo V2.6 Pro
+      name: Qwen4 35B
       runtime: opencode
-      model: mimo/mimo-v2.6-pro
+      model: strata/strata/qwen4-35b-a3b-ud-q6_k_xl
 # This repository deploys nothing, so there is no environment to promote to or verify in.
 environments: []
 qa:
@@ -170,23 +171,18 @@ refinement:
 # Both labs verified 2026-10-25; a command seat runs from any orchestrator with a shell.
 story_to_done:
   engineer:
-    name: DeepSeek V4.1 Flash
+    name: Qwen4 35B
     runtime: command
-    model: deepseek/deepseek-flash
-    effort: high
+    model: strata/strata/qwen4-35b-a3b-ud-q6_k_xl
     command: >-
-      opencode run --model "{model}#{effort}" "Follow the instructions in the attached file exactly."
+      opencode run --model "{model}" "Follow the instructions in the attached file exactly."
       --title "{session_title}"
       --file "{prompt_file}" < /dev/null > "{output_file}"
   qa:
-    name: DeepSeek V4 Pro
-    runtime: command
-    model: deepseek/deepseek-v4-pro
+    name: Opus 5.5
+    runtime: claude-code
+    model: claude-opus-5-5
     effort: high
-    command: >-
-      opencode run --model "{model}#{effort}" "Follow the instructions in the attached file exactly."
-      --title "{session_title}"
-      --file "{prompt_file}" < /dev/null > "{output_file}"
 
 workspace:
   scratch_dir: /tmp/agent-skills
