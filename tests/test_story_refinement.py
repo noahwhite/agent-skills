@@ -253,7 +253,7 @@ def test_refinement_role_shape() -> None:
     assert role["additionalProperties"] is False
     assert set(role["required"]) == {"name", "runtime", "model"}
     props = role["properties"]
-    assert set(props) == {"name", "runtime", "model", "agent", "command", "family", "enabled"}
+    assert set(props) == {"name", "runtime", "model", "effort", "agent", "command", "family", "enabled"}
     assert set(props["runtime"]["enum"]) == {"opencode", "command", "codex", "claude-code"}
     assert any("command" in rule.get("then", {}).get("required", []) for rule in role.get("allOf", []))
 

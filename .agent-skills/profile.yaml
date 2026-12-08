@@ -136,8 +136,9 @@ refinement:
     effort: medium
     family: anthropic
   # The roster is the home profile's three engineer voters, which stopped being two (SKL-181):
-  # three reviewers on three distinct model families, each carrying the repository's
-  # --title "{session_title}" placeholder so every launch resolves its own usage.
+  # three reviewers on three distinct model families. Each OpenCode voter carries the
+  # --title "{session_title}" placeholder so every launch resolves its own usage; the agy voter
+  # has no common usage contract. GPT-6.2 Sol always runs on codex, never OpenCode.
   reviewers:
     - name: Qwen4 35B
       runtime: command
@@ -148,21 +149,15 @@ refinement:
         --file "{prompt_file}" > "{output_file}"
       family: qwen
     - name: GPT-6.2 Sol
-      runtime: command
-      model: openai/gpt-6.2-sol
-      command: >-
-        opencode run --model openai/gpt-6.2-sol "Follow the instructions in the attached file exactly. Do not modify any file."
-        --title "{session_title}"
-        --file "{prompt_file}" > "{output_file}"
+      runtime: codex
+      model: gpt-6.2-sol
       family: openai
-    - name: MiMo V2.6 Flash
+    - name: Gemini 4 Neon High
       runtime: command
-      model: mimo/mimo-v2.6-flash
+      model: gemini-4-neon-high
       command: >-
-        opencode run --model mimo/mimo-v2.6-flash "Follow the instructions in the attached file exactly. Do not modify any file."
-        --title "{session_title}"
-        --file "{prompt_file}" > "{output_file}"
-      family: xiaomi
+        set -o pipefail; out="{output_file}"; case "$out" in /*) ;; *) out="$PWD/$out" ;; esac; mkdir -p "$(dirname "$out")" || exit 1; rm -f -- "$out" || exit 1; d="$(mktemp -d)" || exit 1; (cd "$d" && agy --model gemini-4-neon-high --dangerously-skip-permissions --settings '{"permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}' --output-format json) 2> "$d/err" < "{prompt_file}" | jq -rs 'if length == 1 and .[0].status == "SUCCESS" and ((.[0].response // "") | test("\\S")) then .[0].response else error("no successful agy result") end' > "$d/report"; rc=$?; if [ $rc -eq 0 ]; then mv "$d/report" "$out" || rc=1; else cat "$d/err" >&2; fi; rm -rf "$d"; exit $rc
+      family: google
   point_cap: 5
 
 # The seats story-to-done falls back to when an invocation leaves a seat argument out (SKL-83).
