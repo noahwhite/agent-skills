@@ -93,6 +93,11 @@ def test_the_metrics_file_never_appears_in_a_brief_or_dossier() -> None:
     assert (
         "The metrics file is never named in any brief and appears in no phase brief or dossier."
     ) in section()
+    assert (
+        "The gate pass gives every pipeline command a per-pass subdirectory of the session "
+        "scratch as its `--scratch`, so the phase agents receive only that subdirectory and "
+        "never the directory holding the metrics file (`references/metrics.md`, Independence)."
+    ) in section()
 
 
 def test_one_row_per_phase_launch_in_launch_order() -> None:
@@ -174,11 +179,15 @@ def test_the_non_launch_rule_keys_on_the_launch_signal_not_the_exit_code() -> No
         "A `run <phase>` launch launched nothing when it exits 0 on the phase's own `reuse:` line "
         "(the first `reuse:` line the script writes on stderr, also kept in the run's "
         "`<phase>.reuse-line`) reading `reuse: hit <identity> from run <dir>`, or when it exits "
-        "non-zero and the phase has no fresh agent log."
+        "non-zero and the phase's agent log is absent or stale."
     ) in section()
     assert (
-        "The agent log is the run directory's `<phase>-agent.err`, `hunt.<k>-agent.err` for shard "
-        "k: the script creates it when the agent command starts and keeps it through any failure, "
+        "The agent log is the run directory's `<phase>-agent.err`: `hunt.<k>-agent.err` for "
+        "shard k of a sharded run, `N >= 2`, and `hunt-agent.err` for an unsharded hunt, "
+        "`--shard 1/1` included, which the script's shard plan treats as unsharded."
+    ) in section()
+    assert (
+        "The script creates it when the agent command starts and keeps it through any failure, "
         "but a refusal before the launch can leave an earlier attempt's log standing, so "
         "freshness - not presence - is the signal: the log is fresh when its modification time "
         "is at or after the row's start timestamp, and a launch whose log is absent or stale "
@@ -198,8 +207,9 @@ def test_the_non_launch_rule_keys_on_the_launch_signal_not_the_exit_code() -> No
         "among them."
     ) in section()
     assert (
-        "The reuse signal applies only to `run sweep` and `run hunt` without `--shard`, the only "
-        "reusable launches."
+        "The reuse signal applies only to the launches the script treats as unsharded: `run "
+        "sweep`, and `run hunt` without `--shard` or with `--shard 1/1`; a sharded run, "
+        "`N >= 2`, always prints its `reuse:` line as a miss and never reuses."
     ) in section()
     assert (
         "Every other launch keeps its row, failed or not: a `run` launch whose agent was killed "
@@ -226,6 +236,11 @@ def test_a_row_label_names_the_seat_or_step_and_holds_no_quote() -> None:
         "The runtime, model and effort values the record commands interpolate carry the same "
         "constraints: no tab, no newline, no quote; a seat whose value breaks a constraint stops "
         "the gate before the row opens, and the value is corrected in the seat's configuration."
+    ) in section()
+    assert (
+        "The same interpolation covers the substituted paths: a `<metrics file>`, `<agent log>` "
+        "or `<session scratch>` path containing a `'` has each `'` written as `'\\''`, the "
+        "shell-quoting rule in `references/runtimes.md`."
     ) in section()
 
 
@@ -273,6 +288,12 @@ def test_the_summary_is_composed_beside_the_stamped_artifact() -> None:
 
 def test_the_summary_holds_no_secrets_or_paths() -> None:
     assert "The summary contains no secrets, no local path and no scratch path." in section()
+
+
+def test_a_gate_pass_with_no_story_key_fills_the_heading_with_not_set() -> None:
+    assert (
+        "A gate pass with no story key fills the heading's `<story key>` with `not set`."
+    ) in section()
 
 
 def test_the_gate_posts_nothing_to_the_tracker() -> None:
