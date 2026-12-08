@@ -63,11 +63,15 @@ def test_the_session_driving_the_gate_records_every_row() -> None:
     ) in section()
 
 
-def test_the_record_lives_in_one_metrics_file_in_the_session_scratch() -> None:
+def test_the_record_lives_in_one_metrics_file_per_gate_pass_in_the_session_scratch() -> None:
     assert (
         "The record lives in one metrics file per gate pass in the session's scratch directory "
         "(`references/runtimes.md`, Scratch files), so a second gate pass in the same session "
         "starts a clean record."
+    ) in section()
+    assert (
+        "Name the file per pass (for example `metrics.<n>`, or a fresh file from `mktemp`) so a "
+        "second pass never appends to the first pass's record."
     ) in section()
 
 
@@ -147,8 +151,31 @@ def test_the_row_drop_command_is_documented() -> None:
     assert "a dropped label is not a row" in section()
 
 
+def test_the_non_launch_rule_binds_the_reuse_signal_to_the_scripts_own_line() -> None:
+    assert (
+        "When the launch command exits 0 and the phase's own `reuse:` line (the first `reuse:` "
+        "line the script writes on stderr, also kept in the run's `<phase>.reuse-line`) reads "
+        "`reuse: hit <identity> from run <dir>`, or when the script refuses before launching the "
+        "agent (exit 2, 11, 12, 13, 18 or 20), the phase launched nothing"
+    ) in section()
+    assert (
+        "The reuse signal applies only to `run sweep` and `run hunt` without `--shard`, the only "
+        "reusable launches."
+    ) in section()
+    assert (
+        "Any other non-zero exit, a timeout kill (19) included, keeps the row as a failed launch."
+    ) in section()
+
+
 def test_a_row_label_contains_no_tab_or_newline() -> None:
     assert "A row label contains no tab or newline." in section()
+
+
+def test_a_row_label_names_the_seat_or_step_and_holds_no_quote() -> None:
+    assert (
+        "A row label names the seat or step the launch filled, such as `preflight`, `sweep`, "
+        "`hunt 1/2` or `preflight (re-gate)`, and holds no quote."
+    ) in section()
 
 
 def test_the_invocation_start_command_is_documented() -> None:
@@ -361,14 +388,28 @@ def row_labels(path: Path) -> list[str]:
 
 
 def row_durations_ns(path: Path) -> dict[str, int]:
-    """Each row label's duration in nanoseconds, computed exactly from its recorded timestamps."""
+    """Each row label's duration in nanoseconds, computed exactly from its recorded timestamps.
+
+    A dropped label is not a row: its drop line is not an end timestamp, and it is excluded
+    even when a start line for it was recorded before the drop.
+    """
     starts: dict[str, int] = {}
     ends: dict[str, int] = {}
+    dropped = set()
     for kind, stamp, label, _ in parse_record(path):
         if label in ("start", "end"):
             continue
-        (starts if kind == "start" else ends)[label] = _nanoseconds(stamp)
-    return {label: ends[label] - starts[label] for label in starts if label in ends}
+        if kind == "start":
+            starts[label] = _nanoseconds(stamp)
+        elif kind == "end":
+            ends[label] = _nanoseconds(stamp)
+        elif kind == "drop":
+            dropped.add(label)
+    return {
+        label: ends[label] - starts[label]
+        for label in starts
+        if label in ends and label not in dropped
+    }
 
 
 def invocation_span_ns(path: Path) -> int | None:
@@ -560,12 +601,42 @@ def test_an_artifact_reuse_launch_adds_no_row(gate) -> None:
     record_start(g, "sweep (re-gate)", "opencode", "test/sweeper", "not set")
     result = run_sweep(g, agent)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert any(line.startswith("reuse: hit") for line in result.stderr.splitlines()), result.stderr
+    reuse_lines = [line for line in result.stderr.splitlines() if line.startswith("reuse:")]
+    assert reuse_lines and reuse_lines[0].startswith("reuse: hit"), result.stderr
     record_drop(g, "sweep (re-gate)")
     assert marker.read_text().count("launch") == 3, "the reuse launch ran the agent again"
     assert "sweep (re-gate)" not in row_labels(g.metrics), "the dropped reuse label is still a row"
+    assert "sweep (re-gate)" not in row_durations_ns(g.metrics), "the dropped label has a duration"
     assert row_labels(g.metrics) == [
         "preflight", "sweep", "hunt", "arbitrate", "preflight (re-gate)"]
+
+
+def test_a_second_gate_pass_in_the_same_session_starts_a_clean_record(gate) -> None:
+    """Per-pass metrics files: the second pass records its own rows and span, never the first pass's."""
+    g = gate
+    second = SimpleNamespace(
+        repo=g.repo, scratch=g.scratch, env=g.env, tmp=g.tmp,
+        metrics=g.scratch / "gate-metrics-2.txt",
+    )
+    record_invocation_start(g)
+    record_start(g, "preflight", "command", "not set", "not set")
+    preflight(g)
+    record_end(g, "preflight")
+    record_invocation_end(g)
+    first_labels = row_labels(g.metrics)
+    first_span = invocation_span_ns(g.metrics)
+    record_invocation_start(second)
+    record_start(second, "sweep", "opencode", "test/sweeper", "not set")
+    assert run_sweep(g).returncode == 0
+    record_end(second, "sweep")
+    record_invocation_end(second)
+    assert first_labels == ["preflight"]
+    assert row_labels(second.metrics) == ["sweep"]
+    assert first_span is not None and first_span > 0
+    second_span = invocation_span_ns(second.metrics)
+    assert second_span is not None and second_span > 0
+    assert set(row_durations_ns(g.metrics)) == {"preflight"}
+    assert set(row_durations_ns(second.metrics)) == {"sweep"}
 
 
 def test_the_totals_come_from_the_recorded_rows(gate) -> None:
