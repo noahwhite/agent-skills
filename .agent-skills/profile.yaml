@@ -139,14 +139,14 @@ refinement:
   # three reviewers on three distinct model families, each carrying the repository's
   # --title "{session_title}" placeholder so every launch resolves its own usage.
   reviewers:
-    - name: DeepSeek V4.1 Flash
+    - name: Qwen4 35B
       runtime: command
-      model: deepseek/deepseek-flash
+      model: strata/strata/qwen4-35b-a3b-ud-q5_k_xl
       command: >-
-        opencode run --model deepseek/deepseek-flash "Follow the instructions in the attached file exactly. Do not modify any file."
+        opencode run --model strata/strata/qwen4-35b-a3b-ud-q5_k_xl "Follow the instructions in the attached file exactly. Do not modify any file."
         --title "{session_title}"
         --file "{prompt_file}" > "{output_file}"
-      family: deepseek
+      family: qwen
     - name: GPT-6.2 Sol
       runtime: command
       model: openai/gpt-6.2-sol
