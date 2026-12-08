@@ -28,6 +28,10 @@ QUIET_SWEEP_AGENT = '{ printf "REVIEW-RAN: yes\\nsweep ok\\n"; } > {output_file}
 # computed portably (the skill's compatibility line lists git, bash, python3 and PyYAML, not
 # coreutils, so `date -u +%s.%N` is not guaranteed).
 STAMP = """python3 -c 'import time; n=time.time_ns(); print(f"{n//10**9}.{n%10**9:09d}")'"""
+# The documented freshness check, inline in the non-launch rule: compares the agent log's
+# modification time, at nanosecond resolution, against the row's start stamp and prints fresh
+# or stale; agent_log_fresh runs it verbatim.
+FRESHNESS_SCRIPT = 'import os,sys; p,s=sys.argv[1],sys.argv[2]; a,b=s.split("."); print("fresh" if os.path.exists(p) and os.stat(p).st_mtime_ns >= int(a)*10**9+int(b) else "stale")'
 
 
 # --- the section under contract ------------------------------------------------------------------------
@@ -169,20 +173,22 @@ def test_the_non_launch_rule_keys_on_the_launch_signal_not_the_exit_code() -> No
     ) in section()
     assert (
         "The agent log is the run directory's `<phase>-agent.err`, `hunt.<k>-agent.err` for shard "
-        "k: the script creates it when the agent command starts and keeps it through any failure"
+        "k: the script creates it when the agent command starts and keeps it through any failure, "
+        "but a refusal before the launch can leave an earlier attempt's log standing, so "
+        "freshness - not presence - is the signal: the log is fresh when its modification time "
+        "is at or after the row's start timestamp, and a launch whose log is absent or stale "
+        "launched nothing."
     ) in section()
     assert (
-        "the log is fresh when its modification time is at or after the row's start timestamp, "
-        "and a launch whose log is absent or stale launched nothing"
+        "Judge freshness at the nanosecond resolution the stamps carry, never at whole seconds: "
+        "`python3 -c 'import os,sys; p,s=sys.argv[1],sys.argv[2]; a,b=s.split(\".\"); "
+        "print(\"fresh\" if os.path.exists(p) and os.stat(p).st_mtime_ns >= int(a)*10**9+int(b) "
+        "else \"stale\")' '<agent log>' '<row start stamp>'`, which prints `fresh` or `stale`, "
+        "where `<row start stamp>` is the timestamp of the row's `start` line in the metrics "
+        "file."
     ) in section()
     assert (
-        "a refusal before the launch can leave an earlier attempt's log standing, so freshness - "
-        "not presence - is the signal"
-    ) in section()
-    assert (
-        "Neither signal is an exit code: the script reuses exit codes for post-launch failures "
-        "too, a changed predecessor input, a primary-checkout tripwire and a status-file failure "
-        "among them."
+        "Neither signal is an exit code: the script reuses exit codes for post-launch failures too"
     ) in section()
     assert (
         "The reuse signal applies only to `run sweep` and `run hunt` without `--shard`, the only "
@@ -211,7 +217,8 @@ def test_a_row_label_names_the_seat_or_step_and_holds_no_quote() -> None:
     ) in section()
     assert (
         "The runtime, model and effort values the record commands interpolate carry the same "
-        "constraints: no tab, no newline, no quote."
+        "constraints: no tab, no newline, no quote; a seat whose value breaks a constraint stops "
+        "the gate before the row opens, and the value is corrected in the seat's configuration."
     ) in section()
 
 
@@ -412,17 +419,24 @@ def agent_log(g, key: str) -> Path:
 
 
 def agent_log_fresh(g, key: str, label: str) -> bool:
-    """The documented freshness signal: the phase's agent log exists and its modification time
-    is at or after the row's recorded start timestamp, so an earlier attempt's log is stale."""
-    log = agent_log(g, key)
-    if not log.exists():
-        return False
+    """The documented freshness check, run exactly as SKILL.md documents it: the command
+    compares the agent log's modification time, at nanosecond resolution, against the row's
+    start timestamp and prints fresh or stale, so an earlier attempt's log is stale.
+
+    A label with no start line is a test error, not a stale log: the assert fails here rather
+    than the check silently reading stale and recording a drop for a mistyped label.
+    """
     starts = [
-        _nanoseconds(stamp)
+        stamp
         for kind, stamp, row_label, _ in parse_record(g.metrics)
         if kind == "start" and row_label == label
     ]
-    return bool(starts) and log.stat().st_mtime_ns >= max(starts)
+    assert starts, "no start row for " + label
+    result = subprocess.run(
+        ["python3", "-c", FRESHNESS_SCRIPT, str(agent_log(g, key)), max(starts, key=_nanoseconds)],
+        capture_output=True, text=True, check=True,
+    )
+    return result.stdout.strip() == "fresh"
 
 
 def record_after_launch(g, label: str, result: subprocess.CompletedProcess, key: str) -> None:
@@ -821,6 +835,26 @@ def test_a_stale_agent_log_does_not_keep_a_predecessor_refused_row(gate) -> None
     record_after_launch(g, "sweep (retry)", refused, "sweep")
     assert row_labels(g.metrics) == ["preflight", "sweep"]
     assert "sweep (retry)" not in row_durations_ns(g.metrics)
+
+
+def test_the_freshness_check_reads_a_log_at_the_start_stamp_fresh_and_earlier_stale(gate) -> None:
+    """The documented comparison is at-or-after at nanosecond resolution: a log whose
+    modification time equals the row's start stamp is fresh, one nanosecond earlier is stale,
+    and an absent log is stale."""
+    g = gate
+    record_start(g, "sweep", "opencode", "test/sweeper", "not set")
+    stamp = next(s for kind, s, label, _ in parse_record(g.metrics)
+                 if kind == "start" and label == "sweep")
+    start_ns = _nanoseconds(stamp)
+    log = agent_log(g, "sweep")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("from an earlier attempt\n")
+    os.utime(log, ns=(start_ns, start_ns))
+    assert agent_log_fresh(g, "sweep", "sweep")
+    os.utime(log, ns=(start_ns - 1, start_ns - 1))
+    assert not agent_log_fresh(g, "sweep", "sweep")
+    log.unlink()
+    assert not agent_log_fresh(g, "sweep", "sweep")
 
 
 def test_an_artifact_reuse_launch_adds_no_row(gate) -> None:
