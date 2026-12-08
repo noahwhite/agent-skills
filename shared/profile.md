@@ -25,6 +25,8 @@ Skills cite values as `profile.<path>`, for example `profile.git.integration_bra
   Ask the user for the value, or report the step as blocked on it.
   Never substitute a value from an example, from memory of another project, or from a guess.
 - Values under the profile's `extra` key belong to overlays; base skills never read them.
+- An agent entry that sets `effort` is launched at that reasoning effort.
+  When the runtime cannot set that level, stop and say so; never substitute another.
 
 ## Resolve a model role
 

@@ -633,10 +633,30 @@
         },
         "command": {
           "type": "string",
-          "description": "Required when runtime is command: the command line, with {model}, {effort}, {prompt_file}, {output_file} and {session_title} placeholders, each written inside a double-quoted word (the schema checks it). The skill fills them only with values that pass its allowlist checks, and runs the command only after the user confirms the profile is trusted."
+          "description": "Required when runtime is command: the command line, with {model}, {prompt_file}, {output_file} and {session_title} placeholders, plus {effort} when the seat sets an effort,, each written inside a double-quoted word (the schema checks it). The skill fills them only with values that pass its allowlist checks, and runs the command only after the user confirms the profile is trusted."
         }
       },
       "allOf": [
+        {
+          "if": {
+            "properties": {
+              "runtime": {
+                "const": "command"
+              }
+            },
+            "required": [
+              "runtime",
+              "effort"
+            ]
+          },
+          "then": {
+            "properties": {
+              "command": {
+                "pattern": "^(?:\\\\\\n)*(?:[^\"'\\\\#\\s;&|<>()`](?:#|\\\\\\n)*|[\\s;&|<>()`](?:\\\\\\n)*|\\\\[^\\n](?:#|\\\\\\n)*|'[^']*'(?:#|\\\\\\n)*|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"(?:#|\\\\\\n)*)*\"(?:[^\"\\\\]|\\\\[\\s\\S])*\\{effort\\}"
+              }
+            }
+          }
+        },
         {
           "if": {
             "properties": {
@@ -660,9 +680,6 @@
                 "allOf": [
                   {
                     "pattern": "^(?:\\\\\\n)*(?:[^\"'\\\\#\\s;&|<>()`](?:#|\\\\\\n)*|[\\s;&|<>()`](?:\\\\\\n)*|\\\\[^\\n](?:#|\\\\\\n)*|'[^']*'(?:#|\\\\\\n)*|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"(?:#|\\\\\\n)*)*\"(?:[^\"\\\\]|\\\\[\\s\\S])*\\{model\\}"
-                  },
-                  {
-                    "pattern": "^(?:\\\\\\n)*(?:[^\"'\\\\#\\s;&|<>()`](?:#|\\\\\\n)*|[\\s;&|<>()`](?:\\\\\\n)*|\\\\[^\\n](?:#|\\\\\\n)*|'[^']*'(?:#|\\\\\\n)*|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"(?:#|\\\\\\n)*)*\"(?:[^\"\\\\]|\\\\[\\s\\S])*\\{effort\\}"
                   },
                   {
                     "pattern": "^(?:\\\\\\n)*(?:[^\"'\\\\#\\s;&|<>()`](?:#|\\\\\\n)*|[\\s;&|<>()`](?:\\\\\\n)*|\\\\[^\\n](?:#|\\\\\\n)*|'[^']*'(?:#|\\\\\\n)*|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"(?:#|\\\\\\n)*)*\"(?:[^\"\\\\]|\\\\[\\s\\S])*\\{prompt_file\\}"
@@ -722,6 +739,16 @@
         "model": {
           "type": "string",
           "description": "Model id in the launching runtime's syntax."
+        },
+        "effort": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "description": "Reasoning effort the seat is launched at. Omit it for a model without effort levels."
         },
         "command": {
           "type": "string",
@@ -795,6 +822,16 @@
         "model": {
           "type": "string",
           "description": "Model id in the launching runtime's syntax."
+        },
+        "effort": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "description": "Reasoning effort the seat is launched at. Omit it for a model without effort levels."
         },
         "agent": {
           "type": "string",
