@@ -60,7 +60,8 @@ The real gate pass's arbiter raised the same defect as its first Critical findin
 
 The arbiter of the engineer's verification-evidence gate pass at the merged head (SKL-124 comment `64569c89`) recorded a Critical finding that a pass stopped mid-launch could reach reporting with a row that has no end line.
 The first version of this evidence ruled it not reproduced, on the premise that every launch returns before the driver moves on.
-That premise holds only for command launches; the AC2 record above reproduces the open row on the subagent path.
+That premise holds only for command launches: the AC2 record above shows a subagent launch returning at dispatch, so a pass can stop while a subagent is still running.
+The record itself shows a row closed early, not a row with no end line, and that Critical stays open for the fix round, where an end stamp deferred to completion can leave a stopped pass with an open row.
 
 The real gate pass's arbiter recorded two further Critical-section findings for the fix round.
 A free-text stop reason or a raw seat value could carry a path into the summary.
