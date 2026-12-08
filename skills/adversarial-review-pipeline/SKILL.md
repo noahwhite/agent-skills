@@ -394,47 +394,47 @@ Which parts of the diff were attacked and stood up, plus an explicit statement o
 
 ## Metrics
 
-Recording is always on; the gate has no metrics switch.
-[references/metrics.md](references/metrics.md) defines what is collected, the summary template, and each label; this section binds it to the gate and does not restate it.
 
-- **Recorder:** The session driving the gate records every row; the helper script receives no runtime, effort or usage figures and cannot see a subagent launch.
-- **Location:** The record lives in one metrics file per gate pass at the root of the session's scratch directory (`references/runtimes.md`, Scratch files), never in a gate pass's per-pass `--scratch` subdirectory, so a second gate pass in the same session starts a clean record.
-  Name the file per pass, for example `metrics.<n>` where `<n>` is the next unused number, or a fresh file from `mktemp '<session scratch>/metrics.XXXXXX'`, so a second pass never appends to the first pass's record.
-  The metrics file is never named in any brief and appears in no phase brief or dossier.
-  The gate pass gives every pipeline command a per-pass subdirectory of the session scratch as its `--scratch`, so the phase agents receive only that subdirectory and never the directory holding the metrics file (`references/metrics.md`, Independence).
-- **Rows:** Each phase launch in a gate pass adds one row, in launch order, with the fields `references/metrics.md` defines: role, runtime, model, effort, duration, tokens and tool calls.
-  A phase launch records the configured runtime, model and effort of the seat it launches.
-  Each hunt shard, re-run, re-verify and re-gate launch has its own row, and a failed launch keeps its row.
-  Preflight is a command launch: runtime `command`, model and effort `not set`.
-  A phase that is unset, disabled, not run, refused before launch or satisfied by artifact reuse launches nothing and has no row.
-  The fix step done by the implementing agent itself is not a launch and has no row.
-- **Timing:** Each row's duration is the wall-clock time taken immediately before and after its launch, for command and subagent launches alike.
-  Take the start timestamp with a command immediately before the launch and the end timestamp when the launch returns, and record both in the metrics file with the row's label.
+
+
+- **Recorder:** 
+- **Location:** 
+  
+  
+  
+- **Rows:** 
+  
+  
+  
+  
+  
+- **Timing:** 
+  , and record both in the metrics file with the row's label.
 - **Recording a row:** A row is two commands, neither of which is a launch and neither of which gets a row of its own.
-  Immediately before the launch: `printf 'start %s %s\t%s\t%s\t%s\n' "$(python3 -c 'import time; n=time.time_ns(); print(f"{n//10**9}.{n%10**9:09d}")')" '<row label>' '<runtime>' '<model>' '<effort>' >> '<metrics file>'`; when the launch returns, failed or not: `printf 'end %s %s\t%s\t%s\n' "$(python3 -c 'import time; n=time.time_ns(); print(f"{n//10**9}.{n%10**9:09d}")')" '<row label>' '<tokens>' '<tool calls>' >> '<metrics file>'`, where `<tokens>` and `<tool calls>` are written exactly as the summary's cells read: the number, or `not reported`.
+  Immediately before the launch: ``; when the launch returns, failed or not: ``, where `<tokens>` and `<tool calls>` are written exactly as the summary's cells read: the number, or `not reported`.
   A row label is unique within the gate pass and is neither `start` nor `end`, the reserved labels of the two gate pass timestamps below.
-  A row label contains no tab or newline.
-  A row label names the seat or step the launch filled, such as `preflight`, `sweep`, `hunt 1/2` or `preflight (re-gate)`, and holds no quote.
-  The runtime, model and effort values the record commands interpolate carry the same constraints: no tab, no newline, no quote; a seat whose value breaks a constraint stops the gate before the row opens, and the value is corrected in the seat's configuration.
-  The same interpolation covers the substituted paths: a `<metrics file>`, `<agent log>` or `<session scratch>` path containing a `'` has each `'` written as `'\''`, the shell-quoting rule in `references/runtimes.md`.
-- **Non-launch:** A launch that launched nothing records a drop in place of the end line, `printf 'drop %s %s\n' "$(python3 -c 'import time; n=time.time_ns(); print(f"{n//10**9}.{n%10**9:09d}")')" '<row label>' >> '<metrics file>'`; a dropped label is not a row and is never reused.
-  A `run <phase>` launch launched nothing when it exits 0 on the phase's own `reuse:` line (the first `reuse:` line the script writes on stderr, also kept in the run's `<phase>.reuse-line`) reading `reuse: hit <identity> from run <dir>`, or when it exits non-zero and the phase's agent log is absent or stale.
-  The agent log is the run directory's `<phase>-agent.err`: `hunt.<k>-agent.err` for shard k of a sharded run, `N >= 2`, and `hunt-agent.err` for an unsharded hunt, `--shard 1/1` included, which the script's shard plan treats as unsharded.
-  The script creates it when the agent command starts and keeps it through any failure, but a refusal before the launch can leave an earlier attempt's log standing, so freshness - not presence - is the signal: the log is fresh when its modification time is at or after the row's start timestamp, and a launch whose log is absent or stale launched nothing.
-  Judge freshness at the nanosecond resolution the stamps carry, never at whole seconds: `python3 -c 'import os,sys; p,s=sys.argv[1],sys.argv[2]; a,b=s.split("."); print("fresh" if os.path.exists(p) and os.stat(p).st_mtime_ns >= int(a)*10**9+int(b) else "stale")' '<agent log>' '<row start stamp>'`, which prints `fresh` or `stale`, where `<row start stamp>` is the timestamp of the row's `start` line in the metrics file.
-  Neither signal is an exit code: the script reuses exit codes for post-launch failures too, a changed predecessor input, a primary-checkout tripwire and a status-file failure among them.
-  The reuse signal applies only to the launches the script treats as unsharded: `run sweep`, and `run hunt` without `--shard` or with `--shard 1/1`; a sharded run, `N >= 2`, always prints its `reuse:` line as a miss and never reuses.
-  Every other launch keeps its row, failed or not: a `run` launch whose agent was killed by its timeout, changed the primary checkout, or saw a predecessor input change while it ran, and every launch that is not a `run` launch, a command launch such as preflight and a subagent launch alike.
-  On the subagent path the row opens after `dossier` succeeds, so a `dossier` refusal never opens a row and a `record` exit never drops one.
-- **Gate pass timestamps:** At the start of the gate pass, before any launch, record invocation_start with `printf 'start %s start\n' "$(python3 -c 'import time; n=time.time_ns(); print(f"{n//10**9}.{n%10**9:09d}")')" >> '<metrics file>'`; immediately before the closing summary is composed, record invocation_end with `printf 'end %s end\n' "$(python3 -c 'import time; n=time.time_ns(); print(f"{n//10**9}.{n%10**9:09d}")')" >> '<metrics file>'`.
-- **Not reported:** Tokens and Tool calls read `not reported` unless a runtime usage read returns them for the launch; a figure is never estimated.
+  
+  
+  
+  
+- **Non-launch:** A launch that launched nothing records a drop in place of the end line, ``;  and is never reused.
+  
+  
+  
+  
+  
+  
+  
+  
+- **Gate pass timestamps:** At the start of the gate pass, before any launch, record invocation_start with ``; immediately before the closing summary is composed, record invocation_end with ``.
+- **Not reported:** 
 - **Totals:** The summary's totals follow `references/metrics.md`: elapsed wall-clock from invocation_start to invocation_end, and per figure the sum of the launch-scoped figures that were reported, `not reported` when none was.
-  Durations, elapsed and totals are computed from the recorded timestamps and figures; none is estimated.
-- **Summary:** Every gate pass, a stopped one included, ends its closing report with the summary of rows and totals in the template `references/metrics.md` defines, with every field filled or labelled as that reference defines (`not reported`, `cumulative`, `partial`, or, when the gate pass performed no launch, `no launches` with `not applicable` totals), and the end state or stop reason.
-  A gate pass with no story key fills the heading's `<story key>` with `not set`.
-  The summary is composed beside the arbiter's stamped artifact; the stamped artifact is never edited.
-  The summary contains no secrets, no local path and no scratch path.
-- **No post:** The summary goes in the gate's closing report; the gate posts nothing to the tracker.
+  
+- **Summary:** , with every field filled or labelled as that reference defines (`not reported`, `cumulative`, `partial`, or, when the gate pass performed no launch, `no launches` with `not applicable` totals), and the end state or stop reason.
+  
+  
+  
+- **No post:** 
 
 ## Guardrails
 

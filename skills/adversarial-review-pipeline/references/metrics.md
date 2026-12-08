@@ -15,7 +15,7 @@ Round counters are not rows; they are listed separately under the extras below.
 
 Each row has these fields, in this order:
 
-1. **Role:** the role the launch filled.
+1. 
 2. **Runtime:** the role's configured `runtime` value; for a `story-to-done` role, the session runtime it was launched on, since that skill's arguments set only model and effort.
    The runtime is recorded as a data value; this file names no runtime's tools or paths.
 3. **Model:** the model the launch ran on.
@@ -31,7 +31,7 @@ What each runtime's usage report returns is in the "Read a subagent's usage (dur
 ### Figures
 
 - Roles spawned inside a delegated role get no row; their usage counts only if the parent's figure is stated to include it.
-- A figure the runtime does not return is `not reported`; it is never estimated or inferred.
+- 
 - A figure the runtime returns only per step or per event, never as one figure for the launch, is `not reported`; summing the steps would infer it.
 - A figure the runtime reports as one total for the launch's whole session, such as a session-level export total read after the launch, is one figure for the launch: the per-step `not reported` rule above does not apply to it, and it enters the run total once per launch.
   A resumed launch's session-level total also covers the earlier launches of that session, so it is `cumulative` under the rule below.
@@ -76,7 +76,7 @@ What each runtime's usage report returns is in the "Read a subagent's usage (dur
 ```text
 Run metrics: <skill> <story key> - <end state or stop reason>
 
-| Role | Runtime | Model | Effort | Duration | Tokens | Tool calls |
+
 |---|---|---|---|---|---|---|
 | <role> | <runtime> | <model or not set> | <effort or not set> | <duration> | <tokens> | <tool calls> |
 
