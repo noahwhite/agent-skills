@@ -2479,9 +2479,9 @@ def test_vendored_metrics_reference_is_present() -> None:
 
 
 def test_only_the_metrics_consumers_list_metrics() -> None:
-    """B3: only the two consumers `shared/metrics.md` names (this skill and story-to-done, SKL-48) vendor it."""
+    """B3: only the consumers of `shared/metrics.md` vendor it: this skill, story-to-done, and the pipeline gate (SKL-124, which the shared file does not name)."""
     assert sorted(name for name, caps in MANIFEST["skills"].items() if "metrics" in caps) == [
-        "story-refinement", "story-to-done"]
+        "adversarial-review-pipeline", "story-refinement", "story-to-done"]
 
 
 def test_metrics_reference_is_linked_from_the_metrics_section_and_not_read_first() -> None:

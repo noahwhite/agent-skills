@@ -3,7 +3,8 @@
     "adversarial-review-pipeline": [
       "code-review",
       "secrets",
-      "engineering-practice"
+      "engineering-practice",
+      "metrics"
     ],
     "cleanup": [
       "todo-tracking",
