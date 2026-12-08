@@ -32,6 +32,11 @@ STAMP = """python3 -c 'import time; n=time.time_ns(); print(f"{n//10**9}.{n%10**
 # modification time, at nanosecond resolution, against the row's start stamp and prints fresh
 # or stale; agent_log_fresh runs it verbatim.
 FRESHNESS_SCRIPT = 'import os,sys; p,s=sys.argv[1],sys.argv[2]; a,b=s.split("."); print("fresh" if os.path.exists(p) and os.stat(p).st_mtime_ns >= int(a)*10**9+int(b) else "stale")'
+# The text contract pins the documented command verbatim and agent_log_fresh runs this constant;
+# this import-time check ties the constant to the same documented text, so the two cannot drift
+# apart silently. (A test-function assertion referencing the constant would instead be collected
+# by the phrase extractor as fragments too generic to be unique in SKILL.md.)
+assert "python3 -c '" + FRESHNESS_SCRIPT + "' '<agent log>' '<row start stamp>'" in SKILL.read_text()
 
 
 # --- the section under contract ------------------------------------------------------------------------
@@ -188,7 +193,9 @@ def test_the_non_launch_rule_keys_on_the_launch_signal_not_the_exit_code() -> No
         "file."
     ) in section()
     assert (
-        "Neither signal is an exit code: the script reuses exit codes for post-launch failures too"
+        "Neither signal is an exit code: the script reuses exit codes for post-launch failures "
+        "too, a changed predecessor input, a primary-checkout tripwire and a status-file failure "
+        "among them."
     ) in section()
     assert (
         "The reuse signal applies only to `run sweep` and `run hunt` without `--shard`, the only "
