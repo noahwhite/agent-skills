@@ -122,19 +122,19 @@ refinement:
   # Roster pinned in the repository profile (SKL-81): the container's baked profile is not
   # the only place these values live. Facilitator is the orchestrating session; its entry is
   # nominative, pinned in practice by the scrum-master agent file and any launcher.
+  # Owner directive 2026-12-08: the facilitator runs Sonnet 5.5 and the product owner
+  # Opus 5.5, both at medium effort.
   facilitator:
-    name: Scrum Master
-    runtime: opencode
-    model: opencode-go/minimax-m3.1-flash
+    name: Sonnet 5.5
+    runtime: claude-code
+    model: claude-sonnet-5-5
+    effort: medium
   product_owner:
-    name: Grok 4.7
-    runtime: command
-    model: opencode-go/grok-4.7
-    command: >-
-      opencode run --model opencode-go/grok-4.7 "Follow the instructions in the attached file exactly. Do not modify any file."
-      --title "{session_title}"
-      --file "{prompt_file}" > "{output_file}"
-    family: xai
+    name: Opus 5.5
+    runtime: claude-code
+    model: claude-opus-5-5
+    effort: medium
+    family: anthropic
   # The roster is the home profile's three engineer voters, which stopped being two (SKL-181):
   # three reviewers on three distinct model families, each carrying the repository's
   # --title "{session_title}" placeholder so every launch resolves its own usage.
