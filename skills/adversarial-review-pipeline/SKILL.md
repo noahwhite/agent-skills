@@ -393,7 +393,7 @@ Recording is always on; the gate has no metrics switch.
 [references/metrics.md](references/metrics.md) defines what is collected, the summary template, and each label; this section binds it to the gate and does not restate it.
 
 - **Recorder:** The session driving the gate records every row; the helper script receives no runtime, effort or usage figures and cannot see a subagent launch.
-- **Location:** The record lives in one metrics file in the session's scratch directory (`references/runtimes.md`, Scratch files).
+- **Location:** The record lives in one metrics file per gate pass in the session's scratch directory (`references/runtimes.md`, Scratch files), so a second gate pass in the same session starts a clean record.
   The metrics file is never named in any brief and appears in no phase brief or dossier.
 - **Rows:** Each phase launch in a gate pass adds one row, in launch order, with the fields `references/metrics.md` defines: role, runtime, model, effort, duration, tokens and tool calls.
   A phase launch records the configured runtime, model and effort of the seat it launches.
@@ -406,7 +406,9 @@ Recording is always on; the gate has no metrics switch.
 - **Recording a row:** A row is two commands, neither of which is a launch and neither of which gets a row of its own.
   Immediately before the launch: `printf 'start %s %s\t%s\t%s\t%s\n' "$(date -u +%s.%N)" '<row label>' '<runtime>' '<model>' '<effort>' >> '<metrics file>'`; when the launch returns, failed or not: `printf 'end %s %s\t%s\t%s\n' "$(date -u +%s.%N)" '<row label>' '<tokens>' '<tool calls>' >> '<metrics file>'`, where `<tokens>` and `<tool calls>` are written exactly as the summary's cells read: the number, or `not reported`.
   A row label is unique within the gate pass and is neither `start` nor `end`, the reserved labels of the two gate pass timestamps below.
-- **Gate pass timestamps:** Immediately before the gate pass's first launch, record invocation_start with `printf 'start %s start\n' "$(date -u +%s.%N)" >> '<metrics file>'`; immediately before the closing summary is composed, record invocation_end with `printf 'end %s end\n' "$(date -u +%s.%N)" >> '<metrics file>'`.
+  A row label contains no tab or newline.
+- **Non-launch:** When the launch command reports `reuse: hit`, or exits 2, 12 or 13 before launching, the phase launched nothing: record a drop in place of the end line, `printf 'drop %s %s\n' "$(date -u +%s.%N)" '<row label>' >> '<metrics file>'`; a dropped label is not a row.
+- **Gate pass timestamps:** At the start of the gate pass, before any launch, record invocation_start with `printf 'start %s start\n' "$(date -u +%s.%N)" >> '<metrics file>'`; immediately before the closing summary is composed, record invocation_end with `printf 'end %s end\n' "$(date -u +%s.%N)" >> '<metrics file>'`.
 - **Not reported:** Tokens and Tool calls read `not reported` unless a runtime usage read returns them for the launch; a figure is never estimated.
 - **Totals:** The summary's totals follow `references/metrics.md`: elapsed wall-clock from invocation_start to invocation_end, and per figure the sum of the launch-scoped figures that were reported, `not reported` when none was.
   Durations, elapsed and totals are computed from the recorded timestamps and figures; none is estimated.

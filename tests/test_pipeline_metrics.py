@@ -64,7 +64,11 @@ def test_the_session_driving_the_gate_records_every_row() -> None:
 
 
 def test_the_record_lives_in_one_metrics_file_in_the_session_scratch() -> None:
-    assert "The record lives in one metrics file in the session's scratch directory" in section()
+    assert (
+        "The record lives in one metrics file per gate pass in the session's scratch directory "
+        "(`references/runtimes.md`, Scratch files), so a second gate pass in the same session "
+        "starts a clean record."
+    ) in section()
 
 
 def test_the_metrics_file_never_appears_in_a_brief_or_dossier() -> None:
@@ -134,6 +138,17 @@ def test_the_row_end_command_is_documented() -> None:
         "printf 'end %s %s\\t%s\\t%s\\n' \"$(date -u +%s.%N)\" '<row label>' '<tokens>' "
         "'<tool calls>' >> '<metrics file>'"
     ) in section()
+
+
+def test_the_row_drop_command_is_documented() -> None:
+    assert (
+        "printf 'drop %s %s\\n' \"$(date -u +%s.%N)\" '<row label>' >> '<metrics file>'"
+    ) in section()
+    assert "a dropped label is not a row" in section()
+
+
+def test_a_row_label_contains_no_tab_or_newline() -> None:
+    assert "A row label contains no tab or newline." in section()
 
 
 def test_the_invocation_start_command_is_documented() -> None:
@@ -289,6 +304,15 @@ def record_end(g, label: str, tokens: str = "not reported", calls: str = "not re
     subprocess.run(["bash", "-c", command], check=True, capture_output=True)
 
 
+def record_drop(g, label: str) -> None:
+    """The documented drop command, with the session's values filled in."""
+    command = (
+        f"printf 'drop %s %s\\n' \"$(date -u +%s.%N)\" {shlex.quote(label)} "
+        f">> {shlex.quote(str(g.metrics))}"
+    )
+    subprocess.run(["bash", "-c", command], check=True, capture_output=True)
+
+
 def record_invocation_start(g) -> None:
     subprocess.run(
         ["bash", "-c", f"printf 'start %s start\\n' \"$(date -u +%s.%N)\" >> {shlex.quote(str(g.metrics))}"],
@@ -325,12 +349,15 @@ def parse_record(path: Path) -> list[tuple[str, str, str, list[str]]]:
 
 
 def row_labels(path: Path) -> list[str]:
-    """The row labels in launch order: the order of their recorded start lines."""
+    """The row labels in launch order: their recorded start lines, minus any that were dropped."""
     labels = []
+    dropped = set()
     for kind, _, label, _ in parse_record(path):
         if kind == "start" and label not in ("start",) and label not in labels:
             labels.append(label)
-    return labels
+        elif kind == "drop":
+            dropped.add(label)
+    return [label for label in labels if label not in dropped]
 
 
 def row_durations_ns(path: Path) -> dict[str, int]:
@@ -353,6 +380,52 @@ def invocation_span_ns(path: Path) -> int | None:
     if "start" not in stamps or "end" not in stamps:
         return None
     return stamps["end"] - stamps["start"]
+
+
+def summary_template() -> str:
+    """The summary template block the vendored metrics reference defines."""
+    text = VENDORED.read_text()
+    start = text.index("```text\n") + len("```text\n")
+    end = text.index("\n```", start)
+    return text[start:end]
+
+
+def composed_summary(g) -> str:
+    """The gate pass's summary, composed from the record in the vendored template's shape."""
+    durations = row_durations_ns(g.metrics)
+    stamps = {
+        kind: stamp for kind, stamp, label, _ in parse_record(g.metrics)
+        if label in ("start", "end")
+    }
+    seats = {
+        label: fields for kind, _, label, fields in parse_record(g.metrics)
+        if kind == "start" and label not in ("start", "end")
+    }
+    figures = {
+        label: fields for kind, _, label, fields in parse_record(g.metrics)
+        if kind == "end" and label not in ("start", "end")
+    }
+    out = []
+    for line in summary_template().splitlines():
+        if line.startswith("| <role>"):
+            for label in row_labels(g.metrics):
+                cells = [label, *seats[label], _format(durations[label]), *figures[label]]
+                out.append("| " + " | ".join(cells) + " |")
+            continue
+        if line.startswith("<one line per extra"):
+            continue  # the gate has no extras
+        line = line.split(" [partial:")[0]
+        line = (
+            line.replace("<skill>", "adversarial-review-pipeline")
+            .replace("<story key>", "SKL-124")
+            .replace("<end state or stop reason>", "converged")
+            .replace("<elapsed>", _format(invocation_span_ns(g.metrics)))
+            .replace("<invocation_start>", stamps["start"])
+            .replace("<invocation_end>", stamps["end"])
+            .replace("<sum>", "not reported")
+        )
+        out.append(line)
+    return "\n".join(out)
 
 
 # --- stubbed-agent tests: the documented procedure over real pipeline launches --------------------------
@@ -379,6 +452,9 @@ def test_a_subagent_launch_is_recorded_as_one_row(gate) -> None:
     """The subagent path: a dossier hunt recorded around the subagent's report is one row."""
     g = gate
     record_invocation_start(g)
+    record_start(g, "preflight", "command", "not set", "not set")
+    preflight(g)
+    record_end(g, "preflight")
     record_start(g, "sweep", "opencode", "test/sweeper", "not set")
     assert run_sweep(g).returncode == 0
     record_end(g, "sweep")
@@ -399,7 +475,7 @@ def test_a_subagent_launch_is_recorded_as_one_row(gate) -> None:
         "--scratch", str(g.scratch), env=g.env,
     )
     assert recorded.returncode == 0, recorded.stdout + recorded.stderr
-    assert row_labels(g.metrics) == ["sweep", "hunt"]
+    assert row_labels(g.metrics) == ["preflight", "sweep", "hunt"]
     rows = {label: fields for kind, _, label, fields in parse_record(g.metrics) if kind == "start"}
     assert rows["hunt"] == ["claude-code", "test/hunter", "high"]
     record_invocation_end(g)
@@ -410,6 +486,9 @@ def test_each_hunt_shard_is_its_own_row(gate) -> None:
     """A sharded hunt: one row per shard launch, in launch order."""
     g = gate
     record_invocation_start(g)
+    record_start(g, "preflight", "command", "not set", "not set")
+    preflight(g)
+    record_end(g, "preflight")
     record_start(g, "sweep", "opencode", "test/sweeper", "not set")
     assert run_sweep(g).returncode == 0
     record_end(g, "sweep")
@@ -421,7 +500,7 @@ def test_each_hunt_shard_is_its_own_row(gate) -> None:
         )
         assert result.returncode == 0, result.stdout + result.stderr
         record_end(g, f"hunt {shard}")
-    assert row_labels(g.metrics) == ["sweep", "hunt 1/2", "hunt 2/2"]
+    assert row_labels(g.metrics) == ["preflight", "sweep", "hunt 1/2", "hunt 2/2"]
     assert all(ns > 0 for ns in row_durations_ns(g.metrics).values())
 
 
@@ -429,14 +508,18 @@ def test_a_failed_launch_keeps_its_row(gate) -> None:
     """A launch that fails still has its start and end timestamps and its duration."""
     g = gate
     record_invocation_start(g)
+    record_start(g, "preflight", "command", "not set", "not set")
+    preflight(g)
+    record_end(g, "preflight")
     record_start(g, "sweep", "opencode", "test/sweeper", "not set")
     result = run_script(
         "run", "sweep", "--repo", str(g.repo), "--base", "HEAD", "--scratch", str(g.scratch),
         "--model", "test/sweeper", "--agent-cmd", 'printf "REVIEW-RAN: yes\\npartial\\n"; exit 7', env=g.env,
     )
-    assert result.returncode != 0, result.stdout + result.stderr
+    # 15 means the agent ran and failed; a phase refused before launch exits 13 and never launches.
+    assert result.returncode == 15, result.stdout + result.stderr
     record_end(g, "sweep")
-    assert row_labels(g.metrics) == ["sweep"]
+    assert row_labels(g.metrics) == ["preflight", "sweep"]
     durations = row_durations_ns(g.metrics)
     assert "sweep" in durations and durations["sweep"] >= 0
 
@@ -474,10 +557,13 @@ def test_an_artifact_reuse_launch_adds_no_row(gate) -> None:
     record_start(g, "preflight (re-gate)", "command", "not set", "not set")
     preflight(g)
     record_end(g, "preflight (re-gate)")
+    record_start(g, "sweep (re-gate)", "opencode", "test/sweeper", "not set")
     result = run_sweep(g, agent)
     assert result.returncode == 0, result.stdout + result.stderr
     assert any(line.startswith("reuse: hit") for line in result.stderr.splitlines()), result.stderr
+    record_drop(g, "sweep (re-gate)")
     assert marker.read_text().count("launch") == 3, "the reuse launch ran the agent again"
+    assert "sweep (re-gate)" not in row_labels(g.metrics), "the dropped reuse label is still a row"
     assert row_labels(g.metrics) == [
         "preflight", "sweep", "hunt", "arbitrate", "preflight (re-gate)"]
 
@@ -503,7 +589,7 @@ def test_the_totals_come_from_the_recorded_rows(gate) -> None:
 
 
 def test_the_composed_summary_holds_no_local_or_scratch_path(gate) -> None:
-    """The summary the record composes carries labels and figures only, never a path."""
+    """The summary composed from the record in the vendored template carries labels and figures only, never a path."""
     g = gate
     record_invocation_start(g)
     record_start(g, "preflight", "command", "not set", "not set")
@@ -513,11 +599,7 @@ def test_the_composed_summary_holds_no_local_or_scratch_path(gate) -> None:
     assert run_sweep(g).returncode == 0
     record_end(g, "sweep")
     record_invocation_end(g)
-    lines = ["Run metrics: adversarial-review-pipeline SKL-124 - converged", ""]
-    for kind, _, label, fields in parse_record(g.metrics):
-        if kind == "start" and label not in ("start",):
-            lines.append(f"| {label} | {fields[0]} | {fields[1]} | {fields[2]} |")
-    lines.append(f"Totals\n- Elapsed wall-clock: {_format(invocation_span_ns(g.metrics))}")
-    summary = "\n".join(lines)
+    summary = composed_summary(g)
+    assert not re.search(r"<[^>]+>", summary), f"the composed summary left a placeholder: {summary}"
     for path in (g.scratch, g.repo, g.tmp):
         assert str(path) not in summary, f"the summary carries a local path: {path}"
