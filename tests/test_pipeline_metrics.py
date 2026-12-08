@@ -78,9 +78,9 @@ def test_the_session_driving_the_gate_records_every_row() -> None:
 
 def test_the_record_lives_in_one_metrics_file_per_gate_pass_in_the_session_scratch() -> None:
     assert (
-        "The record lives in one metrics file per gate pass in the session's scratch directory "
-        "(`references/runtimes.md`, Scratch files), so a second gate pass in the same session "
-        "starts a clean record."
+        "The record lives in one metrics file per gate pass at the root of the session's scratch "
+        "directory (`references/runtimes.md`, Scratch files), never in a gate pass's per-pass "
+        "`--scratch` subdirectory, so a second gate pass in the same session starts a clean record."
     ) in section()
     assert (
         "Name the file per pass, for example `metrics.<n>` where `<n>` is the next unused number, "
@@ -354,13 +354,16 @@ def run_script(*args: str, env: dict[str, str], timeout: int = 120) -> subproces
 
 @pytest.fixture
 def gate(tmp_path):
-    """A throwaway repository, the session scratch directory, and the metrics file beside it."""
+    """A throwaway repository, the session scratch directory with its per-pass subdirectory,
+    and the metrics file at the session scratch root, outside the --scratch every call passes."""
     env = deterministic_env(tmp_path)
     repo = make_repo(tmp_path, env)
-    scratch = tmp_path / "session-scratch"
-    scratch.mkdir()
+    session_scratch = tmp_path / "session-scratch"
+    scratch = session_scratch / "gate.1"
+    scratch.mkdir(parents=True)
     return SimpleNamespace(
-        repo=repo, scratch=scratch, env=env, tmp=tmp_path, metrics=scratch / "gate-metrics.txt",
+        repo=repo, scratch=scratch, session_scratch=session_scratch, env=env, tmp=tmp_path,
+        metrics=session_scratch / "gate-metrics.txt",
     )
 
 
@@ -935,8 +938,8 @@ def test_a_second_gate_pass_in_the_same_session_starts_a_clean_record(gate) -> N
     """Per-pass metrics files: the second pass records its own rows and span, never the first pass's."""
     g = gate
     second = SimpleNamespace(
-        repo=g.repo, scratch=g.scratch, env=g.env, tmp=g.tmp,
-        metrics=g.scratch / "gate-metrics-2.txt",
+        repo=g.repo, scratch=g.scratch, session_scratch=g.session_scratch, env=g.env, tmp=g.tmp,
+        metrics=g.session_scratch / "gate-metrics-2.txt",
     )
     record_invocation_start(g)
     record_start(g, "preflight", "command", "not set", "not set")

@@ -90,7 +90,8 @@ Common inputs:
   A `--spec` naming a missing file is an error; only omitting it gives the "judge scope from the diff alone" fallback.
 - `--test-cmd`: `profile.project.test_command`; `--test-dir` when the suite must run from a subdirectory; the preflight runs it only when `--full-suite` is `on`.
 - `--full-suite on|off`: the full-suite option, read by `preflight` only (Phase 0 below).
-- `--scratch <dir>`: the absolute path of the session's scratch directory (`references/runtimes.md`, Scratch files), passed to every command so the dossiers and throwaway checkouts stay in it; the script gives each run its own directory inside it and hands the session directory to the phase agent as `ADVERSARIAL_SESSION_SCRATCH`.
+- `--scratch <dir>`: the absolute path of the scratch directory for this gate pass, passed to every command so the dossiers and throwaway checkouts stay in it; the script gives each run its own directory inside it and hands the directory to the phase agent as `ADVERSARIAL_SESSION_SCRATCH`.
+  The gate pass makes it a per-pass subdirectory of the session's scratch directory (`references/runtimes.md`, Scratch files), never the session directory itself, so the phase agents never see the directory holding the metrics file (Metrics, below).
   Never pass the profile's base directory; omitted, the script creates a standalone directory per invocation, so two commands no longer share one.
   The script keeps its own run state (accepted phases, logs, stamps) under the repository's git dir (`git rev-parse --git-path adversarial-pipeline`), keyed by base and head: that is the script's state, not a session scratch artifact.
 - `--model ID` (`ADVERSARIAL_MODEL`), `--probe-cmd TEMPLATE` (`ADVERSARIAL_PROBE_CMD`), `--probe-timeout SECONDS` and `--timeout SECONDS`: the model id the phase was given (printed as a label in which anything outside letters, digits and `.` `_` `/` `:` `@` `#` `+` `~` `,` `[` `]` `-` becomes `_`, and rejected only when it contains control characters), the optional availability check and the phase deadline.
@@ -107,9 +108,9 @@ Launching a phase depends on the profile agent's `runtime`:
   Never default to `-s danger-full-access`; see the hunt phase for when it is allowed.
   For `runtime: opencode`, run it non-interactively with the agent's model and a short instruction to read `{prompt_file}` with its file tools and output only the report.
 - A subagent runtime (`claude-code`, or the runtime you are in): run `dossier <phase> --scratch "$scratch"` for every phase.
-  It creates the phase's throwaway detached checkout of the head first, then writes the dossier, prints the dossier's path on stdout, and the checkout's path and the session scratch directory's path on stderr as `CHECKOUT: <path>` and `SESSION-SCRATCH: <path>`; the dossier carries the base on a `BASE: <ref> <base SHA>` line, but names those two directories only through `ADVERSARIAL_CHECKOUT` and `ADVERSARIAL_SESSION_SCRATCH`.
+  It creates the phase's throwaway detached checkout of the head first, then writes the dossier, prints the dossier's path on stdout, and the checkout's path and the `--scratch` directory's path on stderr as `CHECKOUT: <path>` and `SESSION-SCRATCH: <path>`; the dossier carries the base on a `BASE: <ref> <base SHA>` line, but names those two directories only through `ADVERSARIAL_CHECKOUT` and `ADVERSARIAL_SESSION_SCRATCH`.
   If the dossier cannot be written, the command removes that checkout itself before it exits.
-  Spawn a clean, neutral subagent (its whole brief is the dossier) with the agent's model, tell it to read the dossier and work only in that checkout, give it the checkout's path and the session scratch directory's path, and save its final report to the phase's artifact path (`paths` prints them).
+  Spawn a clean, neutral subagent (its whole brief is the dossier) with the agent's model, tell it to read the dossier and work only in that checkout, give it the checkout's path and the `SESSION-SCRATCH:` path the dossier printed, and save its final report to the phase's artifact path (`paths` prints them).
   The sweep and the arbiter treat the checkout as read-only; only the hunter mutates its own.
   Then run `record <phase>` with the same `--base`, `--spec` and `--no-sweep` as the dossier (for a hunt, also the same `--shard`, or no `--shard` with `ADVERSARIAL_SHARD` unset when the dossier recorded `shard=none`; for arbitration, also the arbiter's `--model` and `--agent`, see "Arbiter identity and retained rounds"); it reads the script's own run state, not a scratch directory.
   It accepts the report only if it is non-empty, newer than the dossier, starts with `REVIEW-RAN: yes`, its inputs still match the dossier's, and the tripwire saw no change to the primary checkout since the dossier was written.
@@ -169,9 +170,13 @@ Set these once, in the consumer repository, before Phase 0:
 ```bash
 PIPELINE="<skill dir>/scripts/run-adversarial-pipeline.sh"   # absolute path the runtime loaded this skill from
 BASE="origin/<profile.git.integration_branch>"              # after: git fetch origin <profile.git.integration_branch>
-scratch="<the path the Scratch files one-liner in references/runtimes.md printed>"  # this session's one directory
+session_scratch="<the path the Scratch files one-liner in references/runtimes.md printed>"  # this session's one directory
+scratch="$session_scratch/gate.<n>"                         # this gate pass's subdirectory, the --scratch every command below gets
+mkdir -p "$scratch"
 SPEC="$scratch/spec.md"                                      # the story text and acceptance criteria, written first
 ```
+
+The metrics file lives in `$session_scratch`, never in `$scratch` (Metrics, below).
 
 ```bash
 "$PIPELINE" preflight --base "$BASE" --full-suite "<on or off>" --test-cmd "<profile.project.test_command>" --spec "$SPEC" --scratch "$scratch"
@@ -393,7 +398,7 @@ Recording is always on; the gate has no metrics switch.
 [references/metrics.md](references/metrics.md) defines what is collected, the summary template, and each label; this section binds it to the gate and does not restate it.
 
 - **Recorder:** The session driving the gate records every row; the helper script receives no runtime, effort or usage figures and cannot see a subagent launch.
-- **Location:** The record lives in one metrics file per gate pass in the session's scratch directory (`references/runtimes.md`, Scratch files), so a second gate pass in the same session starts a clean record.
+- **Location:** The record lives in one metrics file per gate pass at the root of the session's scratch directory (`references/runtimes.md`, Scratch files), never in a gate pass's per-pass `--scratch` subdirectory, so a second gate pass in the same session starts a clean record.
   Name the file per pass, for example `metrics.<n>` where `<n>` is the next unused number, or a fresh file from `mktemp '<session scratch>/metrics.XXXXXX'`, so a second pass never appends to the first pass's record.
   The metrics file is never named in any brief and appears in no phase brief or dossier.
   The gate pass gives every pipeline command a per-pass subdirectory of the session scratch as its `--scratch`, so the phase agents receive only that subdirectory and never the directory holding the metrics file (`references/metrics.md`, Independence).
