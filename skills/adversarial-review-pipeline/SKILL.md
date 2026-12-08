@@ -421,7 +421,7 @@ Which parts of the diff were attacked and stood up, plus an explicit statement o
   
   
   
-  
+  Judge freshness at the nanosecond resolution the stamps carry, never at whole seconds: `python3 -c 'import os,sys; p,s=sys.argv[1],sys.argv[2]; a,b=s.split("."); print("fresh" if os.path.exists(p) and os.stat(p).st_mtime_ns >= int(a)*10**9+int(b) else "stale")' '<agent log>' '<row start stamp>'`, which prints `fresh` or `stale`, where `<row start stamp>` is the timestamp of the row's `start` line in the metrics file.
   
   
   
