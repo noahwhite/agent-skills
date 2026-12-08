@@ -165,13 +165,24 @@ def test_the_non_launch_rule_keys_on_the_launch_signal_not_the_exit_code() -> No
         "A `run <phase>` launch launched nothing when it exits 0 on the phase's own `reuse:` line "
         "(the first `reuse:` line the script writes on stderr, also kept in the run's "
         "`<phase>.reuse-line`) reading `reuse: hit <identity> from run <dir>`, or when it exits "
-        "non-zero and the phase's agent log is absent."
+        "non-zero and the phase has no fresh agent log."
     ) in section()
     assert (
         "The agent log is the run directory's `<phase>-agent.err`, `hunt.<k>-agent.err` for shard "
-        "k: the script creates it when the agent command starts, removes stale logs at the start "
-        "of every attempt and on a reuse hit, and keeps it through any failure, so its absence - "
-        "never an exit code - is the signal that no agent ran"
+        "k: the script creates it when the agent command starts and keeps it through any failure"
+    ) in section()
+    assert (
+        "the log is fresh when its modification time is at or after the row's start timestamp, "
+        "and a launch whose log is absent or stale launched nothing"
+    ) in section()
+    assert (
+        "a refusal before the launch can leave an earlier attempt's log standing, so freshness - "
+        "not presence - is the signal"
+    ) in section()
+    assert (
+        "Neither signal is an exit code: the script reuses exit codes for post-launch failures "
+        "too, a changed predecessor input, a primary-checkout tripwire and a status-file failure "
+        "among them."
     ) in section()
     assert (
         "The reuse signal applies only to `run sweep` and `run hunt` without `--shard`, the only "
@@ -197,6 +208,10 @@ def test_a_row_label_names_the_seat_or_step_and_holds_no_quote() -> None:
     assert (
         "A row label names the seat or step the launch filled, such as `preflight`, `sweep`, "
         "`hunt 1/2` or `preflight (re-gate)`, and holds no quote."
+    ) in section()
+    assert (
+        "The runtime, model and effort values the record commands interpolate carry the same "
+        "constraints: no tab, no newline, no quote."
     ) in section()
 
 
@@ -383,11 +398,11 @@ def record_invocation_end(g) -> None:
 
 
 def agent_log(g, key: str) -> Path:
-    """The phase's agent stderr log in this run's directory: the documented launch signal.
+    """The phase's agent stderr log in this run's directory.
 
-    The script creates <key>-agent.err when the agent command starts, removes stale logs at the
-    start of every attempt and on a reuse hit, and keeps it through any failure, so a non-zero
-    launch whose log is absent launched nothing.
+    The script creates <key>-agent.err when the agent command starts and keeps it through any
+    failure, but a refusal before the launch can leave an earlier attempt's log standing, so the
+    log's presence alone is not the launch signal; pair it with its freshness.
     """
     listed = run_script("paths", "--repo", str(g.repo), "--base", "HEAD", env=g.env)
     assert listed.returncode == 0, listed.stdout + listed.stderr
@@ -396,17 +411,32 @@ def agent_log(g, key: str) -> Path:
     return Path(run) / f"{key}-agent.err"
 
 
+def agent_log_fresh(g, key: str, label: str) -> bool:
+    """The documented freshness signal: the phase's agent log exists and its modification time
+    is at or after the row's recorded start timestamp, so an earlier attempt's log is stale."""
+    log = agent_log(g, key)
+    if not log.exists():
+        return False
+    starts = [
+        _nanoseconds(stamp)
+        for kind, stamp, row_label, _ in parse_record(g.metrics)
+        if kind == "start" and row_label == label
+    ]
+    return bool(starts) and log.stat().st_mtime_ns >= max(starts)
+
+
 def record_after_launch(g, label: str, result: subprocess.CompletedProcess, key: str) -> None:
     """The documented non-launch rule applied to a `run` launch: the end line, or a drop.
 
     The launch dropped when it exited 0 on the phase's own reuse hit line, or exited non-zero
-    with the phase's agent log absent; every other launch keeps its row.
+    without a fresh agent log - absent, or an earlier attempt's stale leftover; every other
+    launch keeps its row.
     """
     reuse_lines = [line for line in result.stderr.splitlines() if line.startswith("reuse:")]
     hit = bool(reuse_lines) and re.fullmatch(r"reuse: hit \S+ from run \S+", reuse_lines[0])
     if result.returncode == 0 and hit:
         record_drop(g, label)
-    elif result.returncode != 0 and not agent_log(g, key).exists():
+    elif result.returncode != 0 and not agent_log_fresh(g, key, label):
         record_drop(g, label)
     else:
         record_end(g, label)
@@ -728,6 +758,69 @@ def test_a_usage_error_before_the_launch_drops_its_row(gate) -> None:
     record_after_launch(g, "sweep", result, "sweep")
     assert row_labels(g.metrics) == []
     assert "sweep" not in row_durations_ns(g.metrics)
+
+
+def test_a_stale_agent_log_does_not_keep_a_usage_refused_row(gate) -> None:
+    """A usage refusal (exit 2) after an earlier failed attempt: the earlier attempt's agent log
+    predates the row's start timestamp, is stale, and the refusal still drops."""
+    g = gate
+    record_invocation_start(g)
+    record_start(g, "preflight", "command", "not set", "not set")
+    preflight(g)
+    record_end(g, "preflight")
+    record_start(g, "sweep", "opencode", "test/sweeper", "not set")
+    first = run_script(
+        "run", "sweep", "--repo", str(g.repo), "--base", "HEAD", "--scratch", str(g.scratch),
+        "--model", "test/sweeper", "--agent-cmd", 'printf "REVIEW-RAN: yes\\npartial\\n"; exit 7', env=g.env,
+    )
+    assert first.returncode == 15, first.stdout + first.stderr
+    record_after_launch(g, "sweep", first, "sweep")
+    assert agent_log(g, "sweep").exists(), "the earlier attempt left no agent log to go stale"
+    record_start(g, "sweep (retry)", "opencode", "test/sweeper", "not set")
+    refused = run_script(
+        "run", "sweep", "--repo", str(g.repo), "--base", "HEAD", "--scratch", str(g.scratch),
+        "--model", "test/sweeper", env=g.env,
+    )
+    assert refused.returncode == 2, refused.stdout + refused.stderr
+    record_after_launch(g, "sweep (retry)", refused, "sweep")
+    assert row_labels(g.metrics) == ["preflight", "sweep"]
+    assert "sweep (retry)" not in row_durations_ns(g.metrics)
+
+
+def test_a_stale_agent_log_does_not_keep_a_predecessor_refused_row(gate) -> None:
+    """require_predecessors refuses a re-launched sweep (exit 13) after a failed preflight re-run
+    while the earlier attempt's agent log is still in the run directory: the log is stale, so the
+    refusal drops."""
+    g = gate
+    record_invocation_start(g)
+    record_start(g, "preflight", "command", "not set", "not set")
+    preflight(g)
+    record_end(g, "preflight")
+    record_start(g, "sweep", "opencode", "test/sweeper", "not set")
+    first = run_script(
+        "run", "sweep", "--repo", str(g.repo), "--base", "HEAD", "--scratch", str(g.scratch),
+        "--model", "test/sweeper", "--agent-cmd", 'printf "REVIEW-RAN: yes\\npartial\\n"; exit 7', env=g.env,
+    )
+    assert first.returncode == 15, first.stdout + first.stderr
+    record_after_launch(g, "sweep", first, "sweep")
+    assert agent_log(g, "sweep").exists(), "the earlier attempt left no agent log to go stale"
+    # A failed preflight re-run discards the preflight acceptance and the sweep's artifacts, but
+    # not the sweep's agent log; the re-launched sweep is then refused for want of its predecessor.
+    (g.repo / "tracked.txt").write_text("dirty\n")
+    dirty = run_script(
+        "preflight", "--repo", str(g.repo), "--base", "HEAD", "--full-suite", "off",
+        "--scratch", str(g.scratch), env=g.env,
+    )
+    assert dirty.returncode != 0, dirty.stdout + dirty.stderr
+    record_start(g, "sweep (retry)", "opencode", "test/sweeper", "not set")
+    refused = run_script(
+        "run", "sweep", "--repo", str(g.repo), "--base", "HEAD", "--scratch", str(g.scratch),
+        "--model", "test/sweeper", "--agent-cmd", QUIET_SWEEP_AGENT, env=g.env,
+    )
+    assert refused.returncode == 13, refused.stdout + refused.stderr
+    record_after_launch(g, "sweep (retry)", refused, "sweep")
+    assert row_labels(g.metrics) == ["preflight", "sweep"]
+    assert "sweep (retry)" not in row_durations_ns(g.metrics)
 
 
 def test_an_artifact_reuse_launch_adds_no_row(gate) -> None:
