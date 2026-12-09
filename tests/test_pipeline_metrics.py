@@ -218,7 +218,7 @@ def test_the_end_stamp_is_taken_before_the_launch_is_classified() -> None:
     ) in section()
     assert (
         "Its `end` line then writes the held stamp with the recovery folded into the command, "
-        "stamp=$(cat '<session scratch>/end-stamp' 2>/dev/null); [ -n \"$stamp\" ] || "
+        "`stamp=$(cat '<session scratch>/end-stamp' 2>/dev/null); [ -n \"$stamp\" ] || "
         "stamp=$(python3 -c 'import time; n=time.time_ns(); "
         "print(f\"{n//10**9}.{n%10**9:09d}\")'); "
         "printf 'end %s %s\\t%s\\t%s\\n' \"$stamp\" '<row label>' "
