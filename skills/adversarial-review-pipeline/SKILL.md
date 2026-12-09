@@ -410,6 +410,8 @@ Recording is always on; the gate has no metrics switch.
   The fix step done by the implementing agent itself is not a launch and has no row.
 - **Timing:** Each row's duration is the wall-clock time taken immediately before and after its launch, for command and subagent launches alike.
   Take the start timestamp with a command immediately before the launch and the end timestamp when the launch completes, and record both in the metrics file with the row's label.
+  The end timestamp is taken by the session's first command on the launch's completion signal; the end stamp is itself a command, so there is always a command at the signal.
+  The interval therefore includes the session's wake-up latency between the child finishing and that command; this is accepted and is not an error in the row.
   A command launch completes when the command returns.
   A subagent launch completes at its completion signal - the terminal completion or failure notification, or the written report artifact - because a subagent launch returns at dispatch on the runtimes that launch subagents in the background (`references/runtimes.md`): a launch that returns "Async agent launched" has not completed, the end timestamp is not taken at dispatch, and the row stays open until the completion signal arrives.
   The launch completes at the first terminal completion or failure notification to arrive; the report artifact is the completion signal only on a runtime that delivers no notification to the spawner, and the report counts as written when its `REVIEW-RAN:` first line is there.
