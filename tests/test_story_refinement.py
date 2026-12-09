@@ -2972,7 +2972,12 @@ GUARD_LIST_PHRASES = (
     (1, "not only checks on the files the story edits"),
     (1, "test modules that scan tracked files, linters, schema or spec validators, and leak or spelling scanners"),
     (1, "discovers them from that repository's ci configuration and test suite"),
+    (1, "classes each guard by reading: a guard that executes test code, smoke checks included, is a test guard; "
+        "every other guard is a non-test guard"),
     (1, "the refinement note records each guard, the command that runs it, and the discovery source"),
+    (1, "the refinement note records each test guard as read, not run, with any limit reading could not settle"),
+    (1, "the reading judges each test guard against the output the story commits: "
+        "the tracked files and committed output its acceptance criteria add or change"),
     (1, "the guard list is part of the story surface every voter receives"),
     (1, "the refined acceptance criteria require every added or changed tracked file the story commits to pass every "
         "guard on the guard list"),
@@ -2985,6 +2990,22 @@ def test_guards_section_requires_the_guard_list(item: int, phrase: str) -> None:
     assert phrase in guard_items()[item]
 
 
+def test_guard_reference_intro_forbids_running_any_test() -> None:
+    """AC3: no refinement participant runs or triggers any test, smoke checks included; a test guard is read, never run; every voter and product-owner brief carries that statement whether or not the check ran."""
+    intro = guard_items()[0]
+    assert "no participant runs or triggers any test, smoke checks included: a test guard is read, never run" in intro
+    assert "every voter and product-owner brief carries that statement under the launch rule in [roles](../skill.md#roles), whether or not this check ran" in intro
+
+
+def test_roles_launch_rule_states_the_no_test_statement() -> None:
+    """AC3: the shared role-launch rule states the no-test statement, so every voter and product-owner brief carries it whether or not the guard check ran."""
+    roles = flat(section(SKILL.read_text(), "Roles"))
+    assert (
+        "from its profile entry; every brief states that no participant runs or triggers any test, "
+        "smoke checks included: a test guard is read, never run"
+    ) in roles
+
+
 def test_step_one_runs_the_guard_check_after_the_probe_and_before_any_voter() -> None:
     """AC1: the guard list exists before the voters launch, so it reaches the story surface they receive."""
     probe = step_one_item_index("Run the tracker-write preflight before any voter launches")
@@ -2995,11 +3016,15 @@ def test_step_one_runs_the_guard_check_after_the_probe_and_before_any_voter() ->
 
 
 def test_step_one_voter_brief_carries_the_guard_list() -> None:
-    """AC1: the voter launch brief, which lists everything a voter receives, includes the guard list."""
+    """AC1, AC3: the voter launch brief lists everything a voter receives, including the guard list and the no-test statement."""
     launch = flat(process_item("Step 1: Independent refinement", "Launch the three engineers in separate contexts"))
     assert (
         "give each voter only its own profile entry, the story, the guard list from "
         "[references/repository-guards.md](references/repository-guards.md) when that check ran,"
+    ) in launch
+    assert (
+        "the statement from that reference, whether or not that check ran, that no participant runs or triggers "
+        "any test, smoke checks included"
     ) in launch
 
 
@@ -3015,22 +3040,22 @@ PRODUCIBLE_OUTPUT_PHRASES = (
     "otherwise a representative sample produced the same way",
     "places the output at its intended path in a throwaway checkout",
     "stages it there so guards that enumerate tracked files see it",
-    "every guard runs twice, once with the output staged and not yet committed and once after the output is "
-    "committed there, so a guard that reads the staged set, the index or committed content sees it; a guard passes "
-    "only when both runs pass",
+    "every non-test guard runs twice, once with the output staged and not yet committed and once after the output "
+    "is committed there, so a guard that reads the staged set, the index or committed content sees it; a non-test "
+    "guard passes only when both runs pass",
     "a run passes only when the guard exits zero and reports no finding",
-    "runs every guard on the guard list against it from that checkout, leaving the primary checkout unchanged",
+    "runs every non-test guard on the guard list against it from that checkout, leaving the primary checkout unchanged",
     "the throwaway checkout is a disposable clone of the repository under refinement with its own object store, "
     "never a worktree that shares one, at the revision the story's work starts from; it sits in the session's "
     "scratch directory, and the whole clone is removed after the check",
-    "for each guard, the command, the exit status and the result of each run, "
+    "for each non-test guard, the command, the exit status and the result of each run, "
     "and for a sample its provenance and coverage limits",
 )
 
 
 @pytest.mark.parametrize("phrase", PRODUCIBLE_OUTPUT_PHRASES)
-def test_guards_section_runs_producible_output_through_every_guard(phrase: str) -> None:
-    """AC2: producible generated or frozen output is staged in a throwaway checkout and run through every guard."""
+def test_guards_section_runs_producible_output_through_every_non_test_guard(phrase: str) -> None:
+    """AC2, AC5: producible generated or frozen output is staged in a throwaway checkout and run through every non-test guard; test guards are read, not run."""
     assert phrase in guard_items()[2]
 
 
@@ -3051,29 +3076,41 @@ def test_guards_section_covers_output_not_producible_before_implementation(phras
 
 
 REJECTION_PHRASES = (
-    "when a guard rejects output checked under item 2, the refined acceptance criteria state the resolution",
+    "when a non-test guard rejects output checked under item 2, the refined acceptance criteria state the resolution",
     "an exemption the story adds, scoped to its own files; a normalization; an encoding; "
     "or an amendment to the criterion that forbade one of these",
     "the resolved output is re-run through the rejecting guard and passes",
-    "and through every other guard on the guard list, which pass too",
+    "and through every other non-test guard on the guard list, which pass too",
     "the refinement note records the rejection, the resolution and the passing re-run",
+    "when reading shows a test guard would reject the output, the refined acceptance criteria name that test and its resolution",
+    "chosen from the kinds this item lists or, when the story deliberately changes the behaviour the test pins, an update to the test",
+    "the resolution is checked by reading, and one that does not clear the rejection stops the ceremony under item 5 as today",
+    "the refinement note records the test rejection, its resolution and the reading that clears it",
 )
 
 
 @pytest.mark.parametrize("phrase", REJECTION_PHRASES)
-def test_guards_section_resolves_a_rejection_with_a_passing_re_run(phrase: str) -> None:
-    """AC4: a rejection ends in a stated resolution and a passing re-run, recorded in the refinement note."""
+def test_guards_section_states_a_rejection_and_its_resolution(phrase: str) -> None:
+    """AC4: a non-test rejection ends in a stated resolution and a passing re-run; a test rejection is named with its resolution, checked by reading; both are recorded."""
     assert phrase in guard_items()[4]
 
 
 def test_guards_section_stops_on_an_unrunnable_guard_or_a_surviving_rejection() -> None:
-    """AC5: a guard that cannot run, or a rejection the resolution does not clear, stops the ceremony."""
+    """AC2, AC5: a non-test guard that cannot run, or a rejection the resolution does not clear, stops the ceremony; an unrun test guard never does."""
     assert (
-        "when a guard on the guard list cannot be run, or the resolved output still fails any guard on the guard list, "
-        "the facilitator stops and reports `needs input` to the owner naming the guard, its command and its result"
+        "when a non-test guard on the guard list cannot be run, or the resolved output still fails any non-test guard "
+        "on the guard list, or a test rejection's resolution does not clear the rejection under reading, the facilitator "
+        "stops and reports `needs input` to the owner naming the guard, its command and its result"
     ) in guard_items()[5]
+    assert "an unrun test guard is never such a stop" in guard_items()[5]
+    # AC2 (review of record finding 3): the reference states the hold half too, not only the stop half.
+    assert 'never holds the "checked against the implementation" definition of ready box' in guard_items()[5]
+    assert 'an unrun test guard is never such a stop, and never holds' in guard_items()[5]
     stop = bullet(step(SKILL.read_text(), "Step 1: Independent refinement"), "Stop")
-    assert "a guard on the guard list cannot be run or still rejects the resolved output" in stop
+    assert (
+        "a non-test guard on the guard list cannot be run or still rejects the resolved output, "
+        "or a test rejection's resolution does not clear the rejection under reading"
+    ) in stop
 
 
 @pytest.mark.parametrize(
@@ -3086,10 +3123,11 @@ def test_guards_section_stops_on_an_unrunnable_guard_or_a_surviving_rejection() 
         "its estimate voters launch, and its guard list is part of the story surface those voters receive",
         "a story whose acceptance criteria changed after an earlier check gets the check against its final acceptance "
         "criteria before the po decides",
+        "the test-guard rule applies unchanged to an accept round, a refreshed check and a split sibling",
     ],
 )
 def test_guards_section_refreshes_the_check_against_the_final_criteria(phrase: str) -> None:
-    """AC5: the check covers the story's final acceptance criteria, amendments and split siblings included."""
+    """AC5: the check covers the story's final acceptance criteria, amendments and split siblings included; the test-guard rule applies to each."""
     assert phrase in guard_items()[6]
 
 
@@ -3102,12 +3140,13 @@ def test_guards_section_keeps_secrets_out_of_guard_evidence() -> None:
 
 
 def test_records_carry_the_guard_evidence() -> None:
-    """AC1, AC2, AC4: the Records contract carries every guard field the refinement note records."""
+    """AC1, AC2, AC4: the Records contract carries every guard field the refinement note records, test guards read-not-run included."""
     assert (
         "when the [references/repository-guards.md](references/repository-guards.md) check ran, the refinement comment also records the guard "
-        "list with each guard's command and discovery source; for each guard run, its command, exit status and "
-        "result; each sample's provenance and coverage limits; and each rejection with its resolution and passing "
-        "re-run, with no secrets under item 7 of [references/repository-guards.md](references/repository-guards.md)"
+        "list with each guard's command and discovery source; for each non-test guard run, its command, exit status and "
+        "result; each test guard as read, not run, with any limit reading could not settle; each sample's provenance and "
+        "coverage limits; and each rejection with its resolution, the passing re-run for a non-test guard or the reading "
+        "that clears it for a test guard, with no secrets under item 7 of [references/repository-guards.md](references/repository-guards.md)"
     ) in flat(section(SKILL.read_text(), "Records"))
 
 
@@ -3117,22 +3156,38 @@ DOR_GUARD_PHRASES = (
     "while the guard list is missing",
     "the check did not run against the story's final acceptance criteria",
     "output was classed under item 3 without the evidence item 3 requires",
-    "producible output under item 2 of [references/repository-guards.md](references/repository-guards.md) was not run",
-    "a guard could not be run",
-    "or a guard rejection lacks a resolution with a passing re-run",
+    "producible output under item 2 of [references/repository-guards.md](references/repository-guards.md) was not run through every non-test guard on the guard list",
+    "a non-test guard could not be run",
+    "a non-test guard rejection lacks a resolution with a passing re-run",
+    "or a test rejection lacks a resolution that reading clears",
 )
 
 
 @pytest.mark.parametrize("phrase", DOR_GUARD_PHRASES)
 def test_triage_holds_the_implementation_check_box_on_the_guard_check(phrase: str) -> None:
-    """AC5: the implementation-check DoR box stays unticked until the guard check is complete."""
+    """AC2, AC5: the implementation-check DoR box stays unticked until the non-test guard check is complete; an unrun test guard alone never holds it."""
     assert phrase in dor_guard_bullet()
+
+
+def test_stop_and_dor_bullets_never_stop_or_hold_on_an_unrun_test_guard() -> None:
+    """AC2: the negative half is a contract, not luck: neither the Step 1 Stop bullet nor the Triage section may mention a test guard, spaced or hyphenated, only with the non-test qualifier; a regex cannot block paraphrases."""
+    stop = bullet(step(SKILL.read_text(), "Step 1: Independent refinement"), "Stop")
+    triage = flat(section(SKILL.read_text(), "Triage"))
+    for text in (stop, triage):
+        assert not re.search(r"(?<!non-)\btest[\s-]+guard", text), text
+
+
+def test_guard_reference_links_to_skill_sections_keep_their_case() -> None:
+    """flat() lowercases both sides, so the reference's links into SKILL.md sections are pinned against the raw text."""
+    raw = GUARDS_REFERENCE.read_text()
+    assert "[Roles](../SKILL.md#roles)" in raw
+    assert "[Split rule](../SKILL.md#split-rule)" in raw
 
 
 def test_guard_phrase_pins_keep_their_count() -> None:
     """Dropping a pinned phrase from a parametrize list fails here instead of silently shrinking the suite."""
     assert [len(GUARD_LIST_PHRASES), len(PRODUCIBLE_OUTPUT_PHRASES), len(NOT_PRODUCIBLE_PHRASES),
-            len(REJECTION_PHRASES), len(DOR_GUARD_PHRASES)] == [8, 9, 3, 5, 7]
+            len(REJECTION_PHRASES), len(DOR_GUARD_PHRASES)] == [11, 9, 3, 9, 8]
 
 
 @pytest.mark.parametrize(
@@ -4844,7 +4899,7 @@ def test_voter_brief_carries_the_selected_exemplar_beside_the_type_content() -> 
     """SKL-238 C3."""
     launch = flat(process_item(STEP_ONE, "Launch the three engineers"))
     for phrase in (
-        "the guard list from [references/repository-guards.md](references/repository-guards.md) when that check ran, the selected exemplar when "
+        "the guard list from [references/repository-guards.md](references/repository-guards.md) when that check ran, the statement from that reference, whether or not that check ran, that no participant runs or triggers any test, smoke checks included, the selected exemplar when "
         "item 4 selected one, and the session's scratch directory",
         "the selected exemplar sits beside, and never replaces, that content",
         "the same exemplar key and the body of its `capstone` comment, byte-identical across the three voters and "
