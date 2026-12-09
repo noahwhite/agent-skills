@@ -7,7 +7,7 @@ The facilitator runs this check in Step 1, after the tracker-write preflight and
 A [Short path](../SKILL.md#short-path) ending skips this check.
 The guards and their commands come from the repository under refinement; this skill names guard kinds only.
 No participant runs or triggers any test, smoke checks included: a test guard is read, never run.
-Every voter and product-owner brief carries that statement when the check ran.
+Every voter and product-owner brief carries that statement under the launch rule in [Roles](../SKILL.md#roles), whether or not this check ran.
 
 1. **Guard list.** The facilitator lists the guards of the repository under refinement that every added or changed tracked file must pass, not only checks on the files the story edits: test modules that scan tracked files, linters, schema or spec validators, and leak or spelling scanners.
    It discovers them from that repository's CI configuration and test suite.

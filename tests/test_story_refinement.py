@@ -2989,10 +2989,19 @@ def test_guards_section_requires_the_guard_list(item: int, phrase: str) -> None:
 
 
 def test_guard_reference_intro_forbids_running_any_test() -> None:
-    """AC3: no refinement participant runs or triggers any test, smoke checks included; a test guard is read, never run; every voter and product-owner brief carries that statement when the check ran."""
+    """AC3: no refinement participant runs or triggers any test, smoke checks included; a test guard is read, never run; every voter and product-owner brief carries that statement whether or not the check ran."""
     intro = guard_items()[0]
     assert "no participant runs or triggers any test, smoke checks included: a test guard is read, never run" in intro
-    assert "every voter and product-owner brief carries that statement when the check ran" in intro
+    assert "every voter and product-owner brief carries that statement under the launch rule in [roles](../skill.md#roles), whether or not this check ran" in intro
+
+
+def test_roles_launch_rule_states_the_no_test_statement() -> None:
+    """AC3: the shared role-launch rule states the no-test statement, so every voter and product-owner brief carries it whether or not the guard check ran."""
+    roles = flat(section(SKILL.read_text(), "Roles"))
+    assert (
+        "from its profile entry; every brief states that no participant runs or triggers any test, "
+        "smoke checks included: a test guard is read, never run"
+    ) in roles
 
 
 def test_step_one_runs_the_guard_check_after_the_probe_and_before_any_voter() -> None:
@@ -3042,7 +3051,7 @@ PRODUCIBLE_OUTPUT_PHRASES = (
 
 
 @pytest.mark.parametrize("phrase", PRODUCIBLE_OUTPUT_PHRASES)
-def test_guards_section_runs_producible_output_through_every_guard(phrase: str) -> None:
+def test_guards_section_runs_producible_output_through_every_non_test_guard(phrase: str) -> None:
     """AC2, AC5: producible generated or frozen output is staged in a throwaway checkout and run through every non-test guard; test guards are read, not run."""
     assert phrase in guard_items()[2]
 
@@ -3077,7 +3086,7 @@ REJECTION_PHRASES = (
 
 
 @pytest.mark.parametrize("phrase", REJECTION_PHRASES)
-def test_guards_section_resolves_a_rejection_with_a_passing_re_run(phrase: str) -> None:
+def test_guards_section_states_a_rejection_and_its_resolution(phrase: str) -> None:
     """AC4: a non-test rejection ends in a stated resolution and a passing re-run; a test rejection is named with its resolution, checked by reading; both are recorded."""
     assert phrase in guard_items()[4]
 
@@ -3151,6 +3160,13 @@ DOR_GUARD_PHRASES = (
 def test_triage_holds_the_implementation_check_box_on_the_guard_check(phrase: str) -> None:
     """AC2, AC5: the implementation-check DoR box stays unticked until the non-test guard check is complete; an unrun test guard alone never holds it."""
     assert phrase in dor_guard_bullet()
+
+
+def test_stop_and_dor_bullets_never_stop_or_hold_on_an_unrun_test_guard() -> None:
+    """AC2: the negative half is a contract, not luck: neither the Step 1 Stop bullet nor the implementation-check DoR bullet stops the ceremony or holds the box on an unrun test guard."""
+    stop = bullet(step(SKILL.read_text(), "Step 1: Independent refinement"), "Stop")
+    for text in (stop, dor_guard_bullet()):
+        assert not re.search(r"(?<!non-)test guard (could not|cannot) be", text), text
 
 
 def test_guard_phrase_pins_keep_their_count() -> None:
