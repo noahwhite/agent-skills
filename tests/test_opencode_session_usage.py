@@ -362,7 +362,7 @@ def opencode_run_roles() -> list[dict]:
 
 def test_repo_profile_opencode_voters_carry_a_title_and_no_metrics_breaking_flag():
     roles = opencode_run_roles()
-    assert len(roles) >= 2, "the repository profile lost its OpenCode voters"
+    assert roles, "the repository profile lost its OpenCode voter"
     for role in roles:
         command = role["command"]
         assert '--title "{session_title}"' in command, role["name"]

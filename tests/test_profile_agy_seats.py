@@ -1,4 +1,4 @@
-"""The repository's own profiles seat no Codex, and the example's agy seats launch as documented.
+"""The example profile seats no Codex, and the example's agy seats launch as documented.
 
 The agy seats run against a stub `agy` on PATH, so the test proves the launch shape (flags, deny
 rules, working directory, brief on stdin) and the report filter without a network call.
@@ -15,7 +15,6 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXAMPLE = yaml.safe_load((ROOT / "profile" / "example.yaml").read_text())
-REPO_PROFILE = yaml.safe_load((ROOT / ".agent-skills" / "profile.yaml").read_text())
 HELPER = ROOT / "shared" / "fill-command-placeholders.py"
 DENY = ["command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]
 AGY_SEATS = {"reviewer": ("review", "reviewer"), "hunter": ("review", "pre_pr", "hunter")}
@@ -60,9 +59,8 @@ def seats(node, path=""):
             yield from seats(value, f"{path}.{index}")
 
 
-@pytest.mark.parametrize("profile", [EXAMPLE, REPO_PROFILE], ids=["example", "repo-profile"])
-def test_no_seat_in_the_repository_profiles_runs_codex(profile):
-    found = list(seats(profile))
+def test_no_seat_in_the_example_profile_runs_codex():
+    found = list(seats(EXAMPLE))
     assert found, "no seat found; the walker no longer matches the profile shape"
     assert [path for path, seat in found if seat["runtime"] == "codex"] == []
 

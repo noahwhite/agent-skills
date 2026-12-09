@@ -52,23 +52,19 @@ git:
   branch_prefixes:
     feature: feature/
 review:
-  # Owner directive 2026-11-20: the reviewer runs Gemini 3.8 Flash through OpenRouter.
-  # The Google provider's own prepayment credits are depleted and the Copilot route refuses this
-  # container's PAT, so OpenRouter is the working route; the seat answered a probe on 2026-11-20.
-  # Labs across the gate: reviewer Google, arbiter OpenAI, hunter MiniMax, sweeper zhipu, and the
-  # adjudicator DeepSeek, so those five roles are pairwise distinct; the simplicity reviewer shares
-  # the adjudicator's DeepSeek lab, and it and the fixer sit outside this gate's phases.
-  # The opencode runtime enforces no filesystem sandbox here and the seat has no deny rules, so
-  # the reviewer's read-only rule is prompt-level: launch it against a throwaway detached worktree,
-  # never the branch, and treat any edit it makes as a failed round.
+  # Owner directive 2026-12-07: Gemini seats run through the agy CLI, not opencode.
   reviewer:
-    name: Gemini 3.8 Flash
-    runtime: opencode
-    model: openrouter/google/gemini-3.8-flash
+    name: Gemini 4 Neon High
+    runtime: command
+    model: gemini-4-neon-high
+    command: >-
+      set -o pipefail; out="{output_file}"; case "$out" in /*) ;; *) out="$PWD/$out" ;; esac; mkdir -p "$(dirname "$out")" || exit 1; rm -f -- "$out" || exit 1; d="$(mktemp -d)" || exit 1; agy --model gemini-4-neon-high --dangerously-skip-permissions --settings '{"permissions":{"deny":["command(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}' --output-format json 2> "$d/err" < "{prompt_file}" | jq -rs 'if length == 1 and .[0].status == "SUCCESS" and ((.[0].response // "") | test("\\S")) then .[0].response else error("no successful agy result") end' > "$d/report"; rc=$?; if [ $rc -eq 0 ]; then mv "$d/report" "$out" || rc=1; else cat "$d/err" >&2; fi; rm -rf "$d"; exit $rc
+  # Owner directive 2026-12-07: the adjudicator runs Opus 5.5 at high effort.
   adjudicator:
-    name: DeepSeek V4.1 Flash
-    runtime: opencode
-    model: deepseek/deepseek-flash
+    name: Opus 5.5
+    runtime: claude-code
+    model: claude-opus-5-5
+    effort: high
   shadow_adjudicators: []
   merge_owner: agent
   pre_pr:
@@ -98,23 +94,26 @@ review:
     # The hunt mutates and runs code, so give it a phase timeout well above the 900-second default:
     # a Kimi run on a 40-line diff needed 819 seconds and a 900-second run was killed mid-report.
     # MiniMax M3.1 Flash is fast, but the timeout belongs to the phase, not to the model.
+    # Owner directive 2026-12-07: the arbiter runs Opus 5.5 at high effort, the fixer and the
+    # story-to-done engineer run Qwen4 35B on strata, and story-to-done QA runs Opus 5.5 at high
+    # effort. These supersede the arbiter and fixer assignments described in the comments here.
     arbiter:
-      name: GPT-6.2 Astra
-      runtime: opencode
-      model: openai/gpt-6.2-astra
+      name: Opus 5.5
+      runtime: claude-code
+      model: claude-opus-5-5
+      effort: high
+    # Owner directive 2026-12-07: the simplicity reviewer runs Opus 5.5 at high effort.
     simplicity_reviewer:
-      name: DeepSeek V4 Pro
-      runtime: opencode
-      model: deepseek/deepseek-v4-pro
-    # Owner directive 2026-11-21: the fixer runs MiMo V2.6 Pro on the mimo provider, which reads
-    # the token-plan key (MIMO_API_KEY), replacing Opus 5.5 on the claude-code runtime. That seat
-    # could not authenticate at all here, so the escalation loop's fix step had no seat that ran
-    # (SKL-397); this one answered a probe on 2026-11-21. It stays outside the gate's own phases:
-    # it runs only when the two-lens escalation loop asks for a fix.
+      name: Opus 5.5
+      runtime: claude-code
+      model: claude-opus-5-5
+      effort: high
+    # The fixer stays outside the gate's own phases: it runs only when the two-lens escalation
+    # loop asks for a fix.
     fixer:
-      name: MiMo V2.6 Pro
+      name: Qwen4 35B
       runtime: opencode
-      model: mimo/mimo-v2.6-pro
+      model: strata/strata/qwen4-35b-a3b-ud-q5_k_xl
 # This repository deploys nothing, so there is no environment to promote to or verify in.
 environments: []
 qa:
@@ -123,70 +122,60 @@ refinement:
   # Roster pinned in the repository profile (SKL-81): the container's baked profile is not
   # the only place these values live. Facilitator is the orchestrating session; its entry is
   # nominative, pinned in practice by the scrum-master agent file and any launcher.
+  # Owner directive 2026-12-08: the facilitator runs Sonnet 5.5 and the product owner
+  # Opus 5.5, both at medium effort.
   facilitator:
-    name: Scrum Master
-    runtime: opencode
-    model: opencode-go/minimax-m3.1-flash
+    name: Sonnet 5.5
+    runtime: claude-code
+    model: claude-sonnet-5-5
+    effort: medium
   product_owner:
-    name: Grok 4.7
-    runtime: command
-    model: opencode-go/grok-4.7
-    command: >-
-      opencode run --model opencode-go/grok-4.7 "Follow the instructions in the attached file exactly. Do not modify any file."
-      --title "{session_title}"
-      --file "{prompt_file}" > "{output_file}"
-    family: xai
+    name: Opus 5.5
+    runtime: claude-code
+    model: claude-opus-5-5
+    effort: medium
+    family: anthropic
   # The roster is the home profile's three engineer voters, which stopped being two (SKL-181):
-  # three reviewers on three distinct model families, each carrying the repository's
-  # --title "{session_title}" placeholder so every launch resolves its own usage.
+  # three reviewers on three distinct model families. Each OpenCode voter carries the
+  # --title "{session_title}" placeholder so every launch resolves its own usage; the agy voter
+  # has no common usage contract. GPT-6.2 Sol always runs on codex, never OpenCode.
   reviewers:
-    - name: DeepSeek V4.1 Flash 1017
+    - name: Qwen4 35B
       runtime: command
-      model: openrouter/deepseek/deepseek-v4.1-flash-1017
+      model: strata/strata/qwen4-35b-a3b-ud-q5_k_xl
       command: >-
-        opencode run --model openrouter/deepseek/deepseek-v4.1-flash-1017 "Follow the instructions in the attached file exactly. Do not modify any file."
+        opencode run --model strata/strata/qwen4-35b-a3b-ud-q5_k_xl "Follow the instructions in the attached file exactly. Do not modify any file."
         --title "{session_title}"
         --file "{prompt_file}" > "{output_file}"
-      family: deepseek
+      family: qwen
     - name: GPT-6.2 Sol
-      runtime: command
-      model: openai/gpt-6.2-sol
-      command: >-
-        opencode run --model openai/gpt-6.2-sol "Follow the instructions in the attached file exactly. Do not modify any file."
-        --title "{session_title}"
-        --file "{prompt_file}" > "{output_file}"
+      runtime: codex
+      model: gpt-6.2-sol
       family: openai
-    - name: MiMo V2.6 Flash
+    - name: Gemini 4 Neon High
       runtime: command
-      model: mimo/mimo-v2.6-flash
+      model: gemini-4-neon-high
       command: >-
-        opencode run --model mimo/mimo-v2.6-flash "Follow the instructions in the attached file exactly. Do not modify any file."
-        --title "{session_title}"
-        --file "{prompt_file}" > "{output_file}"
-      family: xiaomi
+        set -o pipefail; out="{output_file}"; case "$out" in /*) ;; *) out="$PWD/$out" ;; esac; mkdir -p "$(dirname "$out")" || exit 1; rm -f -- "$out" || exit 1; d="$(mktemp -d)" || exit 1; (cd "$d" && agy --model gemini-4-neon-high --dangerously-skip-permissions --settings '{"permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}' --output-format json) 2> "$d/err" < "{prompt_file}" | jq -rs 'if length == 1 and .[0].status == "SUCCESS" and ((.[0].response // "") | test("\\S")) then .[0].response else error("no successful agy result") end' > "$d/report"; rc=$?; if [ $rc -eq 0 ]; then mv "$d/report" "$out" || rc=1; else cat "$d/err" >&2; fi; rm -rf "$d"; exit $rc
+      family: google
   point_cap: 5
 
 # The seats story-to-done falls back to when an invocation leaves a seat argument out (SKL-83).
 # Both labs verified 2026-10-25; a command seat runs from any orchestrator with a shell.
 story_to_done:
   engineer:
-    name: DeepSeek V4.1 Flash
+    name: Qwen4 35B
     runtime: command
-    model: deepseek/deepseek-flash
-    effort: high
+    model: strata/strata/qwen4-35b-a3b-ud-q5_k_xl
     command: >-
-      opencode run --model "{model}#{effort}" "Follow the instructions in the attached file exactly."
+      opencode run --model "{model}" "Follow the instructions in the attached file exactly."
       --title "{session_title}"
       --file "{prompt_file}" < /dev/null > "{output_file}"
   qa:
-    name: DeepSeek V4 Pro
-    runtime: command
-    model: deepseek/deepseek-v4-pro
+    name: Opus 5.5
+    runtime: claude-code
+    model: claude-opus-5-5
     effort: high
-    command: >-
-      opencode run --model "{model}#{effort}" "Follow the instructions in the attached file exactly."
-      --title "{session_title}"
-      --file "{prompt_file}" < /dev/null > "{output_file}"
 
 workspace:
   scratch_dir: /tmp/agent-skills

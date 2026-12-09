@@ -286,13 +286,19 @@ def test_profiles_seat_story_to_done_on_verified_labs(path: Path) -> None:
     profile = yaml.safe_load(path.read_text())
     seats = profile["story_to_done"]
     assert not schema_errors(profile_with(seats))
-    assert (seats["engineer"]["model"], seats["engineer"]["effort"]) == ("deepseek/deepseek-flash", "high")
-    assert (seats["qa"]["model"], seats["qa"]["effort"]) == ("deepseek/deepseek-v4-pro", "high")
+    engineer, qa, adjudicator = {
+        "example.yaml": (("deepseek/deepseek-flash", "high"), ("deepseek/deepseek-v4-pro", "high"),
+                         "deepseek/deepseek-flash"),
+        "profile.yaml": (("strata/strata/qwen4-35b-a3b-ud-q5_k_xl", None), ("claude-opus-5-5", "high"),
+                         "claude-opus-5-5"),
+    }[path.name]
+    assert (seats["engineer"]["model"], seats["engineer"].get("effort")) == engineer
+    assert (seats["qa"]["model"], seats["qa"].get("effort")) == qa
     for seat in seats.values():
-        assert seat["runtime"] == "command", seat
-        # The shell-launched agents rule: stdin never stays on the terminal.
-        assert "< /dev/null" in seat["command"], seat["command"]
-    assert profile["review"]["adjudicator"]["model"] == "deepseek/deepseek-flash"
+        if seat["runtime"] == "command":
+            # The shell-launched agents rule: stdin never stays on the terminal.
+            assert "< /dev/null" in seat["command"], seat["command"]
+    assert profile["review"]["adjudicator"]["model"] == adjudicator
     assert "Interim: the owner will change this again" not in path.read_text()
 
 
