@@ -2993,8 +2993,6 @@ def test_guard_reference_intro_forbids_running_any_test() -> None:
     intro = guard_items()[0]
     assert "no participant runs or triggers any test, smoke checks included: a test guard is read, never run" in intro
     assert "every voter and product-owner brief carries that statement under the launch rule in [roles](../skill.md#roles), whether or not this check ran" in intro
-    # Raw text: flat() lowercases both sides, so the link's exact case is pinned here.
-    assert "[Roles](../SKILL.md#roles)" in GUARDS_REFERENCE.read_text()
 
 
 def test_roles_launch_rule_states_the_no_test_statement() -> None:
@@ -3166,10 +3164,18 @@ def test_triage_holds_the_implementation_check_box_on_the_guard_check(phrase: st
 
 
 def test_stop_and_dor_bullets_never_stop_or_hold_on_an_unrun_test_guard() -> None:
-    """AC2: the negative half is a contract, not luck: neither the Step 1 Stop bullet nor the implementation-check DoR bullet may mention a test guard without the non- qualifier, so an unrun test guard can neither stop the ceremony nor hold the box in any wording."""
+    """AC2: the negative half is a contract, not luck: neither the Step 1 Stop bullet nor the Triage section may mention a test guard, spaced or hyphenated, only with the non-test qualifier; a regex cannot block paraphrases."""
     stop = bullet(step(SKILL.read_text(), "Step 1: Independent refinement"), "Stop")
-    for text in (stop, dor_guard_bullet()):
-        assert not re.search(r"(?<!non-)\btest guard", text), text
+    triage = flat(section(SKILL.read_text(), "Triage"))
+    for text in (stop, triage):
+        assert not re.search(r"(?<!non-)\btest[\s-]+guard", text), text
+
+
+def test_guard_reference_links_to_skill_sections_keep_their_case() -> None:
+    """flat() lowercases both sides, so the reference's links into SKILL.md sections are pinned against the raw text."""
+    raw = GUARDS_REFERENCE.read_text()
+    assert "[Roles](../SKILL.md#roles)" in raw
+    assert "[Split rule](../SKILL.md#split-rule)" in raw
 
 
 def test_guard_phrase_pins_keep_their_count() -> None:
