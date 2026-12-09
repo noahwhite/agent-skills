@@ -20,9 +20,14 @@ Each row has these fields, in this order:
    The runtime is recorded as a data value; this file names no runtime's tools or paths.
 3. **Model:** the model the launch ran on.
 4. **Effort:** the reasoning effort the launch ran at, or `not set` where the role has none.
-5. **Duration:** the wall-clock duration the facilitator or coordinator measures from timestamps it takes immediately before the launch and after the launch returns.
-6. **Tokens:** the token count the runtime's usage report returns for that launch.
-7. **Tool calls:** the tool-call count the runtime's usage report returns for that launch.
+5. **Duration:** the wall-clock duration the facilitator or coordinator measures from timestamps it takes immediately before the launch and after the launch returns; it is derived from those same two instants the `Start` and `End` fields record, with no separate measurement.
+6. **Start:** the UTC instant taken immediately before the launch.
+7. **End:** the UTC instant taken when the launch returns.
+   Each is a UTC timestamp in whole-second RFC 3339 form `YYYY-MM-DDTHH:MM:SSZ`, with no fractional seconds.
+   The metrics file keeps recording both as epoch seconds exactly as the existing `start` and `end` record forms write them, and the renderer converts each recorded instant to this form by truncating to whole seconds.
+   The `Start` and `End` cells are those instants shown to whole seconds, so Duration is never estimated from them.
+8. **Tokens:** the token count the runtime's usage report returns for that launch.
+9. **Tool calls:** the tool-call count the runtime's usage report returns for that launch.
 
 A launch of a shell command that fills no configured role names what the command does as its role, records `command` as its runtime, and records `not set` for its model and effort; a spawned role, including one that runs a tracker-write preflight, records its own configured runtime, model, and effort.
 
@@ -76,9 +81,9 @@ What each runtime's usage report returns is in the "Read a subagent's usage (dur
 ```text
 Run metrics: <skill> <story key> - <end state or stop reason>
 
-| Role | Runtime | Model | Effort | Duration | Tokens | Tool calls |
-|---|---|---|---|---|---|---|
-| <role> | <runtime> | <model or not set> | <effort or not set> | <duration> | <tokens> | <tool calls> |
+| Role | Runtime | Model | Effort | Duration | Start | End | Tokens | Tool calls |
+|---|---|---|---|---|---|---|---|---|
+| <role> | <runtime> | <model or not set> | <effort or not set> | <duration> | <start> | <end> | <tokens> | <tool calls> |
 
 <one line per extra of this skill: name: value>
 
@@ -95,6 +100,8 @@ An extra with one value per QA round lists the values on its one line in round o
 In a cell value, a `|` is written as `\|` and a line break as a space.
 The bracketed `partial` note appears only under the condition in Run totals.
 When the elapsed wall-clock is `not reported`, a timestamp that was not recorded reads `not recorded` in its place.
+The `Start` and `End` cells show the launch's recorded instants as whole-second UTC timestamps (`YYYY-MM-DDTHH:MM:SSZ`); each absent timestamp reads `not recorded`, never an estimate.
+Each row carries only its own launch's `Start` and `End`: rows pair by row label, never by role, so a resumed launch neither inherits nor overwrites an earlier launch's timestamps and overlapping launches that finish in a different order from dispatch keep their own values.
 With no launches, the table is replaced by the line `no launches`, the elapsed wall-clock is still given, and each per-figure total reads `not applicable`.
 
 ## Independence
@@ -102,6 +109,7 @@ With no launches, the table is replaced by the line `no launches`, the elapsed w
 - Collected figures live only in one metrics file in the session's one scratch directory (the Scratch files rule in `references/runtimes.md`).
   Every skill passes each voter, engineer, and QA only its own per-role or per-story subdirectory of that directory, never the directory itself and never another role's files, so that no voter is handed another voter's votes or inputs.
 - The metrics file is never named in any brief.
+- The per-launch `Start` and `End` timestamps live only in the metrics file and the posted summary, and appear in no brief of any role (voter, reviewer, engineer, QA or other subagent).
 - The poster the consuming skill names writes the metrics file and posts the summary: the facilitator for `story-refinement`, the coordinator for `story-to-done`.
 - No brief and no voter-visible record contains this invocation's metrics or another role's figures from this invocation, other than the summary comment this invocation posts at its end.
   A summary comment an earlier invocation posted on the story is not a breach.

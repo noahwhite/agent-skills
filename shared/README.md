@@ -17,7 +17,7 @@ Five of the directory's non-Markdown files are `resolve-model-role.py`, the mode
 | `infra-deploy.md` | Infrastructure as code, CI/CD, deploys, host operations, and incidents. |
 | `linear.md` | Story and epic lifecycle, triage, estimation, and scope. |
 | `merge-approval.md` | The delegated merge-approval handshake: approvals file, request ID, records, wake capability, waiting, and re-request. |
-| `metrics.md` | Run metrics: what a run collects, the summary template, and the independence and posting rules. |
+| `metrics.md` | Run metrics: what a run collects - one row per launch carrying Role, Runtime, Model, Effort, Duration, Start, End, Tokens and Tool calls, where `Start` is taken immediately before the launch and `End` immediately after it returns, each a whole-second UTC timestamp - the summary template, and the independence and posting rules. |
 | `profile.md` | Finding and applying the consumer profile and its overlays, and resolving a model role. |
 | `resolve-full-suite.py` | The full-suite option resolver (`on` or `off`) that the `adversarial-review-pipeline` preflight calls. |
 | `resolve-model-role.py` | The model-role resolver that `profile.md` documents. |

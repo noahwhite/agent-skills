@@ -49,7 +49,7 @@ USAGE_SOURCE = (
     "tokens, tool calls)\" row of `references/runtimes.md`, and for a shell-launched agent in its "
     "\"Usage from shell-launched agents\" rule."
 )
-FIELD_MARKERS = ["Role", "Runtime", "Model", "Effort", "Duration", "Tokens", "Tool calls"]
+FIELD_MARKERS = ["Role", "Runtime", "Model", "Effort", "Duration", "Start", "End", "Tokens", "Tool calls"]
 ROW_FIELDS = [
     pytest.param("1. **Role:** the role the launch filled.", id="role"),
     pytest.param(
@@ -68,15 +68,41 @@ ROW_FIELDS = [
     ),
     pytest.param(
         "5. **Duration:** the wall-clock duration the facilitator or coordinator measures from "
-        "timestamps it takes immediately before the launch and after the launch returns.",
+        "timestamps it takes immediately before the launch and after the launch returns; it is "
+        "derived from those same two instants the `Start` and `End` fields record, with no "
+        "separate measurement.",
         id="duration",
     ),
     pytest.param(
-        "6. **Tokens:** the token count the runtime's usage report returns for that launch.",
+        "6. **Start:** the UTC instant taken immediately before the launch.",
+        id="start",
+    ),
+    pytest.param(
+        "7. **End:** the UTC instant taken when the launch returns.",
+        id="end",
+    ),
+    pytest.param(
+        "Each is a UTC timestamp in whole-second RFC 3339 form `YYYY-MM-DDTHH:MM:SSZ`, with no "
+        "fractional seconds.",
+        id="timestamp-form",
+    ),
+    pytest.param(
+        "The metrics file keeps recording both as epoch seconds exactly as the existing `start` "
+        "and `end` record forms write them, and the renderer converts each recorded instant to "
+        "this form by truncating to whole seconds.",
+        id="on-disk-epoch-seconds",
+    ),
+    pytest.param(
+        "The `Start` and `End` cells are those instants shown to whole seconds, so Duration is "
+        "never estimated from them.",
+        id="cells-are-instants",
+    ),
+    pytest.param(
+        "8. **Tokens:** the token count the runtime's usage report returns for that launch.",
         id="token-count",
     ),
     pytest.param(
-        "7. **Tool calls:** the tool-call count the runtime's usage report returns for that launch.",
+        "9. **Tool calls:** the tool-call count the runtime's usage report returns for that launch.",
         id="tool-call-count",
     ),
     pytest.param(
@@ -207,12 +233,13 @@ TEMPLATE_BLOCK = [
         "Run metrics: <skill> <story key> - <end state or stop reason>", id="heading-line"
     ),
     pytest.param(
-        "| Role | Runtime | Model | Effort | Duration | Tokens | Tool calls |", id="row-header"
+        "| Role | Runtime | Model | Effort | Duration | Start | End | Tokens | Tool calls |",
+        id="row-header",
     ),
-    pytest.param("|---|---|---|---|---|---|---|", id="row-separator"),
+    pytest.param("|---|---|---|---|---|---|---|---|---|", id="row-separator"),
     pytest.param(
-        "| <role> | <runtime> | <model or not set> | <effort or not set> | <duration> | <tokens> "
-        "| <tool calls> |",
+        "| <role> | <runtime> | <model or not set> | <effort or not set> | <duration> | <start> "
+        "| <end> | <tokens> | <tool calls> |",
         id="row-placeholder",
     ),
     pytest.param("<one line per extra of this skill: name: value>", id="extra-lines"),
@@ -227,7 +254,7 @@ TEMPLATE_BLOCK = [
 ]
 TEMPLATE_PLACEHOLDERS = {
     "<skill>", "<story key>", "<end state or stop reason>", "<role>", "<runtime>", "<model or not set>",
-    "<effort or not set>", "<duration>", "<tokens>", "<tool calls>",
+    "<effort or not set>", "<duration>", "<start>", "<end>", "<tokens>", "<tool calls>",
     "<one line per extra of this skill: name: value>", "<elapsed>", "<invocation_start>",
     "<invocation_end>", "<sum>", "<n>",
 }
@@ -259,6 +286,19 @@ TEMPLATE_PROSE = [
         "When the elapsed wall-clock is `not reported`, a timestamp that was not recorded reads "
         "`not recorded` in its place.",
         id="template-elapsed-not-recorded",
+    ),
+    pytest.param(
+        "The `Start` and `End` cells show the launch's recorded instants as whole-second UTC "
+        "timestamps (`YYYY-MM-DDTHH:MM:SSZ`); each absent timestamp reads `not recorded`, never "
+        "an estimate.",
+        id="template-start-end-cells",
+    ),
+    pytest.param(
+        "Each row carries only its own launch's `Start` and `End`: rows pair by row label, never "
+        "by role, so a resumed launch neither inherits nor overwrites an earlier launch's "
+        "timestamps and overlapping launches that finish in a different order from dispatch keep "
+        "their own values.",
+        id="template-row-label-pairing",
     ),
     pytest.param(
         "With no launches, the table is replaced by the line `no launches`, the elapsed wall-clock "
@@ -439,11 +479,45 @@ def test_independence_and_posting_rule(phrase):
     assert_states(metrics_prose(), phrase)
 
 
+# SKL-240: the per-launch timestamps follow the independence rule.
+START_END_INDEPENDENCE = (
+    "The per-launch `Start` and `End` timestamps live only in the metrics file and the posted "
+    "summary, and appear in no brief of any role (voter, reviewer, engineer, QA or other "
+    "subagent)."
+)
+
+
+def test_independence_section_covers_the_per_launch_timestamps():
+    section = metrics_prose().split("## Independence", 1)[1].split("\n## ", 1)[0]
+    assert_states(section, START_END_INDEPENDENCE)
+
+
+# SKL-240: every vendored copy of the metrics reference is regenerated, never hand-edited.
+VENDORED_METRICS = [
+    ROOT / "skills" / "adversarial-review-pipeline" / "references" / "metrics.md",
+    ROOT / "skills" / "story-refinement" / "references" / "metrics.md",
+    ROOT / "skills" / "story-to-done" / "references" / "metrics.md",
+]
+
+
+def test_every_vendored_metrics_copy_is_the_header_plus_the_source():
+    header = (
+        "<!-- GENERATED from shared/metrics.md by scripts/vendor_shared.py. "
+        "Edit the source, then rerun the script. -->\n\n"
+    )
+    for copy in VENDORED_METRICS:
+        assert copy.is_file(), f"missing vendored copy, run scripts/vendor_shared.py: {copy}"
+        assert copy.read_text() == header + metrics_text(), f"stale vendored copy: {copy}"
+
+
 # A3: registered in the shared index only.
 README = ROOT / "shared" / "README.md"
 README_ROW_START = "| `metrics.md` |"
 README_ROW_DESCRIPTION = (
-    "Run metrics: what a run collects, the summary template, and the independence and posting rules."
+    "Run metrics: what a run collects - one row per launch carrying Role, Runtime, Model, Effort, "
+    "Duration, Start, End, Tokens and Tool calls, where `Start` is taken immediately before the "
+    "launch and `End` immediately after it returns, each a whole-second UTC timestamp - the "
+    "summary template, and the independence and posting rules."
 )
 README_INTRO = "A capability listed here may wait for a later slice to compose it."
 
