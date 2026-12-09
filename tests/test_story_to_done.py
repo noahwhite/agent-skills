@@ -1630,8 +1630,10 @@ def seconds(start: str, end: str) -> str:
 
 
 def rfc3339(stamp: str) -> str:
-    """The recorded instant shown to whole seconds, the way the summary renders it (SKL-240)."""
-    return datetime.fromtimestamp(int(float(stamp)), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """The recorded instant shown to whole seconds, the way the summary renders it (SKL-240).
+    The truncation is exact: the whole part of the epoch comes from the string, never a float
+    round-trip, which can round a near-whole fraction up to the next second."""
+    return datetime.fromtimestamp(int(stamp.split(".", 1)[0]), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def start_end_cells(stamps: dict[tuple[str, str], str], label: str) -> str:
@@ -1973,6 +1975,24 @@ def test_a_row_without_its_end_line_shows_its_start_and_a_not_recorded_end(tmp_p
     assert cells[5] == rfc3339("1793218300.123456789"), "the recorded start instant shows to whole seconds"
     assert RFC3339.match(cells[5])
     assert cells[6] == "not recorded", "the absent end instant reads not recorded, independently"
+
+
+@pytest.mark.parametrize("awk", AWKS)
+def test_a_near_whole_fraction_truncates_to_the_same_second_never_the_next(tmp_path: Path, awk: str) -> None:
+    """The renderer truncates, never rounds: a stamp a fraction below a whole second shows that
+    whole second, not the next one. A double round-trip of 1793218300.999999999 lands on
+    1793218301 and would render 2026-10-28T20:11:41Z, so the truncation reads the epoch's whole
+    part from the record's string."""
+    record = tmp_path / "metrics.txt"
+    record.write_text(
+        role_start("1793218300.999999999", "qa-round-1", "opencode", "m", "high")
+        + role_end("1793218301.000000001", "qa-round-1", "1", "2")
+    )
+    result = run_end_form(record, awk, tmp_path)
+    assert result.returncode == 0 and result.stderr == ""
+    cells = row_cells(result.stdout, "qa-round-1")
+    assert cells[5] == "2026-10-28T20:11:40Z", "the start instant truncates to its own whole second"
+    assert cells[6] == "2026-10-28T20:11:41Z", "the end instant truncates to its own whole second"
 
 
 @pytest.mark.parametrize("awk", AWKS)
