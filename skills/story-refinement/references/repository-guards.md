@@ -14,6 +14,7 @@ Every voter and product-owner brief carries that statement under the launch rule
    It classes each guard by reading: a guard that executes test code, smoke checks included, is a test guard; every other guard is a non-test guard.
    The refinement note records each guard, the command that runs it, and the discovery source.
    The refinement note records each test guard as read, not run, with any limit reading could not settle.
+   The reading judges each test guard against the output the story commits: the tracked files and committed output its acceptance criteria add or change.
    The guard list is part of the story surface every voter receives.
    The refined acceptance criteria require every added or changed tracked file the story commits to pass every guard on the guard list.
 2. **Producible output.** When the story commits generated or frozen output (a recorded baseline, a captured dossier, or a golden file produced by a tool or by an earlier commit), the facilitator produces that output: the exact bytes the story commits where they exist before implementation, otherwise a representative sample produced the same way.
@@ -26,8 +27,9 @@ Every voter and product-owner brief carries that statement under the launch rule
 4. **Rejection.** When a non-test guard rejects output checked under item 2, the refined acceptance criteria state the resolution: an exemption the story adds, scoped to its own files; a normalization; an encoding; or an amendment to the criterion that forbade one of these.
    The resolved output is re-run through the rejecting guard and passes, and through every other non-test guard on the guard list, which pass too; the refinement note records the rejection, the resolution and the passing re-run.
    When reading shows a test guard would reject the output, the refined acceptance criteria name that test and its resolution, chosen from the kinds this item lists or, when the story deliberately changes the behaviour the test pins, an update to the test; the resolution is checked by reading, and one that does not clear the rejection stops the ceremony under item 5 as today.
+   The refinement note records the test rejection, its resolution and the reading that clears it.
 5. **Stop.** When a non-test guard on the guard list cannot be run, or the resolved output still fails any non-test guard on the guard list, or a test rejection's resolution does not clear the rejection under reading, the facilitator stops and reports `needs input` to the owner naming the guard, its command and its result.
-   An unrun test guard is never such a stop.
+   An unrun test guard is never such a stop, and never holds the "checked against the implementation" Definition of Ready box.
 6. **Refresh.** When an accept-round amendment adds or changes a tracked file or committed output the check has not covered, the facilitator runs the check again against the amended acceptance criteria before the updated refinement comment is posted.
    A split sibling under the [Split rule](../SKILL.md#split-rule) gets the check against its own acceptance criteria before its estimate voters launch, and its guard list is part of the story surface those voters receive.
    A story whose acceptance criteria changed after an earlier check gets the check against its final acceptance criteria before the PO decides the "checked against the implementation" Definition of Ready box.

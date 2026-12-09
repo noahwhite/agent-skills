@@ -2976,6 +2976,8 @@ GUARD_LIST_PHRASES = (
         "every other guard is a non-test guard"),
     (1, "the refinement note records each guard, the command that runs it, and the discovery source"),
     (1, "the refinement note records each test guard as read, not run, with any limit reading could not settle"),
+    (1, "the reading judges each test guard against the output the story commits: "
+        "the tracked files and committed output its acceptance criteria add or change"),
     (1, "the guard list is part of the story surface every voter receives"),
     (1, "the refined acceptance criteria require every added or changed tracked file the story commits to pass every "
         "guard on the guard list"),
@@ -3083,6 +3085,7 @@ REJECTION_PHRASES = (
     "when reading shows a test guard would reject the output, the refined acceptance criteria name that test and its resolution",
     "chosen from the kinds this item lists or, when the story deliberately changes the behaviour the test pins, an update to the test",
     "the resolution is checked by reading, and one that does not clear the rejection stops the ceremony under item 5 as today",
+    "the refinement note records the test rejection, its resolution and the reading that clears it",
 )
 
 
@@ -3100,6 +3103,9 @@ def test_guards_section_stops_on_an_unrunnable_guard_or_a_surviving_rejection() 
         "stops and reports `needs input` to the owner naming the guard, its command and its result"
     ) in guard_items()[5]
     assert "an unrun test guard is never such a stop" in guard_items()[5]
+    # AC2 (review of record finding 3): the reference states the hold half too, not only the stop half.
+    assert 'never holds the "checked against the implementation" definition of ready box' in guard_items()[5]
+    assert 'an unrun test guard is never such a stop, and never holds' in guard_items()[5]
     stop = bullet(step(SKILL.read_text(), "Step 1: Independent refinement"), "Stop")
     assert (
         "a non-test guard on the guard list cannot be run or still rejects the resolved output, "
@@ -3181,7 +3187,7 @@ def test_guard_reference_links_to_skill_sections_keep_their_case() -> None:
 def test_guard_phrase_pins_keep_their_count() -> None:
     """Dropping a pinned phrase from a parametrize list fails here instead of silently shrinking the suite."""
     assert [len(GUARD_LIST_PHRASES), len(PRODUCIBLE_OUTPUT_PHRASES), len(NOT_PRODUCIBLE_PHRASES),
-            len(REJECTION_PHRASES), len(DOR_GUARD_PHRASES)] == [10, 9, 3, 8, 8]
+            len(REJECTION_PHRASES), len(DOR_GUARD_PHRASES)] == [11, 9, 3, 9, 8]
 
 
 @pytest.mark.parametrize(
