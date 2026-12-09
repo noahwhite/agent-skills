@@ -1023,10 +1023,11 @@ METRICS_TIMED_LAUNCHES = (
     "agent under step 0, and each interim-deadline resume, naming resume and stale-checklist resume of a QA agent, "
     "taking the start immediately before that "
     "launch and the end when it returns, and record it as one row in launch order under a "
-    "label unique within the invocation, with its runtime, model, effort, duration, tokens, and tool "
+    "label unique within the invocation, with its runtime, model, effort, duration, start, end, tokens, and tool "
     "calls as `references/metrics.md` defines; `not "
     "reported` stands for any figure the runtime does not return, and a resumed role's cumulative figure is "
-    "marked `cumulative`."
+    "marked `cumulative`. The summary's `Start` and `End` cells show those two instants as whole-second UTC "
+    "timestamps (`YYYY-MM-DDTHH:MM:SSZ`)."
 )
 METRICS_LAUNCH_POINTS = (
     "The senior engineer's timed launches are the first launch in step 2, each checklist read-back resume "
@@ -1237,6 +1238,10 @@ METRICS_LINES = [
     "collects and reports, and this file does not restate it.",
     METRICS_POINTER,
     METRICS_USAGE,
+    # SKL-240: the per-launch timestamps, stated in the Metrics section itself.
+    "- **Start and End:** Each launch's `Start` is taken immediately before the launch and its `End` "
+    "when the launch returns; the summary shows each as a whole-second UTC timestamp "
+    "(`YYYY-MM-DDTHH:MM:SSZ`), in the field order [references/metrics.md](references/metrics.md) defines.",
     METRICS_NOTHING_BEFORE_START,
     METRICS_STEP0,
     # SKL-219: a checklist read-back resume is its own launch row.

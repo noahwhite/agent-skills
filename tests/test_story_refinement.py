@@ -2503,6 +2503,9 @@ def test_metrics_section_opens_with_the_on_only_condition() -> None:
         # B3: timing.
         "Time every launch the facilitator spawns, including each re-launch.",
         "Take the start timestamp immediately before the launch and the end timestamp when the launch returns.",
+        "Those two instants are the row's `Start` and `End`: the summary shows each as a "
+        "whole-second UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`), in the field order "
+        "`references/metrics.md` defines.",
         # B4: independence.
         "Add no metrics of this invocation and no other role's figures from this invocation to any voter brief, voter input, SM/EM sizing context, refinement comment, Accept round result comment, or pointing, unpointed, or split record; story comments posted by an earlier invocation stay part of the story surface.",
         # B4: the summary in the closing message.

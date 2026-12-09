@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -103,7 +104,8 @@ def test_the_metrics_file_never_appears_in_a_brief_or_dossier() -> None:
 def test_one_row_per_phase_launch_in_launch_order() -> None:
     assert (
         "Each phase launch in a gate pass adds one row, in launch order, with the fields "
-        "`references/metrics.md` defines: role, runtime, model, effort, duration, tokens and tool calls."
+        "`references/metrics.md` defines: role, runtime, model, effort, duration, start, end, "
+        "tokens and tool calls."
     ) in section()
 
 
@@ -146,6 +148,14 @@ def test_the_start_timestamp_is_taken_before_the_launch_and_the_end_at_its_compl
     assert (
         "Take the start timestamp with a command immediately before the launch and the end timestamp "
         "when the launch completes"
+    ) in section()
+
+
+def test_the_two_instants_are_the_rows_start_and_end_shown_to_whole_seconds() -> None:
+    assert (
+        "Those two instants are the row's `Start` and `End`: the summary shows each as a "
+        "whole-second UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`), in the field order "
+        "`references/metrics.md` defines."
     ) in section()
 
 
@@ -450,7 +460,7 @@ def test_the_vendored_metrics_reference_carries_the_row_fields_and_the_not_repor
     text = VENDORED.read_text()
     assert "**Role:** the role the launch filled." in text
     assert "A figure the runtime does not return is `not reported`; it is never estimated or inferred." in text
-    assert "| Role | Runtime | Model | Effort | Duration | Tokens | Tool calls |" in text
+    assert "| Role | Runtime | Model | Effort | Duration | Start | End | Tokens | Tool calls |" in text
 
 
 # --- the record helpers: the documented commands with their placeholders filled -------------------------
@@ -721,6 +731,25 @@ def _format(nanoseconds: int) -> str:
     return f"{sign}{nanoseconds // 1000000000}.{nanoseconds % 1000000000:09d}s"
 
 
+def _instant(nanoseconds: int | None) -> str:
+    """A recorded instant shown to whole seconds, the way the summary renders `Start` and `End`
+    (SKL-240): truncated epoch seconds in RFC 3339 UTC form, or `not recorded` when absent."""
+    if nanoseconds is None:
+        return "not recorded"
+    return datetime.fromtimestamp(nanoseconds // 1000000000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def row_instants(g, label: str) -> tuple[str, str]:
+    """The row's Start and End cells: each recorded instant truncated to whole seconds, or
+    `not recorded` when that record is absent (SKL-240, Rendering and missing values)."""
+    stamps = {(kind, lbl): stamp for kind, stamp, lbl, _ in parse_record(g.metrics)
+              if lbl not in ("start", "end")}
+    return (
+        _instant(_nanoseconds(stamps["start", label])) if ("start", label) in stamps else "not recorded",
+        _instant(_nanoseconds(stamps["end", label])) if ("end", label) in stamps else "not recorded",
+    )
+
+
 def parse_record(path: Path) -> list[tuple[str, str, str, list[str]]]:
     """The metrics file as (kind, timestamp, label, fields) tuples, in recorded order."""
     rows = []
@@ -910,7 +939,9 @@ def composed_summary(g, end_state: str) -> str:
             elif line.startswith("| <role>"):
                 table_open = True
                 for label in rows:
-                    cells = [label, *seats[label], _format(durations[label]), *figures[label]]
+                    start_cell, end_cell = row_instants(g, label)
+                    cells = [label, *seats[label], _format(durations[label]), start_cell, end_cell,
+                             *figures[label]]
                     out.append("| " + " | ".join(_escape_cell(c) for c in cells) + " |")
             else:
                 out.append(line)
@@ -1606,11 +1637,13 @@ def test_the_composed_summary_matches_the_expected_for_a_launched_pass(gate) -> 
     expected = "\n".join([
         "Run metrics: adversarial-review-pipeline SKL-124 - converged",
         "",
-        "| Role | Runtime | Model | Effort | Duration | Tokens | Tool calls |",
-        "|---|---|---|---|---|---|---|",
+        "| Role | Runtime | Model | Effort | Duration | Start | End | Tokens | Tool calls |",
+        "|---|---|---|---|---|---|---|---|---|",
         f"| preflight | command | not set | not set | {_format(durations['preflight'])} "
+        f"| {row_instants(g, 'preflight')[0]} | {row_instants(g, 'preflight')[1]} "
         "| not reported | not reported |",
         f"| sweep | opencode | test/sweeper | not set | {_format(durations['sweep'])} "
+        f"| {row_instants(g, 'sweep')[0]} | {row_instants(g, 'sweep')[1]} "
         "| not reported | not reported |",
         "",
         "Totals",
@@ -1645,11 +1678,13 @@ def test_the_composed_summary_matches_the_expected_for_a_stopped_pass(gate) -> N
     expected = "\n".join([
         f"Run metrics: adversarial-review-pipeline SKL-124 - {stop_reason}",
         "",
-        "| Role | Runtime | Model | Effort | Duration | Tokens | Tool calls |",
-        "|---|---|---|---|---|---|---|",
+        "| Role | Runtime | Model | Effort | Duration | Start | End | Tokens | Tool calls |",
+        "|---|---|---|---|---|---|---|---|---|",
         f"| preflight | command | not set | not set | {_format(durations['preflight'])} "
+        f"| {row_instants(g, 'preflight')[0]} | {row_instants(g, 'preflight')[1]} "
         "| not reported | not reported |",
         f"| sweep | opencode | test/sweeper | not set | {_format(durations['sweep'])} "
+        f"| {row_instants(g, 'sweep')[0]} | {row_instants(g, 'sweep')[1]} "
         "| not reported | not reported |",
         "",
         "Totals",

@@ -402,7 +402,7 @@ Recording is always on; the gate has no metrics switch.
   Name the file per pass, for example `metrics.<n>` where `<n>` is the next unused number, or a fresh file from `mktemp '<session scratch>/metrics.XXXXXX'`, so a second pass never appends to the first pass's record.
   The metrics file is never named in any brief and appears in no phase brief or dossier.
   The gate pass gives every pipeline command a per-pass subdirectory of the session scratch as its `--scratch`, so the phase agents receive only that subdirectory and never the directory holding the metrics file (`references/metrics.md`, Independence).
-- **Rows:** Each phase launch in a gate pass adds one row, in launch order, with the fields `references/metrics.md` defines: role, runtime, model, effort, duration, tokens and tool calls.
+- **Rows:** Each phase launch in a gate pass adds one row, in launch order, with the fields `references/metrics.md` defines: role, runtime, model, effort, duration, start, end, tokens and tool calls.
   A phase launch records the configured runtime, model and effort of the seat it launches.
   Each hunt shard, re-run, re-verify and re-gate launch has its own row, and a failed launch keeps its row.
   Preflight is a command launch: runtime `command`, model and effort `not set`.
@@ -410,6 +410,7 @@ Recording is always on; the gate has no metrics switch.
   The fix step done by the implementing agent itself is not a launch and has no row.
 - **Timing:** Each row's duration is the wall-clock time taken immediately before and after its launch, for command and subagent launches alike.
   Take the start timestamp with a command immediately before the launch and the end timestamp when the launch completes, and record both in the metrics file with the row's label.
+  Those two instants are the row's `Start` and `End`: the summary shows each as a whole-second UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`), in the field order `references/metrics.md` defines.
   The end timestamp is taken by the session's first command on the launch's completion signal; the end stamp is itself a command, so there is always a command at the signal.
   The interval therefore includes the session's wake-up latency between the child finishing and that command; this is accepted and is not an error in the row.
   A command launch completes when the command returns.
