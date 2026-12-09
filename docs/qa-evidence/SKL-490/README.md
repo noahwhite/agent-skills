@@ -10,11 +10,11 @@ There is no visual surface, so there are no screenshots.
 
 - Text probe: a read-only script that greps the target's two skill files for the phrases each criterion requires and for wording that must be absent, and prints one PASS or FAIL line per check (23 checks, 0 failures).
 - Local suite: `uv run --locked pytest -q` in a clean worktree at the target: 4439 passed, exit 0.
-  CI collects 4457 tests on the same code; no test failed or errored in either run.
+  CI collects 4457 tests on the same code, the 18 extra being the awk-parametrized tests in `tests/test_story_to_done.py`, which CI runs under one more awk implementation; no test failed or errored in either run.
 
 ## Evidence
 
-- Tracker evidence: SKL-490, QA evidence comment and the attachment `SKL-490 QA round 1 - AC and DoD assertions` (probe output and local suite result).
+- Tracker evidence: SKL-490, QA comment `21cb07ef` and the attachment `SKL-490 QA round 1 - AC and DoD assertions` (probe output and local suite result).
 - [PR CI](https://github.com/noahwhite/agent-skills/actions/runs/48220055904) on the reviewed head `1c78ff4ee3b8c1dbbbbe181aa948cd3a2c3ce437`: `checks` and `discovery` succeeded, and `Repository tests` reported 4457 passed.
 - [Merged CI](https://github.com/noahwhite/agent-skills/actions/runs/48222803065) on the target: `checks` and `discovery` succeeded, and `Repository tests` reported 4457 passed.
 - [Implementation PR](https://github.com/noahwhite/agent-skills/pull/430): merged as the target, with its latest review of record bound to the head above.
