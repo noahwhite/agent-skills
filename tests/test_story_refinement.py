@@ -2993,6 +2993,8 @@ def test_guard_reference_intro_forbids_running_any_test() -> None:
     intro = guard_items()[0]
     assert "no participant runs or triggers any test, smoke checks included: a test guard is read, never run" in intro
     assert "every voter and product-owner brief carries that statement under the launch rule in [roles](../skill.md#roles), whether or not this check ran" in intro
+    # Raw text: flat() lowercases both sides, so the link's exact case is pinned here.
+    assert "[Roles](../SKILL.md#roles)" in GUARDS_REFERENCE.read_text()
 
 
 def test_roles_launch_rule_states_the_no_test_statement() -> None:
@@ -3021,7 +3023,8 @@ def test_step_one_voter_brief_carries_the_guard_list() -> None:
         "[references/repository-guards.md](references/repository-guards.md) when that check ran,"
     ) in launch
     assert (
-        "the statement from that reference that no participant runs or triggers any test, smoke checks included"
+        "the statement from that reference, whether or not that check ran, that no participant runs or triggers "
+        "any test, smoke checks included"
     ) in launch
 
 
@@ -3163,10 +3166,10 @@ def test_triage_holds_the_implementation_check_box_on_the_guard_check(phrase: st
 
 
 def test_stop_and_dor_bullets_never_stop_or_hold_on_an_unrun_test_guard() -> None:
-    """AC2: the negative half is a contract, not luck: neither the Step 1 Stop bullet nor the implementation-check DoR bullet stops the ceremony or holds the box on an unrun test guard."""
+    """AC2: the negative half is a contract, not luck: neither the Step 1 Stop bullet nor the implementation-check DoR bullet may mention a test guard without the non- qualifier, so an unrun test guard can neither stop the ceremony nor hold the box in any wording."""
     stop = bullet(step(SKILL.read_text(), "Step 1: Independent refinement"), "Stop")
     for text in (stop, dor_guard_bullet()):
-        assert not re.search(r"(?<!non-)test guard (could not|cannot) be", text), text
+        assert not re.search(r"(?<!non-)\btest guard", text), text
 
 
 def test_guard_phrase_pins_keep_their_count() -> None:
@@ -4884,7 +4887,7 @@ def test_voter_brief_carries_the_selected_exemplar_beside_the_type_content() -> 
     """SKL-238 C3."""
     launch = flat(process_item(STEP_ONE, "Launch the three engineers"))
     for phrase in (
-        "the guard list from [references/repository-guards.md](references/repository-guards.md) when that check ran, the statement from that reference that no participant runs or triggers any test, smoke checks included, the selected exemplar when "
+        "the guard list from [references/repository-guards.md](references/repository-guards.md) when that check ran, the statement from that reference, whether or not that check ran, that no participant runs or triggers any test, smoke checks included, the selected exemplar when "
         "item 4 selected one, and the session's scratch directory",
         "the selected exemplar sits beside, and never replaces, that content",
         "the same exemplar key and the body of its `capstone` comment, byte-identical across the three voters and "
