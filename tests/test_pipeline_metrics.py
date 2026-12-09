@@ -145,8 +145,27 @@ def test_the_duration_is_the_wall_clock_around_the_launch() -> None:
 def test_the_timestamps_are_taken_immediately_before_and_after_the_launch() -> None:
     assert (
         "Take the start timestamp with a command immediately before the launch and the end timestamp "
-        "when the launch returns"
+        "when the launch completes"
     ) in section()
+
+
+def test_a_subagent_launch_completes_at_its_completion_signal_not_at_dispatch() -> None:
+    assert (
+        "A subagent launch completes at its completion signal - the terminal completion or failure "
+        "notification, or the written report artifact"
+    ) in section()
+    assert (
+        "a launch that returns \"Async agent launched\" has not completed, the end timestamp is not "
+        "taken at dispatch, and the row stays open until the completion signal arrives"
+    ) in section()
+
+
+def test_a_stopped_pass_with_an_in_flight_launch_closes_the_row_before_composing() -> None:
+    assert (
+        "A pass that stops while a subagent launch is in flight records that row's end timestamp "
+        "when the in-flight launch's completion signal arrives, before it composes the summary"
+    ) in section()
+    assert "No row reaches the summary open" in section()
 
 
 def test_the_row_start_command_is_documented() -> None:
@@ -233,14 +252,28 @@ def test_a_row_label_names_the_seat_or_step_and_holds_no_quote() -> None:
         "`hunt 1/2` or `preflight (re-gate)`, and holds no quote."
     ) in section()
     assert (
-        "The runtime, model and effort values the record commands interpolate carry the same "
-        "constraints: no tab, no newline, no quote; a seat whose value breaks a constraint stops "
-        "the gate before the row opens, and the value is corrected in the seat's configuration."
-    ) in section()
-    assert (
         "The same interpolation covers the substituted paths: a `<metrics file>`, `<agent log>` "
         "or `<session scratch>` path containing a `'` has each `'` written as `'\\''`, the "
         "shell-quoting rule in `references/runtimes.md`."
+    ) in section()
+
+
+def test_seat_values_are_public_display_identifiers_validated_as_data() -> None:
+    assert (
+        "The runtime, model and effort values the record commands interpolate carry the same "
+        "constraints: no tab, no newline, no quote, and no local path or credential-shaped value - "
+        "they are the seat's public display identifiers, resolved from its configuration before "
+        "recording."
+    ) in section()
+    assert (
+        "The session validates each resolved value as data before the record command runs, checking "
+        "the value itself and not trusting its shell quoting, because shell quoting protects the "
+        "command's words but not the tab-delimited record."
+    ) in section()
+    assert (
+        "A value that breaks a constraint is rejected without echoing it: the record is left "
+        "untouched, the seat is not launched, the gate stops with a fixed reason, and the value is "
+        "corrected in the seat's configuration."
     ) in section()
 
 
@@ -288,6 +321,18 @@ def test_the_summary_is_composed_beside_the_stamped_artifact() -> None:
 
 def test_the_summary_holds_no_secrets_or_paths() -> None:
     assert "The summary contains no secrets, no local path and no scratch path." in section()
+
+
+def test_the_stop_reason_is_a_public_label_never_a_raw_diagnostic() -> None:
+    assert (
+        "The heading's end state or stop reason is a public label, never free text or a raw "
+        "diagnostic: it is composed from the gate's public identifiers - the phase label, the step "
+        "and the exit code - and a fixed failure-class word"
+    ) in section()
+    assert (
+        "a raw diagnostic can carry a path or a secret, so it stays in the run's log and never "
+        "enters the summary"
+    ) in section()
 
 
 def test_a_gate_pass_with_no_story_key_fills_the_heading_with_not_set() -> None:
@@ -394,13 +439,44 @@ def artifact_paths(g) -> dict[str, Path]:
     return out
 
 
+# The sanitization rule the pipeline skill binds (SKILL.md Metrics): a value the record commands
+# interpolate or the summary composes is a public display identifier. It carries no tab, no
+# newline, no quote, no absolute or ~ path, and no credential-shaped secret. The patterns are a
+# representative check of the fixtures; the rule in SKILL.md is the contract.
+def assert_public_value(value: str, what: str) -> None:
+    if re.search(r"[\t\n'\"]", value):
+        raise ValueError(f"the {what} carries a tab, a newline or a quote")
+    if re.search(r"(?<![\w])[/~]", value):
+        raise ValueError(f"the {what} carries a local path")
+    if re.search(r"\b(?:sk|ghp|gho|xox[baprs]|AKIA|AIza|github_pat)[-_][A-Za-z0-9_-]{8,}", value):
+        raise ValueError(f"the {what} carries a credential-shaped value")
+
+
 def record_start(g, label: str, runtime: str, model: str, effort: str) -> None:
-    """The documented row start command, with the session's values filled in."""
+    """The documented row start command, with the session's values filled in.
+
+    The session validates each resolved value as data before the record command runs (SKILL.md
+    Metrics, Recording a row): a value carrying a tab, a newline, a quote, a local path or a
+    credential-shaped secret is rejected, the record is left untouched and the seat is not launched.
+    """
+    for value, what in ((label, "row label"), (runtime, "runtime"), (model, "model"),
+                        (effort, "effort")):
+        assert_public_value(value, what)
     command = (
         f"printf 'start %s %s\\t%s\\t%s\\t%s\\n' \"$({STAMP})\" {shlex.quote(label)} "
         f"{shlex.quote(runtime)} {shlex.quote(model)} {shlex.quote(effort)} >> {shlex.quote(str(g.metrics))}"
     )
     subprocess.run(["bash", "-c", command], check=True, capture_output=True)
+
+
+def capture_stamp() -> str:
+    """The documented timestamp command's output, captured once.
+
+    The end timestamp is captured immediately after the launch completes, before any helper command
+    (a log lookup or a freshness check), so those helpers are not counted as launch time.
+    """
+    result = subprocess.run(["bash", "-c", STAMP], capture_output=True, text=True, check=True)
+    return result.stdout.strip()
 
 
 def record_end(g, label: str, tokens: str = "not reported", calls: str = "not reported") -> None:
@@ -412,10 +488,29 @@ def record_end(g, label: str, tokens: str = "not reported", calls: str = "not re
     subprocess.run(["bash", "-c", command], check=True, capture_output=True)
 
 
+def record_end_at(g, label: str, stamp: str, tokens: str = "not reported",
+                  calls: str = "not reported") -> None:
+    """The documented row end command, with a stamp captured before the launch was classified."""
+    command = (
+        f"printf 'end %s %s\\t%s\\t%s\\n' {shlex.quote(stamp)} {shlex.quote(label)} "
+        f"{shlex.quote(tokens)} {shlex.quote(calls)} >> {shlex.quote(str(g.metrics))}"
+    )
+    subprocess.run(["bash", "-c", command], check=True, capture_output=True)
+
+
 def record_drop(g, label: str) -> None:
     """The documented drop command, with the session's values filled in."""
     command = (
         f"printf 'drop %s %s\\n' \"$({STAMP})\" {shlex.quote(label)} "
+        f">> {shlex.quote(str(g.metrics))}"
+    )
+    subprocess.run(["bash", "-c", command], check=True, capture_output=True)
+
+
+def record_drop_at(g, label: str, stamp: str) -> None:
+    """The documented drop command, with a stamp captured before the launch was classified."""
+    command = (
+        f"printf 'drop %s %s\\n' {shlex.quote(stamp)} {shlex.quote(label)} "
         f">> {shlex.quote(str(g.metrics))}"
     )
     subprocess.run(["bash", "-c", command], check=True, capture_output=True)
@@ -475,16 +570,19 @@ def record_after_launch(g, label: str, result: subprocess.CompletedProcess, key:
 
     The launch dropped when it exited 0 on the phase's own reuse hit line, or exited non-zero
     without a fresh agent log - absent, or an earlier attempt's stale leftover; every other
-    launch keeps its row.
+    launch keeps its row. The end timestamp is captured immediately after the launch completes,
+    before the reuse-line read or the freshness check, so those helper commands are not counted
+    as launch time.
     """
+    stamp = capture_stamp()
     reuse_lines = [line for line in result.stderr.splitlines() if line.startswith("reuse:")]
     hit = bool(reuse_lines) and re.fullmatch(r"reuse: hit \S+ from run \S+", reuse_lines[0])
     if result.returncode == 0 and hit:
-        record_drop(g, label)
+        record_drop_at(g, label, stamp)
     elif result.returncode != 0 and not agent_log_fresh(g, key, label):
-        record_drop(g, label)
+        record_drop_at(g, label, stamp)
     else:
-        record_end(g, label)
+        record_end_at(g, label, stamp)
 
 
 def _nanoseconds(stamp: str) -> int:
@@ -511,15 +609,20 @@ def parse_record(path: Path) -> list[tuple[str, str, str, list[str]]]:
 
 
 def row_labels(path: Path) -> list[str]:
-    """The row labels in launch order: their recorded start lines, minus any that were dropped."""
+    """The row labels in launch order: their recorded start lines, minus any that were dropped.
+
+    A row label is unique within the gate pass, so a second start for a label already started is
+    a record error and raises rather than collapsing the two starts into one row.
+    """
     labels = []
     dropped: set[str] = set()
     for kind, _, label, _ in parse_record(path):
         if kind == "start" and label not in ("start",):
             if label in dropped:
                 raise ValueError(f"the dropped label {label!r} was reused in {path}")
-            if label not in labels:
-                labels.append(label)
+            if label in labels:
+                raise ValueError(f"the row label {label!r} was started twice in {path}")
+            labels.append(label)
         elif kind == "drop":
             dropped.add(label)
     return [label for label in labels if label not in dropped]
@@ -530,7 +633,8 @@ def row_durations_ns(path: Path) -> dict[str, int]:
 
     A dropped label is not a row: its drop line is not an end timestamp, and it is excluded
     even when a start line for it was recorded before the drop. A dropped label that was
-    restarted, or a row started with neither an end nor a drop, is a record error and raises.
+    restarted, a label started twice, or a row started with neither an end nor a drop, is a
+    record error and raises.
     """
     starts: dict[str, int] = {}
     ends: dict[str, int] = {}
@@ -541,6 +645,8 @@ def row_durations_ns(path: Path) -> dict[str, int]:
         if kind == "start":
             if label in dropped:
                 raise ValueError(f"the dropped label {label!r} was reused in {path}")
+            if label in starts:
+                raise ValueError(f"the row label {label!r} was started twice in {path}")
             starts[label] = _nanoseconds(stamp)
         elif kind == "end":
             ends[label] = _nanoseconds(stamp)
@@ -575,12 +681,35 @@ def summary_template() -> str:
     return text[start:end]
 
 
-def composed_summary(g) -> str:
+def _escape_cell(value: str) -> str:
+    r"""The shared template: in a cell value, a `|` is written as `\|` and a line break as a space."""
+    return value.replace("|", "\\|").replace("\n", " ")
+
+
+def _figure_total(figures: dict[str, list[str]], rows: list[str], index: int) -> str:
+    """One per-figure total value: the sum of the reported figures, plus the `partial` note when
+    any launch was not reported or excluded as cumulative (shared metrics reference, Run totals)."""
+    if not rows:
+        return "not applicable"
+    values = [figures[label][index] for label in rows if len(figures[label]) > index]
+    not_reported = sum(1 for v in values if v == "not reported")
+    cumulative = sum(1 for v in values if v.endswith("cumulative"))
+    reported = [int(v) for v in values if re.fullmatch(r"[0-9]+", v)]
+    total = str(sum(reported)) if reported else "not reported"
+    if not_reported or cumulative:
+        return f"{total} [partial: {not_reported} not reported, {cumulative} cumulative]"
+    return total
+
+
+def composed_summary(g, end_state: str) -> str:
     """The gate pass's summary, composed from the record in the vendored template's shape.
 
-    A pass with no launches composes the reference's no-launch form: the table is replaced by
-    the line `no launches` and each per-figure total reads `not applicable`.
+    `end_state` is the heading's public end state or stop reason label; a value carrying a tab,
+    a local path or a credential-shaped secret is rejected (SKILL.md Metrics, Summary). A pass
+    with no launches composes the reference's no-launch form: the table is replaced by the line
+    `no launches` and each per-figure total reads `not applicable`.
     """
+    assert_public_value(end_state, "end state or stop reason")
     rows = row_labels(g.metrics)
     durations = row_durations_ns(g.metrics)
     stamps = {
@@ -595,9 +724,16 @@ def composed_summary(g) -> str:
         label: fields for kind, _, label, fields in parse_record(g.metrics)
         if kind == "end" and label not in ("start", "end")
     }
+    span = invocation_span_ns(g.metrics)
+    elapsed = _format(span) if span is not None else "not reported"
     out = []
     table_open = False
+    skip_blank = False
     for line in summary_template().splitlines():
+        if skip_blank and line == "":
+            skip_blank = False
+            continue
+        skip_blank = False
         if line.startswith("|"):
             if table_open:
                 continue
@@ -608,21 +744,26 @@ def composed_summary(g) -> str:
                 table_open = True
                 for label in rows:
                     cells = [label, *seats[label], _format(durations[label]), *figures[label]]
-                    out.append("| " + " | ".join(cells) + " |")
+                    out.append("| " + " | ".join(_escape_cell(c) for c in cells) + " |")
             else:
                 out.append(line)
             continue
         if line.startswith("<one line per extra"):
-            continue  # the gate has no extras
-        line = line.split(" [partial:")[0]
+            skip_blank = True  # the gate has no extras: drop the placeholder and the blank after it
+            continue
+        if line.startswith("- Tokens:"):
+            out.append(f"- Tokens: {_figure_total(figures, rows, 0)}")
+            continue
+        if line.startswith("- Tool calls:"):
+            out.append(f"- Tool calls: {_figure_total(figures, rows, 1)}")
+            continue
         line = (
             line.replace("<skill>", "adversarial-review-pipeline")
             .replace("<story key>", "SKL-124")
-            .replace("<end state or stop reason>", "converged")
-            .replace("<elapsed>", _format(invocation_span_ns(g.metrics)))
-            .replace("<invocation_start>", stamps["start"])
-            .replace("<invocation_end>", stamps["end"])
-            .replace("<sum>", "not applicable" if not rows else "not reported")
+            .replace("<end state or stop reason>", end_state)
+            .replace("<elapsed>", elapsed)
+            .replace("<invocation_start>", stamps.get("start", "not recorded"))
+            .replace("<invocation_end>", stamps.get("end", "not recorded"))
         )
         out.append(line)
     return "\n".join(out)
@@ -649,7 +790,12 @@ def test_a_command_launch_is_recorded_with_its_duration(gate) -> None:
 
 
 def test_a_subagent_launch_is_recorded_as_one_row(gate) -> None:
-    """The subagent path: a dossier hunt recorded around the subagent's report is one row."""
+    """The subagent path: a dossier hunt recorded around the subagent's report is one row.
+
+    The report artifact path is resolved before the start stamp, so the path helper is not
+    counted as launch time; the report write stands in for the subagent's run, and the row's end
+    timestamp is taken after it, at the completion signal.
+    """
     g = gate
     record_invocation_start(g)
     record_start(g, "preflight", "command", "not set", "not set")
@@ -663,8 +809,8 @@ def test_a_subagent_launch_is_recorded_as_one_row(gate) -> None:
         env=g.env,
     )
     assert dossier.returncode == 0, dossier.stdout + dossier.stderr
-    record_start(g, "hunt", "claude-code", "test/hunter", "high")
     artifact = artifact_paths(g)["hunt"]
+    record_start(g, "hunt", "claude-code", "test/hunter", "high")
     subprocess.run(
         ["bash", "-c", f"printf 'REVIEW-RAN: yes\\nhunt ok\\n' > {shlex.quote(str(artifact))}"],
         check=True, capture_output=True,
@@ -680,6 +826,98 @@ def test_a_subagent_launch_is_recorded_as_one_row(gate) -> None:
     assert rows["hunt"] == ["claude-code", "test/hunter", "high"]
     record_invocation_end(g)
     assert invocation_span_ns(g.metrics) is not None
+
+
+def test_a_background_subagent_launch_closes_its_row_at_completion_not_at_dispatch(gate) -> None:
+    """AC2 on a runtime whose subagent launch returns at dispatch: the launch acknowledges
+    dispatch immediately and completes later, so the row's end timestamp is taken at the
+    completion signal - the written report - after the subagent's run, not at dispatch. The
+    duration therefore covers the launch; a row closed at dispatch would not span the run."""
+    g = gate
+    record_invocation_start(g)
+    record_start(g, "preflight", "command", "not set", "not set")
+    preflight(g)
+    record_end(g, "preflight")
+    record_start(g, "sweep", "opencode", "test/sweeper", "not set")
+    assert run_sweep(g).returncode == 0
+    record_end(g, "sweep")
+    dossier = run_script(
+        "dossier", "hunt", "--repo", str(g.repo), "--base", "HEAD", "--scratch", str(g.scratch),
+        env=g.env,
+    )
+    assert dossier.returncode == 0, dossier.stdout + dossier.stderr
+    artifact = artifact_paths(g)["hunt"]
+    record_start(g, "hunt", "claude-code", "test/hunter", "high")
+    # The launch acknowledges dispatch immediately, as a background subagent's does; it has not
+    # completed, so no end timestamp is taken here.
+    dispatched = subprocess.run(
+        ["bash", "-c", "printf 'Async agent launched\\n'"],
+        check=True, capture_output=True, text=True,
+    )
+    assert "Async agent launched" in dispatched.stdout
+    # The subagent completes later: its report is the completion signal, written after a one-second
+    # run. The row closes only here.
+    subprocess.run(
+        ["bash", "-c", f"{{ sleep 1; printf 'REVIEW-RAN: yes\\nhunt ok\\n'; }} > {shlex.quote(str(artifact))}"],
+        check=True, capture_output=True,
+    )
+    record_end(g, "hunt", "not reported", "not reported")
+    assert row_labels(g.metrics) == ["preflight", "sweep", "hunt"]
+    durations = row_durations_ns(g.metrics)
+    assert durations["hunt"] >= 1_000_000_000, (
+        "the row closed at dispatch, not at the completion signal: the duration does not span the "
+        "subagent's one-second run"
+    )
+
+
+def test_a_seat_value_with_a_tab_is_rejected_and_the_record_left_untouched(gate) -> None:
+    """A tab inside a seat value does not enter the tab-delimited record: the session validates
+    the value as data and rejects it before the row opens, leaving the record untouched."""
+    g = gate
+    record_invocation_start(g)
+    before = g.metrics.read_text()
+    with pytest.raises(ValueError):
+        record_start(g, "sweep", "opencode", "test\tmodel", "not set")
+    assert g.metrics.read_text() == before, "the rejected value reached the record"
+    assert row_labels(g.metrics) == []
+
+
+def test_a_credential_shaped_seat_value_is_rejected_and_the_record_left_untouched(gate) -> None:
+    """A credential-shaped seat value is not recorded: the session validates it as data and
+    rejects it before the row opens, without echoing it into the record."""
+    g = gate
+    record_invocation_start(g)
+    before = g.metrics.read_text()
+    # A synthetic credential-shaped value, built at runtime so no credential-shaped literal sits
+    # in the file; the repository's leak scan bans those shapes.
+    credential_shaped = "sk-" + "a1" * 12
+    with pytest.raises(ValueError):
+        record_start(g, "sweep", "opencode", credential_shaped, "not set")
+    assert g.metrics.read_text() == before, "the rejected value reached the record"
+    assert row_labels(g.metrics) == []
+
+
+def test_a_stop_reason_carrying_a_path_is_rejected_before_the_summary(gate) -> None:
+    """A raw diagnostic carrying a local path is not composed into the heading: the composer
+    rejects the unsafe stop reason instead of rendering it."""
+    g = gate
+    record_invocation_start(g)
+    record_invocation_end(g)
+    with pytest.raises(ValueError):
+        composed_summary(g, "stopped: sweep failed (/tmp/qa-scratch/sweep-agent.err, exit 2)")
+
+
+def test_a_second_start_for_a_label_is_rejected(gate) -> None:
+    """Two starts for one label do not collapse into one row with the later duration: a row label
+    is unique within the gate pass, so reading a record that holds two starts for a label raises."""
+    g = gate
+    record_start(g, "sweep", "opencode", "test/sweeper", "not set")
+    record_end(g, "sweep")
+    record_start(g, "sweep", "opencode", "test/sweeper", "not set")
+    with pytest.raises(ValueError):
+        row_durations_ns(g.metrics)
+    with pytest.raises(ValueError):
+        row_labels(g.metrics)
 
 
 def test_each_hunt_shard_is_its_own_row(gate) -> None:
@@ -993,7 +1231,7 @@ def test_the_composed_summary_holds_no_local_or_scratch_path(gate) -> None:
     assert run_sweep(g).returncode == 0
     record_end(g, "sweep")
     record_invocation_end(g)
-    summary = composed_summary(g)
+    summary = composed_summary(g, "converged")
     assert not re.search(r"<[^>]+>", summary), f"the composed summary left a placeholder: {summary}"
     for path in (g.scratch, g.repo, g.tmp):
         assert str(path) not in summary, f"the summary carries a local path: {path}"
@@ -1005,7 +1243,117 @@ def test_a_stopped_pass_with_no_launches_composes_the_no_launches_summary(gate) 
     record_invocation_start(g)
     record_invocation_end(g)
     assert row_labels(g.metrics) == []
-    summary = composed_summary(g)
+    summary = composed_summary(g, "stopped: sweep failed (exit 17)")
     assert "no launches" in summary
     assert "not applicable" in summary
     assert not re.search(r"<[^>]+>", summary), f"the composed summary left a placeholder: {summary}"
+
+
+def test_the_composed_summary_matches_the_expected_for_a_launched_pass(gate) -> None:
+    """The complete summary of a converged launched pass: the heading, one row per launch with its
+    seat fields, and the per-figure totals carrying the partial note (every launch not reported)."""
+    g = gate
+    record_invocation_start(g)
+    record_start(g, "preflight", "command", "not set", "not set")
+    preflight(g)
+    record_end(g, "preflight")
+    record_start(g, "sweep", "opencode", "test/sweeper", "not set")
+    assert run_sweep(g).returncode == 0
+    record_end(g, "sweep")
+    record_invocation_end(g)
+    durations = row_durations_ns(g.metrics)
+    stamps = {kind: stamp for kind, stamp, label, _ in parse_record(g.metrics)
+              if label in ("start", "end")}
+    expected = "\n".join([
+        "Run metrics: adversarial-review-pipeline SKL-124 - converged",
+        "",
+        "| Role | Runtime | Model | Effort | Duration | Tokens | Tool calls |",
+        "|---|---|---|---|---|---|---|",
+        f"| preflight | command | not set | not set | {_format(durations['preflight'])} "
+        "| not reported | not reported |",
+        f"| sweep | opencode | test/sweeper | not set | {_format(durations['sweep'])} "
+        "| not reported | not reported |",
+        "",
+        "Totals",
+        f"- Elapsed wall-clock: {_format(invocation_span_ns(g.metrics))} "
+        f"({stamps['start']} to {stamps['end']})",
+        "- Tokens: not reported [partial: 2 not reported, 0 cumulative]",
+        "- Tool calls: not reported [partial: 2 not reported, 0 cumulative]",
+    ])
+    assert composed_summary(g, "converged") == expected
+
+
+def test_the_composed_summary_matches_the_expected_for_a_stopped_pass(gate) -> None:
+    """The complete summary of a stopped pass: the public stop reason in the heading, the rows
+    recorded before the stop, and the per-figure totals carrying the partial note."""
+    g = gate
+    record_invocation_start(g)
+    record_start(g, "preflight", "command", "not set", "not set")
+    preflight(g)
+    record_end(g, "preflight")
+    record_start(g, "sweep", "opencode", "test/sweeper", "not set")
+    result = run_script(
+        "run", "sweep", "--repo", str(g.repo), "--base", "HEAD", "--scratch", str(g.scratch),
+        "--model", "test/sweeper", "--agent-cmd", 'printf "REVIEW-RAN: yes\\npartial\\n"; exit 7', env=g.env,
+    )
+    assert result.returncode == 15, result.stdout + result.stderr
+    record_after_launch(g, "sweep", result, "sweep")
+    record_invocation_end(g)
+    stop_reason = f"stopped: sweep failed (exit {result.returncode})"
+    durations = row_durations_ns(g.metrics)
+    stamps = {kind: stamp for kind, stamp, label, _ in parse_record(g.metrics)
+              if label in ("start", "end")}
+    expected = "\n".join([
+        f"Run metrics: adversarial-review-pipeline SKL-124 - {stop_reason}",
+        "",
+        "| Role | Runtime | Model | Effort | Duration | Tokens | Tool calls |",
+        "|---|---|---|---|---|---|---|",
+        f"| preflight | command | not set | not set | {_format(durations['preflight'])} "
+        "| not reported | not reported |",
+        f"| sweep | opencode | test/sweeper | not set | {_format(durations['sweep'])} "
+        "| not reported | not reported |",
+        "",
+        "Totals",
+        f"- Elapsed wall-clock: {_format(invocation_span_ns(g.metrics))} "
+        f"({stamps['start']} to {stamps['end']})",
+        "- Tokens: not reported [partial: 2 not reported, 0 cumulative]",
+        "- Tool calls: not reported [partial: 2 not reported, 0 cumulative]",
+    ])
+    assert composed_summary(g, stop_reason) == expected
+
+
+def test_the_composed_summary_handles_a_missing_invocation_timestamp(gate) -> None:
+    """A record without invocation_start or invocation_end still composes: the elapsed wall-clock
+    reads not reported and each timestamp that was not recorded reads not recorded."""
+    g = gate
+    record_start(g, "preflight", "command", "not set", "not set")
+    preflight(g)
+    record_end(g, "preflight")
+    summary = composed_summary(g, "converged")
+    assert "- Elapsed wall-clock: not reported (not recorded to not recorded)" in summary
+    assert not re.search(r"<[^>]+>", summary), f"the composed summary left a placeholder: {summary}"
+
+
+def test_the_composed_summary_refuses_a_record_with_an_open_row(gate) -> None:
+    """No row reaches the summary open: a record whose row was started but has neither an end nor
+    a drop cannot compose. This is what keeps a stopped pass with an in-flight launch from reaching
+    the summary with an open row - the pass must close the row at the completion signal first."""
+    g = gate
+    record_invocation_start(g)
+    record_start(g, "hunt", "claude-code", "test/hunter", "high")
+    # The subagent launch is in flight: the row is open, with no end or drop recorded yet.
+    record_invocation_end(g)
+    with pytest.raises(ValueError):
+        composed_summary(g, "converged")
+
+
+def test_a_pipe_in_a_cell_value_is_escaped(gate) -> None:
+    r"""In a cell value a `|` is written as `\|` (shared metrics reference), so a pipe in a seat
+    value does not break the table into extra columns."""
+    g = gate
+    record_invocation_start(g)
+    record_start(g, "sweep", "opencode", "test|sweeper", "not set")
+    record_end(g, "sweep")
+    record_invocation_end(g)
+    summary = composed_summary(g, "converged")
+    assert r"| sweep | opencode | test\|sweeper | not set |" in summary
