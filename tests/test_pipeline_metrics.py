@@ -199,11 +199,21 @@ def test_the_end_stamp_is_taken_before_the_launch_is_classified() -> None:
     """The end stamp ordering is in the contract, not only in the fixtures: the stamp is taken when
     the launch completes, before the reuse-line read and the freshness check, and the documented
     end and drop commands for a `run` launch write the held stamp read back from the end-stamp
-    file."""
+    file. The capture wrapper keeps the launch's own exit status and clears any earlier stamp
+    first, and a stamp that is missing, empty or older than the row's start is a record error."""
     assert (
         "The end timestamp is taken when the launch completes, failed or not, before the launch is "
         "classified: before the `reuse:` line is read and before the freshness check runs, so no "
         "classification helper counts as launch time."
+    ) in section()
+    assert (
+        "rm -f '<session scratch>/end-stamp'; <launch command>; rc=$?; "
+        "python3 -c 'import time; n=time.time_ns(); "
+        "print(f\"{n//10**9}.{n%10**9:09d}\")' > '<session scratch>/end-stamp'; (exit \"$rc\")"
+    ) in section()
+    assert (
+        "The wrapper's exit status is the launch's own: the Non-launch classification, the shard "
+        "driver's stop at the first non-zero exit and the stop reason's exit code all read it"
     ) in section()
     assert (
         "printf 'end %s %s\\t%s\\t%s\\n' \"$(cat '<session scratch>/end-stamp')\" '<row label>' "
@@ -212,6 +222,11 @@ def test_the_end_stamp_is_taken_before_the_launch_is_classified() -> None:
     assert (
         "printf 'drop %s %s\\n' \"$(cat '<session scratch>/end-stamp')\" '<row label>' "
         ">> '<metrics file>'"
+    ) in section()
+    assert (
+        "An `end` or `drop` line is written only when the stamp it carries is this row's: a stamp "
+        "that is missing, empty, or older than the row's start stamp is a record error the summary "
+        "refuses."
     ) in section()
 
 
@@ -321,8 +336,11 @@ def test_seat_values_are_public_display_identifiers_validated_as_data() -> None:
         "its configuration before recording."
     ) in section()
     assert (
-        "Credential-shaped means matching the repository's leak-scan shapes in "
-        "`scripts/leak-patterns.txt`, the patterns `scripts/leak_scan.py` enforces."
+        "Credential-shaped means matching a credential shape, the generic shapes the skill "
+        "carries with it: a provider key prefix - `sk-`, `ghp_`, `gho_`, `ghs_`, `ghu_`, "
+        "`ghr_`, `github_pat_`, `lin_api_`, an `xox`-prefixed app token, an AWS `AKIA` key or a "
+        "Google `AIza` key - followed by at least eight further key characters, or a PEM "
+        "private-key header."
     ) in section()
     assert (
         "The session validates each resolved value as data before the record command runs, checking "
@@ -501,17 +519,19 @@ def artifact_paths(g) -> dict[str, Path]:
 # The sanitization rule the pipeline skill binds (SKILL.md Metrics): a value the record commands
 # interpolate or the summary composes is a public display identifier. It carries no control
 # character, no quote, no backslash, no absolute or ~ path, and no credential-shaped secret; the
-# credential shapes mirror the repository's leak-scan patterns (scripts/leak-patterns.txt), whose
-# AWS and Google forms carry no separator after the prefix. The patterns are a representative check
-# of the fixtures; the rule in SKILL.md is the contract.
+# credential shapes mirror the inline list in SKILL.md, which travels with the installed skill
+# (the skill runs in consumer repositories that have no leak-scan script). The patterns are a
+# representative check of the fixtures; the rule in SKILL.md is the contract.
 def assert_public_value(value: str, what: str) -> None:
     if re.search(r"[\t\n\r'\\\"]", value):
         raise ValueError(f"the {what} carries a control character, a quote or a backslash")
     if re.search(r"(?<![\w])[/~]", value):
         raise ValueError(f"the {what} carries a local path")
     if (
-        re.search(r"\b(?:sk|ghp|gho|xox[baprs]|github_pat)[-_][A-Za-z0-9_-]{8,}", value)
+        re.search(r"\b(?:sk|gh[pousr]|github_pat|lin_api)[_-][A-Za-z0-9_-]{8,}", value)
+        or re.search(r"\bxox[baprs][-_][A-Za-z0-9_-]{8,}", value)
         or re.search(r"\b(?:AKIA|AIza)[A-Za-z0-9_-]{8,}", value)
+        or "PRIVATE KEY-----" in value
     ):
         raise ValueError(f"the {what} carries a credential-shaped value")
 
@@ -710,8 +730,9 @@ def row_durations_ns(path: Path) -> dict[str, int]:
 
     A dropped label is not a row: its drop line is not an end timestamp, and it is excluded
     even when a start line for it was recorded before the drop. A dropped label that was
-    restarted, a label started twice, or a row started with neither an end nor a drop, is a
-    record error and raises.
+    restarted, a label started twice, a row started with neither an end nor a drop, or a row
+    whose end precedes its start - a stamp misread from an earlier launch, which the wrapper's
+    `rm -f` and held-stamp rule keep out of the record - is a record error and raises.
     """
     starts: dict[str, int] = {}
     ends: dict[str, int] = {}
@@ -732,6 +753,12 @@ def row_durations_ns(path: Path) -> dict[str, int]:
     dangling = sorted(label for label in starts if label not in ends and label not in dropped)
     if dangling:
         raise ValueError(f"rows with neither an end nor a drop in {path}: {', '.join(dangling)}")
+    negative = sorted(
+        label for label in starts
+        if label in ends and ends[label] < starts[label]
+    )
+    if negative:
+        raise ValueError(f"rows whose end precedes their start in {path}: {', '.join(negative)}")
     return {
         label: ends[label] - starts[label]
         for label in starts
@@ -986,9 +1013,11 @@ def test_a_credential_shaped_seat_value_is_rejected_and_the_record_left_untouche
     record_invocation_start(g)
     before = g.metrics.read_text()
     # Synthetic credential-shaped values, built at runtime so no credential-shaped literal sits
-    # in the file; the repository's leak scan bans those shapes, and the AWS and Google forms
+    # in the file; the shapes are the inline list in SKILL.md, and the AWS and Google forms
     # carry no separator after the prefix.
-    for credential_shaped in ("sk-" + "a1" * 12, "AKIA" + "B2" * 8, "AIza" + "S3" * 8):
+    pem_header = "-----BEGIN " + "OPENSSH PRIVATE KEY" + "-----"
+    for credential_shaped in ("sk-" + "a1" * 12, "AKIA" + "B2" * 8, "AIza" + "S3" * 8,
+                              "lin_api_" + "c3" * 12, "ghs_" + "d4" * 12, pem_header):
         with pytest.raises(ValueError):
             record_start(g, "sweep", "opencode", credential_shaped, "not set")
     assert g.metrics.read_text() == before, "the rejected value reached the record"
@@ -1165,6 +1194,54 @@ def test_a_usage_error_before_the_launch_drops_its_row(gate) -> None:
     record_after_launch(g, "sweep", result, "sweep")
     assert row_labels(g.metrics) == []
     assert "sweep" not in row_durations_ns(g.metrics)
+
+
+def test_the_documented_wrapper_returns_the_launchs_own_exit_status(gate) -> None:
+    """The documented `run <phase>` capture wrapper runs the launch, captures the stamp, and then
+    exits with the launch's own status: a pre-launch refusal inside the wrapper (missing
+    --agent-cmd, exit 2) still exits non-zero, the stamp file holds this launch's stamp, and the
+    non-launch rule classifies the refusal as a drop, so a launch that launched nothing gets no
+    row and the stop reason keeps its exit code."""
+    g = gate
+    record_invocation_start(g)
+    record_start(g, "sweep", "opencode", "test/sweeper", "not set")
+    stamp_file = g.session_scratch / "end-stamp"
+    err_file = g.session_scratch / "wrap.err"
+    # The documented wrapper, verbatim in shape, around a launch the script refuses before any
+    # agent; the stderr redirection is a fixture detail so the classification can read it.
+    wrapper = (
+        f"rm -f {shlex.quote(str(stamp_file))}; "
+        f"bash {shlex.quote(str(SCRIPT))} run sweep --repo {shlex.quote(str(g.repo))} "
+        f"--base HEAD --scratch {shlex.quote(str(g.scratch))} --model test/sweeper "
+        f"2> {shlex.quote(str(err_file))}; "
+        f"rc=$?; {STAMP} > {shlex.quote(str(stamp_file))}; "
+        f"(exit \"$rc\")"
+    )
+    wrapped = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
+    assert wrapped.returncode == 2, wrapped.stdout + wrapped.stderr
+    assert stamp_file.read_text().strip(), "the wrapper captured no stamp"
+    result = subprocess.CompletedProcess([], 2, wrapped.stdout, err_file.read_text())
+    record_after_launch(g, "sweep", result, "sweep")
+    assert row_labels(g.metrics) == [], "the pre-launch refusal kept a row"
+    assert "sweep" not in row_durations_ns(g.metrics)
+
+
+def test_a_row_ending_before_its_start_is_refused(gate) -> None:
+    """A stamp misread from an earlier launch - the row's end older than its start - is a record
+    error the summary refuses, never a negative duration rendered into the table."""
+    g = gate
+    record_invocation_start(g)
+    record_start(g, "sweep", "opencode", "test/sweeper", "not set")
+    earlier = "1000.000000000"
+    subprocess.run(
+        ["bash", "-c",
+         f"printf 'end %s %s\\t%s\\t%s\\n' {shlex.quote(earlier)} 'sweep' 'not reported' "
+         f"'not reported' >> {shlex.quote(str(g.metrics))}"],
+        check=True, capture_output=True,
+    )
+    record_invocation_end(g)
+    with pytest.raises(ValueError):
+        composed_summary(g, "converged")
 
 
 def test_a_stale_agent_log_does_not_keep_a_usage_refused_row(gate) -> None:
