@@ -70,3 +70,71 @@ QA rules AC4 met on the `## Metrics` rule that the summary carries no local or s
 
 Decision: SKL-124 moves back to In Progress, with AC2 amended by a dated deployment-review note.
 No story blocks SKL-124.
+
+## Round 2 - 2026-12-09
+
+Path: `no-deployment`; the repository profile has `environments: []`.
+Target: merged commit `11bf036ecbb552aa7116e4e219df0325809f5e80` on `main`, confirmed an ancestor of `origin/main`.
+The target's tree equals the tree of the reviewed and CI-tested PR head `d681b03`.
+There is no visual surface, so there are no screenshots.
+The round-1 record above is history, not the verdict on this target.
+
+### Round-2 fixtures
+
+- A throwaway clone of the target, recorded with the `## Metrics` commands as written, one metrics file per gate pass.
+- Real gate passes with the repository profile's `review.pre_pr` seats (sweep, hunt and arbitrate, all on opencode), with the full suite off.
+  Pass 1 ran a two-shard hunt and stopped when the hunt shard re-run timed out (exit 19).
+  Pass 2 resumed on shard 1's acceptance and stopped when the arbiter refused a dossier with no hunt results (exit 17).
+  Pass 3, unsharded, ran preflight, sweep, hunt and arbitration to an arbiter verdict of `not converged`.
+- Pass 4: one real background subagent arbitration on Claude Code, through `dossier`, the subagent, `record` and `cleanup`.
+
+QA ran no local test suite; the PR check is the only test result used.
+`scripts/vendor_shared.py --check` exited 0 at the target.
+
+### Round-2 evidence
+
+- Tracker evidence: SKL-124, comment `c2c4bbc9`.
+- Raw record, attached to that story:
+  - `SKL-124 QA round 2 - gate passes, subagent timing and item assertions`: each pass's raw record, launch outcomes, per-row stamps against the script's elapsed, composed summaries, the path and secret scan, the subagent timing figures and the adjudication.
+  - `SKL-124 QA round 2 - real gate pass arbitration report (pass 3)` and `SKL-124 QA round 2 - subagent arbitration report (pass 4)`: the two arbiters' reports.
+- [PR CI](https://github.com/noahwhite/agent-skills/actions/runs/48212330327) on the head above: `checks` and `discovery` succeeded, and `Repository tests` reported 4444 passed.
+- [Merged CI](https://github.com/noahwhite/agent-skills/actions/runs/48215443415) on the target: `checks` and `discovery` succeeded.
+- [Implementation PR](https://github.com/noahwhite/agent-skills/pull/428): merged as the target, with its review of record bound to the head above.
+
+### Round-2 verdicts
+
+| Item | Verdict | Evidence |
+|---|---|---|
+| AC1 One row per launch, in launch order, with role, runtime, model and effort | Verified: each hunt shard and the shard re-run have their own row, failed launches keep theirs, and every row carries its seat fields. | Passes 1-4 |
+| AC2 Duration taken around each launch, command and subagent alike | Pending owner ruling, below; command rows match the script's elapsed to the second, and the subagent row closes at completion, not dispatch. | Pass 4; subagent timing figures |
+| AC3 Every pass, a stopped one included, ends with the summary | Verified: all four passes composed a summary, two of them stopped. | Composed summaries |
+| AC4 No secret, local path or scratch path in the summary | Verified: the path and secret scan matches nothing in the four summaries. | Path and secret scan |
+| AC5 Unread tokens and tool calls read `not reported` | Verified in every row and every total. | Composed summaries |
+| DoD All acceptance criteria met | Pending owner ruling through AC2. | AC2 |
+| DoD Unit/integration tests written and passing | Verified in PR CI; the background-launch test is labelled an illustration, so AC2 rests on the pass 4 measurement. | PR CI |
+| DoD Independently reviewed | Verified: the review of record is bound to the merged head, and its final round was clean. | Implementation PR |
+| DoD Docs updated | Verified: skill text, manifest and regenerated metrics copy. | Vendoring check |
+| DoD Verified in staging | Verified: the staging half is correct by design on the `no-deployment` path; pass 3 ran sweep, hunt and arbitration with the repository profile, and each row's start and end stamps match its duration, with no secret or local path. | Pass 3 |
+| DoD No critical bugs/regressions | Verified: QA rules both arbiter Critical findings Medium, below. | Adjudication |
+
+### AC2 pending owner ruling
+
+Text: "Each row's duration is wall-clock time taken immediately before and after its launch, for command and subagent launches alike."
+The round-1 failure is fixed: on Claude Code the dispatch returned 2.692 seconds after the row opened, and the row closed 114.334 seconds after it opened, 0.331 seconds after the runtime's reported 111.311-second run ended.
+Reading A takes "after its launch" as the session's first command on the completion signal, and under it AC2 is met on every runtime measured.
+Reading B takes "immediately after" to exclude the session's latency between the subagent finishing and the end stamp, as the story's risk on polling time inside the timed interval states.
+Under reading B, AC2 is met on Claude Code and not met when the gate session runs on OpenCode.
+There, two stand-in subagents recorded by the pass 3 phase agents closed their rows 11.280 and 27.095 seconds after the subagent finished, which is 55% and 74% of those rows.
+The product owner owns the ruling.
+
+### Round-2 findings
+
+The pass 3 arbiter ruled two Critical findings, and an independent subagent arbiter rated the same two Medium.
+QA rules both Medium; neither fails an acceptance criterion.
+The first is the subagent latency in the ruling above.
+The second is the stopped-pass wait for an in-flight subagent: the skill bounds it at the phase deadline but names no command that wakes the session at that deadline, so a lost completion notification leaves the row open and the summary uncomposed.
+No gate pass here hit that case, and both stopped passes composed.
+Outside this story, the arbitration dossier omits sharded hunt reports, which stopped pass 2; SKL-408 already tracks it.
+
+Decision: no item failed and AC2 awaits the product owner's ruling, so SKL-124 stays in In Deployment Review.
+No story blocks SKL-124.
