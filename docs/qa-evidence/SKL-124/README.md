@@ -1,4 +1,4 @@
-# SKL-124 QA evidence - round 1
+# SKL-124 QA evidence
 
 Date: 2026-12-08.
 Path: `no-deployment`; the repository profile has `environments: []`.
@@ -75,7 +75,7 @@ No story blocks SKL-124.
 
 Path: `no-deployment`; the repository profile has `environments: []`.
 Target: merged commit `11bf036ecbb552aa7116e4e219df0325809f5e80` on `main`, confirmed an ancestor of `origin/main`.
-The target's tree equals the tree of the reviewed and CI-tested PR head `d681b03`.
+The target's tree equals the tree of the reviewed and CI-tested PR head `d681b03381afcdd939100eec9a7d80256229c516`.
 There is no visual surface, so there are no screenshots.
 The round-1 record above is history, not the verdict on this target.
 
@@ -87,6 +87,7 @@ The round-1 record above is history, not the verdict on this target.
   Pass 2 resumed on shard 1's acceptance and stopped when the arbiter refused a dossier with no hunt results (exit 17).
   Pass 3, unsharded, ran preflight, sweep, hunt and arbitration to an arbiter verdict of `not converged`.
 - Pass 4: one real background subagent arbitration on Claude Code, through `dossier`, the subagent, `record` and `cleanup`.
+- OpenCode parent probes: the pass 3 sweep and hunt agents, each an OpenCode session, each launched a stand-in background subagent (4.009-second and 5.008-second runs) and recorded its row with the documented start and end commands.
 
 QA ran no local test suite; the PR check is the only test result used.
 `scripts/vendor_shared.py --check` exited 0 at the target.
@@ -106,14 +107,14 @@ QA ran no local test suite; the PR check is the only test result used.
 | Item | Verdict | Evidence |
 |---|---|---|
 | AC1 One row per launch, in launch order, with role, runtime, model and effort | Verified: each hunt shard and the shard re-run have their own row, failed launches keep theirs, and every row carries its seat fields. | Passes 1-4 |
-| AC2 Duration taken around each launch, command and subagent alike | Pending owner ruling, below; command rows match the script's elapsed to the second, and the subagent row closes at completion, not dispatch. | Pass 4; subagent timing figures |
+| AC2 Duration taken around each launch, command and subagent alike | Pending owner ruling, below; command rows match the script's elapsed to the second, and the subagent row closes at completion, not dispatch. | Passes 1-4; subagent timing figures |
 | AC3 Every pass, a stopped one included, ends with the summary | Verified: all four passes composed a summary, two of them stopped. | Composed summaries |
 | AC4 No secret, local path or scratch path in the summary | Verified: the path and secret scan matches nothing in the four summaries. | Path and secret scan |
 | AC5 Unread tokens and tool calls read `not reported` | Verified in every row and every total. | Composed summaries |
 | DoD All acceptance criteria met | Pending owner ruling through AC2. | AC2 |
-| DoD Unit/integration tests written and passing | Verified in PR CI; the background-launch test is labelled an illustration, so AC2 rests on the pass 4 measurement. | PR CI |
+| DoD Unit/integration tests written and passing | Verified in PR CI; the background-launch test is labelled an illustration, so the background-launch evidence for AC2 is the pass 4 measurement, not that test. | PR CI |
 | DoD Independently reviewed | Verified: the review of record is bound to the merged head, and its final round was clean. | Implementation PR |
-| DoD Docs updated | Verified: skill text, manifest and regenerated metrics copy. | Vendoring check |
+| DoD Docs updated | Verified: skill text, manifest and regenerated metrics copy. | Vendoring check; item assertions |
 | DoD Verified in staging | Verified: the staging half is correct by design on the `no-deployment` path; pass 3 ran sweep, hunt and arbitration with the repository profile, and each row's start and end stamps match its duration, with no secret or local path. | Pass 3 |
 | DoD No critical bugs/regressions | Verified: QA rules both arbiter Critical findings Medium, below. | Adjudication |
 
@@ -123,17 +124,18 @@ Text: "Each row's duration is wall-clock time taken immediately before and after
 The round-1 failure is fixed: on Claude Code the dispatch returned 2.692 seconds after the row opened, and the row closed 114.334 seconds after it opened, 0.331 seconds after the runtime's reported 111.311-second run ended.
 Reading A takes "after its launch" as the session's first command on the completion signal, and under it AC2 is met on every runtime measured.
 Reading B takes "immediately after" to exclude the session's latency between the subagent finishing and the end stamp, as the story's risk on polling time inside the timed interval states.
-Under reading B, AC2 is met on Claude Code and not met when the gate session runs on OpenCode.
-There, two stand-in subagents recorded by the pass 3 phase agents closed their rows 11.280 and 27.095 seconds after the subagent finished, which is 55% and 74% of those rows.
+Under reading B, AC2 is met on Claude Code and not met on an OpenCode parent session.
+There, the two OpenCode parent probes recorded rows of 20.480 and 36.823 seconds whose end stamps came 11.280 and 27.095 seconds after the subagent finished, which is 55% and 74% of those rows.
 The product owner owns the ruling.
 
 ### Round-2 findings
 
-The pass 3 arbiter ruled two Critical findings, and an independent subagent arbiter rated the same two Medium.
-QA rules both Medium; neither fails an acceptance criterion.
-The first is the subagent latency in the ruling above.
+The pass 3 arbiter ruled two Critical findings, and the pass 4 subagent arbiter, on the same phase reports, rated the same two Medium.
+QA rules both Medium; the first, the subagent latency, is the AC2 reading question above, and the second fails no acceptance criterion.
 The second is the stopped-pass wait for an in-flight subagent: the skill bounds it at the phase deadline but names no command that wakes the session at that deadline, so a lost completion notification leaves the row open and the summary uncomposed.
-No gate pass here hit that case, and both stopped passes composed.
+No gate pass here hit that case: neither stopped pass had a subagent in flight, and both composed.
+The pass 4 arbiter also rated the missing shipped composer command Medium; QA rules it Low, as no AC or DoD item requires one.
+QA rules the pass 3 arbiter's artifact-path case, where a report's first line can be written before its body, Low, as no current runtime lacks a completion notification.
 Outside this story, the arbitration dossier omits sharded hunt reports, which stopped pass 2; SKL-408 already tracks it.
 
 Decision: no item failed and AC2 awaits the product owner's ruling, so SKL-124 stays in In Deployment Review.
