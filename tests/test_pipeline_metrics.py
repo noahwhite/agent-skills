@@ -160,14 +160,15 @@ def test_a_subagent_launch_completes_at_its_completion_signal_not_at_dispatch() 
     ) in section()
 
 
-def test_the_completion_signals_compete_and_the_report_counts_only_when_complete() -> None:
-    """The three completion signals have a stated precedence and a defined 'written': whichever
-    arrives first completes the launch, and a report still being written is not yet a signal."""
+def test_the_terminal_notification_precedes_the_report_artifact() -> None:
+    """The completion signals have a stated precedence and a defined 'written': the terminal
+    notification closes the row even if the subagent keeps working before it arrives, and the
+    report artifact is the signal only where no notification reaches the spawner."""
     assert (
-        "The launch completes at whichever of the three signals arrives first, and the report "
-        "artifact counts as arrived only when it is complete - its `REVIEW-RAN:` first line "
-        "written and the file closed - so a report still being written is not yet a completion "
-        "signal."
+        "The launch completes at the first terminal completion or failure notification to arrive; "
+        "the report artifact is the completion signal only on a runtime that delivers no "
+        "notification to the spawner, and the report counts as written when its `REVIEW-RAN:` "
+        "first line is there."
     ) in section()
 
 
@@ -222,6 +223,12 @@ def test_the_end_stamp_is_taken_before_the_launch_is_classified() -> None:
     assert (
         "printf 'drop %s %s\\n' \"$(cat '<session scratch>/end-stamp')\" '<row label>' "
         ">> '<metrics file>'"
+    ) in section()
+    assert (
+        "If the held stamp is missing or empty when the `end` or `drop` line is written - the "
+        "wrapper was killed before the stamp command ran - the launch is over by the time the "
+        "session reads the missing stamp, so the session takes the stamp immediately with the "
+        "standard stamp command and writes that stamp"
     ) in section()
     assert (
         "An `end` or `drop` line is written only when the stamp it carries is this row's: a stamp "
@@ -529,7 +536,7 @@ def assert_public_value(value: str, what: str) -> None:
         raise ValueError(f"the {what} carries a local path")
     if (
         re.search(r"\b(?:sk|gh[pousr]|github_pat|lin_api)[_-][A-Za-z0-9_-]{8,}", value)
-        or re.search(r"\bxox[baprs][-_][A-Za-z0-9_-]{8,}", value)
+        or re.search(r"\bxox[a-z]+[-_][A-Za-z0-9_-]{8,}", value)
         or re.search(r"\b(?:AKIA|AIza)[A-Za-z0-9_-]{8,}", value)
         or "PRIVATE KEY-----" in value
     ):
@@ -729,14 +736,17 @@ def row_durations_ns(path: Path) -> dict[str, int]:
     """Each row label's duration in nanoseconds, computed exactly from its recorded timestamps.
 
     A dropped label is not a row: its drop line is not an end timestamp, and it is excluded
-    even when a start line for it was recorded before the drop. A dropped label that was
-    restarted, a label started twice, a row started with neither an end nor a drop, or a row
-    whose end precedes its start - a stamp misread from an earlier launch, which the wrapper's
-    `rm -f` and held-stamp rule keep out of the record - is a record error and raises.
+    even when a start line for it was recorded before the drop, and even when an end line for
+    it was also recorded - a label both ended and dropped is a contradictory record and raises.
+    The drop line's stamp follows the same rule as the end line's (SKILL.md Metrics, Recording
+    a row): a stamp that is missing, empty, or older than the row's start stamp - a stamp
+    misread from an earlier launch, which the wrapper's `rm -f` and held-stamp rule keep out
+    of the record - is a record error and raises, and so is a dropped label that was restarted,
+    a label started twice, or a row started with neither an end nor a drop.
     """
     starts: dict[str, int] = {}
     ends: dict[str, int] = {}
-    dropped: set[str] = set()
+    dropped: dict[str, int] = {}
     for kind, stamp, label, _ in parse_record(path):
         if label in ("start", "end"):
             continue
@@ -749,10 +759,23 @@ def row_durations_ns(path: Path) -> dict[str, int]:
         elif kind == "end":
             ends[label] = _nanoseconds(stamp)
         elif kind == "drop":
-            dropped.add(label)
+            if not stamp:
+                raise ValueError(f"the drop of {label!r} carries no stamp in {path}")
+            dropped[label] = _nanoseconds(stamp)
     dangling = sorted(label for label in starts if label not in ends and label not in dropped)
     if dangling:
         raise ValueError(f"rows with neither an end nor a drop in {path}: {', '.join(dangling)}")
+    ended_and_dropped = sorted(label for label in dropped if label in ends)
+    if ended_and_dropped:
+        raise ValueError(
+            f"rows both ended and dropped in {path}: {', '.join(ended_and_dropped)}"
+        )
+    stale_drop = sorted(
+        label for label in starts
+        if label in dropped and dropped[label] < starts[label]
+    )
+    if stale_drop:
+        raise ValueError(f"rows whose drop precedes their start in {path}: {', '.join(stale_drop)}")
     negative = sorted(
         label for label in starts
         if label in ends and ends[label] < starts[label]
@@ -762,7 +785,7 @@ def row_durations_ns(path: Path) -> dict[str, int]:
     return {
         label: ends[label] - starts[label]
         for label in starts
-        if label in ends
+        if label in ends and label not in dropped
     }
 
 
@@ -1217,13 +1240,19 @@ def test_the_documented_wrapper_returns_the_launchs_own_exit_status(gate) -> Non
         f"rc=$?; {STAMP} > {shlex.quote(str(stamp_file))}; "
         f"(exit \"$rc\")"
     )
-    wrapped = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
+    wrapped = subprocess.run(
+        ["bash", "-c", wrapper], capture_output=True, text=True, env=g.env,
+    )
     assert wrapped.returncode == 2, wrapped.stdout + wrapped.stderr
     assert stamp_file.read_text().strip(), "the wrapper captured no stamp"
-    result = subprocess.CompletedProcess([], 2, wrapped.stdout, err_file.read_text())
-    record_after_launch(g, "sweep", result, "sweep")
+    # The refusal is classified with the stamp the wrapper itself captured - not a fresh one -
+    # so the test proves the recorded timestamp is the wrapper's held stamp.
+    assert wrapped.returncode != 0 and not agent_log_fresh(g, "sweep", "sweep")
+    record_drop_at(g, "sweep", stamp_file)
     assert row_labels(g.metrics) == [], "the pre-launch refusal kept a row"
     assert "sweep" not in row_durations_ns(g.metrics)
+    held = stamp_file.read_text().strip()
+    assert held in g.metrics.read_text(), "the recorded stamp is not the wrapper's held stamp"
 
 
 def test_a_row_ending_before_its_start_is_refused(gate) -> None:
@@ -1242,6 +1271,42 @@ def test_a_row_ending_before_its_start_is_refused(gate) -> None:
     record_invocation_end(g)
     with pytest.raises(ValueError):
         composed_summary(g, "converged")
+
+
+def test_a_row_with_a_bad_drop_stamp_is_refused(gate) -> None:
+    """The drop line's stamp follows the same rule as the end line's: an empty stamp (the missing
+    stamp file's empty cat) or one older than the row's start is a record error the summary
+    refuses, and a label both ended and dropped is a contradictory record."""
+    g = gate
+    record_invocation_start(g)
+    record_start(g, "sweep", "opencode", "test/sweeper", "not set")
+    subprocess.run(
+        ["bash", "-c",
+         f"printf 'drop %s %s\\n' '' 'sweep' >> {shlex.quote(str(g.metrics))}"],
+        check=True, capture_output=True,
+    )
+    record_invocation_end(g)
+    with pytest.raises(ValueError):
+        composed_summary(g, "converged")
+    stale = g.session_scratch / "stale.1"
+    stale.write_text(
+        "start 2000.000000000 start\n"
+        "start 2000.100000000 sweep\topencode\ttest/sweeper\tnot set\n"
+        "drop 1999.000000000 sweep\n"  # an earlier launch's stamp
+        "end 2001.000000000 end\n"
+    )
+    with pytest.raises(ValueError):
+        row_durations_ns(stale)
+    both = g.session_scratch / "both.1"
+    both.write_text(
+        "start 2000.000000000 start\n"
+        "start 2000.100000000 sweep\topencode\ttest/sweeper\tnot set\n"
+        "end 2000.200000000 sweep\tnot reported\tnot reported\n"
+        "drop 2000.300000000 sweep\n"  # a contradictory record
+        "end 2001.000000000 end\n"
+    )
+    with pytest.raises(ValueError):
+        row_durations_ns(both)
 
 
 def test_a_stale_agent_log_does_not_keep_a_usage_refused_row(gate) -> None:
