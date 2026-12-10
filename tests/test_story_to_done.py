@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import time
 from decimal import Decimal
+from datetime import datetime, timezone
 from pathlib import Path
 
 import jsonschema
@@ -977,6 +979,18 @@ METRICS_NO_EDIT = (
     'a row label used twice or reserved gets a new label, under the row-label rule above, on the `start` and '
     '`end` lines of the later row that carries it.'
 )
+# SKL-240 review: the rejections whose true value the record cannot carry, so the coordinator
+# stops and reports instead of correcting or fabricating.
+METRICS_STOP_UNRECOVERABLE = (
+    'A row label that ends twice, and a start or end timestamp that is missing, invalid or out of range, get '
+    'no correction: the true value is not recoverable from the record, so the coordinator deletes no line and '
+    'makes up no timestamp, and stops and reports the invalid record instead.'
+)
+METRICS_CAPTURE_RERUN = (
+    "The end form's own captured timestamps are not part of the record and get no correction either: the "
+    'end form writes nothing when it refuses them, so the coordinator runs it again under the rule above, and '
+    'stops and reports if the capture fails again.'
+)
 METRICS_READ_BACK_RESULT = (
     'The read-back command compares the comment body with the summary body file exactly, byte for byte, '
     'and the read-back matched the summary only when it prints `true` and exits 0; anything else it '
@@ -1022,10 +1036,15 @@ METRICS_TIMED_LAUNCHES = (
     "agent under step 0, and each interim-deadline resume, naming resume and stale-checklist resume of a QA agent, "
     "taking the start immediately before that "
     "launch and the end when it returns, and record it as one row in launch order under a "
-    "label unique within the invocation, with its runtime, model, effort, duration, tokens, and tool "
+    "label unique within the invocation, with its runtime, model, effort, duration, start, end, tokens, and tool "
     "calls as `references/metrics.md` defines; `not "
     "reported` stands for any figure the runtime does not return, and a resumed role's cumulative figure is "
     "marked `cumulative`."
+)
+# SKL-240 review: one sentence per Markdown line, as the protocol keeps throughout.
+METRICS_SUMMARY_CELLS = (
+    "The summary's `Start` and `End` cells show those two instants as whole-second UTC "
+    "timestamps (`YYYY-MM-DDTHH:MM:SSZ`)."
 )
 METRICS_LAUNCH_POINTS = (
     "The senior engineer's timed launches are the first launch in step 2, each checklist read-back resume "
@@ -1151,8 +1170,9 @@ METRICS_END_INTRO = (
     f"`{METRICS_END_LAUNCH}`, where "
     "`<skill dir>` is the absolute directory your runtime loaded this skill from; it records `invocation_end` and "
     "prints the summary's table, the recorded extras and Totals from the metrics file, and it writes nothing and "
-    "reports the line when an extra slug, a figure cell or a row label breaks this format, so fix the record and "
-    "run it again."
+    "reports the line when an extra slug, a figure cell, a row label, a start or end timestamp, or the end form's "
+    "own captured timestamps break this format; the correction rule below states what the coordinator corrects, "
+    "runs again, or stops on."
 )
 METRICS_END_VERBATIM = (
     "The summary in the closing report is the template's heading line, a blank line, and then the end form's output "
@@ -1236,6 +1256,10 @@ METRICS_LINES = [
     "collects and reports, and this file does not restate it.",
     METRICS_POINTER,
     METRICS_USAGE,
+    # SKL-240: the per-launch timestamps, stated in the Metrics section itself.
+    "- **Start and End:** Each launch's `Start` is taken immediately before the launch and its `End` "
+    "when the launch returns; the summary shows each as a whole-second UTC timestamp "
+    "(`YYYY-MM-DDTHH:MM:SSZ`), in the field order [references/metrics.md](references/metrics.md) defines.",
     METRICS_NOTHING_BEFORE_START,
     METRICS_STEP0,
     # SKL-219: a checklist read-back resume is its own launch row.
@@ -1260,6 +1284,7 @@ PROTOCOL_LINES = [
     METRICS_LOCATION,
     METRICS_NEVER_NAMED,
     METRICS_TIMED_LAUNCHES,
+    "  " + METRICS_SUMMARY_CELLS,
     "  " + METRICS_LAUNCH_POINTS,
     METRICS_EXTRAS,
     METRICS_BRIEF_EXCLUSION,
@@ -1277,6 +1302,8 @@ PROTOCOL_LINES = [
     METRICS_END_INTRO,
     METRICS_SCRIPT_ONCE,
     METRICS_NO_EDIT,
+    METRICS_STOP_UNRECOVERABLE,
+    METRICS_CAPTURE_RERUN,
     METRICS_END_VERBATIM,
     METRICS_CLOSING_REPORT,
     METRICS_CAP_STOP,
@@ -1600,12 +1627,24 @@ def end_form(record: Path) -> str:
 AWKS = sorted({os.path.realpath(path) for name in ("awk", "gawk", "mawk", "nawk") if (path := shutil.which(name))})
 
 
-def run_end_form(record: Path, awk: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+def run_end_form(record: Path, awk: str, tmp_path: Path,
+                 date: str | None = None) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "awk-bin"
     bin_dir.mkdir(exist_ok=True)
     link = bin_dir / "awk"
     link.unlink(missing_ok=True)
     link.symlink_to(awk)
+    stub = bin_dir / "date"
+    if date is not None:
+        # The end form's own stamps come from a stubbed date, so the run is deterministic: the
+        # live clock is not a fixture any assertion can name. The value is quoted, so it reaches
+        # the stub as one word whatever characters it carries.
+        stub.write_text(f"#!/bin/sh\necho {shlex.quote(date)}\n")
+        stub.chmod(0o755)
+    else:
+        # A stub an earlier call left in the same scratch would stamp this run with the earlier
+        # call's date instead of the live clock.
+        stub.unlink(missing_ok=True)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
     return subprocess.run(["bash", "-c", end_form(record)], capture_output=True, text=True, env=env)
 
@@ -1623,11 +1662,27 @@ def seconds(start: str, end: str) -> str:
     return f"{Decimal(end) - Decimal(start):.9f}s"
 
 
-def expected_summary(rows: list[tuple[str, str]], start: str, end: str, elapsed: str) -> str:
+def rfc3339(stamp: str) -> str:
+    """The recorded instant shown to whole seconds, the way the summary renders it (SKL-240).
+    The truncation is exact: the whole part of the epoch comes from the string, never a float
+    round-trip, which can round a near-whole fraction up to the next second."""
+    return datetime.fromtimestamp(int(stamp.split(".", 1)[0]), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def start_end_cells(stamps: dict[tuple[str, str], str], label: str) -> str:
+    """The row's Start and End cells: each recorded instant truncated to whole seconds, or
+    `not recorded` when that record is absent (SKL-240, Rendering and missing values)."""
+    start = rfc3339(stamps["start", label]) if ("start", label) in stamps else "not recorded"
+    end = rfc3339(stamps["end", label]) if ("end", label) in stamps else "not recorded"
+    return f"{start} | {end}"
+
+
+def expected_summary(rows: list[tuple[str, str]], start: str, end: str, elapsed: str,
+                     stamps: dict[tuple[str, str], str]) -> str:
     table = [
-        "| Role | Runtime | Model | Effort | Duration | Tokens | Tool calls |",
-        "|---|---|---|---|---|---|---|",
-        *[f"| {label} | command | not set | not set | {duration} | not reported | not reported |" for label, duration in rows],
+        "| Role | Runtime | Model | Effort | Duration | Start | End | Tokens | Tool calls |",
+        "|---|---|---|---|---|---|---|---|---|",
+        *[f"| {label} | command | not set | not set | {duration} | {start_end_cells(stamps, label)} | not reported | not reported |" for label, duration in rows],
     ]
     totals = [
         "Totals",
@@ -1654,7 +1709,7 @@ def test_the_end_form_times_itself_last_and_prints_the_summary(tmp_path: Path, a
     rows = [(label, seconds(stamps["start", label], stamps["end", label])) for label in labels]
     assert all(Decimal(duration[:-1]) > 0 for _, duration in rows), "every row has distinct start and end timestamps"
     start, end = stamps["start", "start"], stamps["end", "end"]
-    assert result.stdout == expected_summary(rows, start, end, seconds(start, end)), (
+    assert result.stdout == expected_summary(rows, start, end, seconds(start, end), stamps), (
         "the end form prints every row, the exact elapsed, the recorded timestamps, and the partial note"
     )
 
@@ -1672,7 +1727,7 @@ def test_the_end_form_names_lost_rows(tmp_path: Path, awk: str) -> None:
     stamps = recorded(record)
     end = stamps["end", "end"]
     rows = [("start", "0.277070542s"), ("killed", "lost"), ("end", seconds(stamps["start", "end"], end))]
-    assert result.stdout == expected_summary(rows, "1793218210.722929459", end, seconds("1793218210.722929459", end))
+    assert result.stdout == expected_summary(rows, "1793218210.722929459", end, seconds("1793218210.722929459", end), stamps)
 
 
 @pytest.mark.parametrize("awk", AWKS)
@@ -1684,7 +1739,7 @@ def test_a_run_that_stops_after_the_start_form_has_two_rows(tmp_path: Path, awk:
     stamps = recorded(record)
     rows = [(label, seconds(stamps["start", label], stamps["end", label])) for label in ("start", "end")]
     start, end = stamps["start", "start"], stamps["end", "end"]
-    assert result.stdout == expected_summary(rows, start, end, seconds(start, end))
+    assert result.stdout == expected_summary(rows, start, end, seconds(start, end), stamps)
 
 
 # SKL-96 round 2: a role launch's row carries its runtime, model and effort on its start line and its usage
@@ -1739,11 +1794,12 @@ def documented(command: str, record: Path, **values: str) -> str:
 
 
 def summary(rows: list[tuple[str, ...]], totals: tuple[str, str], start: str | None, end: str,
-            extras: list[tuple[str, str]] | None = None) -> str:
+            stamps: dict[tuple[str, str], str], extras: list[tuple[str, str]] | None = None) -> str:
     table = [
-        "| Role | Runtime | Model | Effort | Duration | Tokens | Tool calls |",
-        "|---|---|---|---|---|---|---|",
-        *["| " + " | ".join(row) + " |" for row in rows],
+        "| Role | Runtime | Model | Effort | Duration | Start | End | Tokens | Tool calls |",
+        "|---|---|---|---|---|---|---|---|---|",
+        *["| " + " | ".join([row[0], row[1], row[2], row[3], row[4],
+                             start_end_cells(stamps, row[0]), row[5], row[6]]) + " |" for row in rows],
     ]
     lines = [*table, ""]
     for slug, value in extras or []:
@@ -1780,7 +1836,7 @@ def test_a_role_row_carries_its_runtime_model_effort_and_usage(tmp_path: Path, a
         ("end", "command", "not set", "not set", seconds(stamps["start", "end"], end), "not reported", "not reported"),
     ]
     totals = ("120000 [partial: 3 not reported, 0 cumulative]", "41 [partial: 3 not reported, 0 cumulative]")
-    assert result.stdout == summary(rows, totals, "1793218210.500000000", end)
+    assert result.stdout == summary(rows, totals, "1793218210.500000000", end, stamps)
 
 
 @pytest.mark.parametrize("awk", AWKS)
@@ -1800,7 +1856,7 @@ def test_the_documented_role_row_commands_record_what_the_summary_then_shows(tmp
         ("end", "command", "not set", "not set", seconds(stamps["start", "end"], stamps["end", "end"]), "not reported", "not reported"),
     ]
     totals = ("120000 [partial: 1 not reported, 0 cumulative]", "not reported [partial: 1 not reported, 1 cumulative]")
-    assert result.stdout == summary(rows, totals, None, stamps["end", "end"])
+    assert result.stdout == summary(rows, totals, None, stamps["end", "end"], stamps)
 
 
 @pytest.mark.parametrize("awk", AWKS)
@@ -1824,7 +1880,7 @@ def test_a_cumulative_figure_is_marked_and_excluded_per_figure(tmp_path: Path, a
         ("end", "command", "not set", "not set", seconds(stamps["start", "end"], end), "not reported", "not reported"),
     ]
     totals = ("not reported [partial: 3 not reported, 1 cumulative]", "5 [partial: 3 not reported, 0 cumulative]")
-    assert result.stdout == summary(rows, totals, "1793218210.500000000", end)
+    assert result.stdout == summary(rows, totals, "1793218210.500000000", end, stamps)
 
 
 @pytest.mark.parametrize("awk", AWKS)
@@ -1837,7 +1893,8 @@ def test_a_role_row_missing_its_fields_says_not_reported_not_command(tmp_path: P
     )
     result = run_end_form(record, awk, tmp_path)
     assert result.returncode == 0 and result.stderr == ""
-    assert "| engineer | not reported | not reported | not reported | 100.000000000s | 10 | 2 |" in result.stdout
+    assert ("| engineer | not reported | not reported | not reported | 100.000000000s | "
+            f"{rfc3339('1793218300.000000000')} | {rfc3339('1793218400.000000000')} | 10 | 2 |") in result.stdout
 
 
 @pytest.mark.parametrize("awk", AWKS)
@@ -1896,7 +1953,7 @@ def test_the_recorded_extras_print_one_line_each_in_the_reference_order(tmp_path
     ]
     totals = ("not reported [partial: 2 not reported, 0 cumulative]",) * 2
     extras = [(slug, values[slug]) for slug in EXTRA_LABELS]
-    assert result.stdout == summary(rows, totals, "1793218210.500000000", end, extras)
+    assert result.stdout == summary(rows, totals, "1793218210.500000000", end, stamps, extras)
 
 
 @pytest.mark.parametrize("awk", AWKS)
@@ -1924,7 +1981,287 @@ def test_an_end_line_without_its_start_line_is_lost_not_a_fabricated_duration(tm
     record.write_text("end 1793218500.000000000 orphan\t5\t6\n")
     result = run_end_form(record, awk, tmp_path)
     assert result.returncode == 0 and result.stderr == ""
-    assert "| orphan | not reported | not reported | not reported | lost | 5 | 6 |" in result.stdout
+    assert ("| orphan | not reported | not reported | not reported | lost | not recorded | "
+            f"{rfc3339('1793218500.000000000')} | 5 | 6 |") in result.stdout
+
+
+# SKL-240: the per-launch Start and End cells.
+
+RFC3339 = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+
+def row_cells(stdout: str, label: str) -> list[str]:
+    for line in stdout.splitlines():
+        if line.startswith(f"| {label} |"):
+            return [cell.strip() for cell in line.strip().strip("|").split(" | ")]
+    raise AssertionError(f"no row labelled {label} in:\n{stdout}")
+
+
+@pytest.mark.parametrize("awk", AWKS)
+def test_a_row_without_its_end_line_shows_its_start_and_a_not_recorded_end(tmp_path: Path, awk: str) -> None:
+    record = tmp_path / "metrics.txt"
+    record.write_text(role_start("1793218300.123456789", "qa-round-1", "opencode", "m", "high"))
+    result = run_end_form(record, awk, tmp_path)
+    assert result.returncode == 0 and result.stderr == ""
+    cells = row_cells(result.stdout, "qa-round-1")
+    assert cells[4] == "lost", "a row with neither instant measured shows the lost duration"
+    assert cells[5] == rfc3339("1793218300.123456789"), "the recorded start instant shows to whole seconds"
+    assert RFC3339.match(cells[5])
+    assert cells[6] == "not recorded", "the absent end instant reads not recorded, independently"
+
+
+@pytest.mark.parametrize("awk", AWKS)
+def test_a_near_whole_fraction_truncates_to_the_same_second_never_the_next(tmp_path: Path, awk: str) -> None:
+    """The renderer truncates, never rounds: a stamp a fraction below a whole second shows that
+    whole second, not the next one. A double round-trip of 1793218300.999999999 lands on
+    1793218301 and would render 2026-10-28T20:11:41Z, so the truncation reads the epoch's whole
+    part from the record's string."""
+    record = tmp_path / "metrics.txt"
+    record.write_text(
+        role_start("1793218300.999999999", "qa-round-1", "opencode", "m", "high")
+        + role_end("1793218301.000000001", "qa-round-1", "1", "2")
+    )
+    result = run_end_form(record, awk, tmp_path)
+    assert result.returncode == 0 and result.stderr == ""
+    cells = row_cells(result.stdout, "qa-round-1")
+    assert cells[5] == "2026-10-28T20:11:40Z", "the start instant truncates to its own whole second"
+    assert cells[6] == "2026-10-28T20:11:41Z", "the end instant truncates to its own whole second"
+
+
+@pytest.mark.parametrize("awk", AWKS)
+def test_a_resumed_launch_row_carries_its_own_instants(tmp_path: Path, awk: str) -> None:
+    record = tmp_path / "metrics.txt"
+    record.write_text(
+        role_start("1793218300.000000000", "senior-engineer-1", "opencode", "m", "high")
+        + role_end("1793218400.000000000", "senior-engineer-1", "1", "2")
+        + role_start("1793218500.000000000", "senior-engineer-1 resume", "opencode", "m", "high")
+        + role_end("1793218600.000000000", "senior-engineer-1 resume", "3", "4")
+    )
+    result = run_end_form(record, awk, tmp_path)
+    assert result.returncode == 0 and result.stderr == ""
+    first = row_cells(result.stdout, "senior-engineer-1")
+    resumed = row_cells(result.stdout, "senior-engineer-1 resume")
+    assert first[5:7] == [rfc3339("1793218300.000000000"), rfc3339("1793218400.000000000")]
+    assert resumed[5:7] == [rfc3339("1793218500.000000000"), rfc3339("1793218600.000000000")]
+    assert first[4] == "100.000000000s" and resumed[4] == "100.000000000s"
+
+
+@pytest.mark.parametrize("awk", AWKS)
+def test_overlapping_launches_that_finish_in_reverse_order_keep_their_own_instants(tmp_path: Path, awk: str) -> None:
+    record = tmp_path / "metrics.txt"
+    record.write_text(
+        role_start("1793218300.000000000", "engineer-a", "opencode", "m", "high")
+        + role_start("1793218350.000000000", "engineer-b", "opencode", "m", "high")
+        + role_end("1793218700.000000000", "engineer-b", "1", "2")
+        + role_end("1793218800.000000000", "engineer-a", "3", "4")
+    )
+    result = run_end_form(record, awk, tmp_path)
+    assert result.returncode == 0 and result.stderr == ""
+    a, b = row_cells(result.stdout, "engineer-a"), row_cells(result.stdout, "engineer-b")
+    assert a[5:7] == [rfc3339("1793218300.000000000"), rfc3339("1793218800.000000000")]
+    assert b[5:7] == [rfc3339("1793218350.000000000"), rfc3339("1793218700.000000000")]
+    assert a[4] == "500.000000000s" and b[4] == "350.000000000s"
+
+
+@pytest.mark.parametrize("awk", AWKS)
+def test_a_wide_invocation_window_leaves_the_row_instants_at_their_own_values(tmp_path: Path, awk: str) -> None:
+    record = tmp_path / "metrics.txt"
+    record.write_text(
+        "start 1793100000.500000000 start\nend 1793100000.600000000 start\n"
+        + role_start("1793150000.250000000", "senior-engineer-1", "opencode", "m", "high")
+        + role_end("1793150600.750000000", "senior-engineer-1", "1", "2")
+        + "start 1793200000.100000000 push-branch\nend 1793200000.200000000 push-branch\n"
+    )
+    # The end form's own stamps come from a stubbed date, not the live clock: the window must end
+    # after both launches, yet close enough to the recorded invocation start that the elapsed is
+    # an exactly representable difference in the renderer's doubles - a live clock days past the
+    # fixed stamps loses nanosecond precision there and the exact assertion below fails.
+    result = run_end_form(record, awk, tmp_path, date="1793200000.600000000")
+    assert result.returncode == 0 and result.stderr == ""
+    cells = row_cells(result.stdout, "senior-engineer-1")
+    assert cells[5:7] == [rfc3339("1793150000.250000000"), rfc3339("1793150600.750000000")]
+    assert cells[4] == "600.500000000s"
+    # The elapsed is compared with the difference between the recorded invocation endpoints: the
+    # window starts at the recorded invocation_start, unchanged by the per-launch cells, and ends
+    # at the invocation_end the end form appended.
+    totals = re.search(r"- Elapsed wall-clock: (\S+) \((\S+) to (\S+)\)", result.stdout)
+    assert totals, "the summary reports the elapsed wall-clock with its two endpoints"
+    elapsed, echoed_start, echoed_end = totals.groups()
+    stamps = recorded(record)
+    assert echoed_start == stamps["start", "start"] == "1793100000.500000000", (
+        "the invocation window's elapsed is measured from the invocation stamps, "
+        "unchanged by the per-launch cells"
+    )
+    assert echoed_end == stamps["end", "end"], "the window ends at the recorded invocation_end"
+    assert elapsed == seconds(stamps["start", "start"], stamps["end", "end"]), (
+        "the elapsed is the difference between the recorded invocation endpoints"
+    )
+
+
+# SKL-240 pre-PR gate round 1: a stamp that is not a supported epoch is a record error the end
+# form refuses before it appends or renders, and one label carries exactly one end line.
+
+
+@pytest.mark.parametrize("awk", AWKS)
+@pytest.mark.parametrize(("stamp", "message"), [
+    ("banana", "the end stamp banana is invalid"),
+    ("-1", "the end stamp -1 is invalid"),
+    ("1.2.3", "the end stamp 1.2.3 is invalid"),
+    ("253402300800", "the end stamp 253402300800 is out of range"),
+])
+def test_a_stamp_outside_the_record_grammar_fails_the_end_form(
+    tmp_path: Path, awk: str, stamp: str, message: str
+) -> None:
+    record = tmp_path / "metrics.txt"
+    record.write_text(
+        role_start("1793218300.000000000", "eng", "opencode", "m", "high")
+        + role_end(stamp, "eng", "1", "2")
+    )
+    before = record.read_text()
+    result = run_end_form(record, awk, tmp_path)
+    assert result.returncode != 0 and result.stdout == "", "a malformed stamp must not print a summary"
+    assert message in result.stderr
+    assert record.read_text() == before, "the rejection leaves the metrics file as it was"
+
+
+@pytest.mark.parametrize("awk", AWKS)
+def test_a_start_line_whose_stamp_position_is_empty_fails_the_end_form(tmp_path: Path, awk: str) -> None:
+    """An empty start capture leaves the stamp position empty and slides the label out of the
+    record's grammar: the end form refuses the line instead of rendering a blank-role row with a
+    fabricated stamp and a second row whose Start reads `not recorded`."""
+    record = tmp_path / "metrics.txt"
+    record.write_text("start  qa-3\topencode\tm\thigh\nend 1793218301.000000000 qa-3\t1\t2\n")
+    before = record.read_text()
+    result = run_end_form(record, awk, tmp_path)
+    assert result.returncode != 0 and result.stdout == "", "an empty stamp must not print a summary"
+    assert "the start stamp is missing" in result.stderr
+    assert record.read_text() == before, "the rejection leaves the metrics file as it was"
+
+
+@pytest.mark.parametrize("awk", AWKS)
+@pytest.mark.parametrize("stamp", [
+    "0",
+    "1793218300",
+    "1793218300.1",
+    "253402300799",
+    # A fraction a double rounds up to the next second: the range check compares the whole part
+    # as a string, so the last second of year 9999 stays in range (SKL-240 review).
+    "253402300799.999999999",
+])
+def test_a_supported_stamp_renders_truncated_to_whole_seconds(tmp_path: Path, awk: str, stamp: str) -> None:
+    """The supported epoch forms: the whole second, zero, a short fraction and the last second of
+    year 9999 all render, each truncated to whole seconds; `not recorded` stays reserved for a
+    genuinely absent record."""
+    record = tmp_path / "metrics.txt"
+    record.write_text(
+        role_start(stamp, "eng", "opencode", "m", "high") + role_end(stamp, "eng", "1", "2")
+    )
+    result = run_end_form(record, awk, tmp_path)
+    assert result.returncode == 0 and result.stderr == ""
+    cells = row_cells(result.stdout, "eng")
+    assert cells[5] == rfc3339(stamp) and cells[6] == rfc3339(stamp)
+
+
+@pytest.mark.parametrize("awk", AWKS)
+@pytest.mark.parametrize(("bad_stamp", "message"), [
+    ("banana", "metrics: the end form stamp banana is invalid"),
+    ("", "metrics: the end form stamp  is invalid"),
+    ("-1", "metrics: the end form stamp -1 is invalid"),
+    ("253402300800", "metrics: the end form stamp 253402300800 is out of range"),
+])
+def test_an_end_form_capture_outside_the_grammar_leaves_the_record_unchanged(
+    tmp_path: Path, awk: str, bad_stamp: str, message: str
+) -> None:
+    """The end form validates its own captured stamps before appending them: a failed or
+    malformed `date` capture is reported and the metrics file keeps its content."""
+    bin_dir = tmp_path / "bad-bin"
+    bin_dir.mkdir()
+    fake_date = bin_dir / "date"
+    fake_date.write_text("#!/bin/sh\nprintf '%s\\n' '" + bad_stamp + "'\n")
+    fake_date.chmod(0o755)
+    # The test is parametrized over AWKS, so the run must use each awk, not whatever awk happens
+    # to be first on PATH.
+    link = bin_dir / "awk"
+    link.symlink_to(awk)
+    record = tmp_path / "metrics.txt"
+    record.write_text(role_start("1793218300.000000000", "eng", "opencode", "m", "high"))
+    before = record.read_text()
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    result = subprocess.run(["bash", "-c", end_form(record)], capture_output=True, text=True, env=env)
+    assert result.returncode != 0 and result.stdout == "", "an invalid capture must not append or print"
+    assert message in result.stderr
+    assert record.read_text() == before, "the invalid capture leaves the metrics file as it was"
+
+
+@pytest.mark.parametrize("awk", AWKS)
+def test_an_end_form_capture_of_several_lines_is_refused(tmp_path: Path, awk: str) -> None:
+    """A `date` that prints several lines is not one capture: the end form requires exactly the
+    two stamps it captured and refuses the run, instead of taking the first line and leaving the
+    record's grammar broken."""
+    bin_dir = tmp_path / "multi-bin"
+    bin_dir.mkdir()
+    fake_date = bin_dir / "date"
+    fake_date.write_text("#!/bin/sh\nprintf '%s\\n' 1793200000.100000000 1793200000.200000000\n")
+    fake_date.chmod(0o755)
+    link = bin_dir / "awk"
+    link.symlink_to(awk)
+    record = tmp_path / "metrics.txt"
+    record.write_text(role_start("1793218300.000000000", "eng", "opencode", "m", "high"))
+    before = record.read_text()
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    result = subprocess.run(["bash", "-c", end_form(record)], capture_output=True, text=True, env=env)
+    assert result.returncode != 0 and result.stdout == "", "a multi-line capture must not append or print"
+    assert "metrics: the end form stamp capture is invalid" in result.stderr
+    assert record.read_text() == before, "the refusal leaves the metrics file as it was"
+
+
+@pytest.mark.parametrize("awk", AWKS)
+def test_the_date_stub_is_quoted_and_never_left_behind(tmp_path: Path, awk: str) -> None:
+    """The helper's date stub carries the value as one quoted word, so a value with a quote
+    reaches the end form as the stamp it is instead of breaking the stub's syntax, and a call
+    without a date runs on the live clock, not on a stub an earlier call left in the same
+    scratch."""
+    quoted_record = tmp_path / "quoted.txt"
+    quoted_record.write_text(role_start("1793218300.000000000", "eng", "opencode", "m", "high"))
+    before = quoted_record.read_text()
+    quoted = run_end_form(quoted_record, awk, tmp_path, date="1793'200000.6")
+    assert quoted.returncode != 0 and quoted.stdout == "", "a stamp carrying a quote must not append or print"
+    assert "the end form stamp 1793'200000.6 is invalid" in quoted.stderr, (
+        "the stub must carry the value verbatim, not break on its quote"
+    )
+    assert quoted_record.read_text() == before, "the refusal leaves the metrics file as it was"
+    fresh = tmp_path / "fresh.txt"
+    fresh.write_text(role_start("1793218300.000000000", "eng", "opencode", "m", "high"))
+    live = run_end_form(fresh, awk, tmp_path)
+    assert live.returncode == 0 and live.stderr == ""
+    end_stamp = float(recorded(fresh)["end", "end"])
+    assert end_stamp != 1793200000.6, "the second run must not reuse the first run's stub"
+    assert end_stamp > time.time() - 60, "the second run stamps with the live clock"
+
+
+def test_a_second_end_line_for_one_label_fails_the_end_form(tmp_path: Path) -> None:
+    """A repeated completion must not silently replace the row's End, duration and usage: the
+    end form refuses a second end line for one label, leaves the record unchanged, and one end
+    line without a start line stays valid (the orphan-end test above)."""
+    record = tmp_path / "metrics.txt"
+    record.write_text(
+        role_start("1793218300.000000000", "qa-round-1", "opencode", "m", "high")
+        + role_end("1793218400.000000000", "qa-round-1", "1", "2")
+        + role_end("1793218900.000000000", "qa-round-1", "9", "9")
+    )
+    before = record.read_text()
+    result = subprocess.run(["bash", "-c", end_form(record)], capture_output=True, text=True)
+    assert result.returncode != 0 and result.stdout == "", "a duplicate end must not print a summary"
+    assert "the label qa-round-1 ends twice" in result.stderr
+    assert record.read_text() == before, "the rejection leaves the metrics file as it was"
+    record.write_text(
+        role_start("1793218300.000000000", "qa-round-1", "opencode", "m", "high")
+        + role_end("1793218400.000000000", "qa-round-1", "1", "2")
+    )
+    result = subprocess.run(["bash", "-c", end_form(record)], capture_output=True, text=True)
+    assert result.returncode == 0 and result.stderr == "", "one end line per label recovers the record"
+    assert ("| qa-round-1 | opencode | m | high | 100.000000000s | "
+            f"{rfc3339('1793218300.000000000')} | {rfc3339('1793218400.000000000')} | 1 | 2 |") in result.stdout
 
 
 def test_a_reused_role_label_fails_the_end_form(tmp_path: Path) -> None:
@@ -1944,8 +2281,10 @@ def test_a_reused_role_label_fails_the_end_form(tmp_path: Path) -> None:
     record.write_text("".join(lines))
     result = subprocess.run(["bash", "-c", end_form(record)], capture_output=True, text=True)
     assert result.returncode == 0 and result.stderr == "", "relabelling the later row recovers the record"
-    assert "| qa-round-1 | opencode | m | high | 100.000000000s | 1 | 2 |" in result.stdout
-    assert "| qa-round-2 | opencode | m | high | 150.000000000s | 3 | 4 |" in result.stdout
+    assert ("| qa-round-1 | opencode | m | high | 100.000000000s | "
+            f"{rfc3339('1793218300.000000000')} | {rfc3339('1793218400.000000000')} | 1 | 2 |") in result.stdout
+    assert ("| qa-round-2 | opencode | m | high | 150.000000000s | "
+            f"{rfc3339('1793218500.000000000')} | {rfc3339('1793218650.000000000')} | 3 | 4 |") in result.stdout
 
 
 def test_a_role_row_may_not_take_the_reserved_start_or_end_label(tmp_path: Path) -> None:
@@ -1970,7 +2309,8 @@ def test_a_command_row_labelled_end_fails_the_end_form_and_is_relabelled(tmp_pat
     record.write_text(before.replace(" end\n", " push-branch\n"))
     result = subprocess.run(["bash", "-c", end_form(record)], capture_output=True, text=True)
     assert result.returncode == 0 and result.stderr == "", "relabelling the command row recovers the record"
-    assert "| push-branch | command | not set | not set | 8.000000000s | not reported | not reported |" in result.stdout
+    assert ("| push-branch | command | not set | not set | 8.000000000s | "
+            f"{rfc3339('1793218102.000000000')} | {rfc3339('1793218110.000000000')} | not reported | not reported |") in result.stdout
 
 
 def test_a_role_row_labelled_end_survives_the_cleanup_and_is_relabelled(tmp_path: Path) -> None:
@@ -1992,7 +2332,8 @@ def test_a_role_row_labelled_end_survives_the_cleanup_and_is_relabelled(tmp_path
     record.write_text("".join(lines))
     result = subprocess.run(["bash", "-c", end_form(record)], capture_output=True, text=True)
     assert result.returncode == 0 and result.stderr == "", "relabelling the reserved row recovers the record"
-    assert "| qa-round-1 | opencode | m | high | 150.000000000s | 3 | 4 |" in result.stdout
+    assert ("| qa-round-1 | opencode | m | high | 150.000000000s | "
+            f"{rfc3339('1793218500.000000000')} | {rfc3339('1793218650.000000000')} | 3 | 4 |") in result.stdout
 
 
 @pytest.mark.parametrize("awk", AWKS)
@@ -2035,7 +2376,8 @@ def test_an_extra_keeps_its_escaped_semicolon_and_a_pipe_is_escaped_in_the_cells
     )
     result = run_end_form(record, awk, tmp_path)
     assert result.returncode == 0 and result.stderr == ""
-    assert "| engineer\\|one | opencode | m | high | 100.000000000s | 1 | 2 |" in result.stdout
+    assert ("| engineer\\|one | opencode | m | high | 100.000000000s | "
+            f"{rfc3339('1793218300.000000000')} | {rfc3339('1793218400.000000000')} | 1 | 2 |") in result.stdout
     assert "Failed items: round 1: a\\;b\n" in result.stdout
 
 
@@ -2048,7 +2390,11 @@ def test_the_end_form_works_out_durations_exactly() -> None:
     assert AWKS, "no awk to run the end form with"
     stamps = "start 1793218198.999999999 start\nend 1793218200.000000001 start\nstart 1793218225.1 end\nend 1793218225.2 end\n"
     rows = [("start", "1.000000002s"), ("end", "0.100000000s")]
-    expected = expected_summary(rows, "1793218198.999999999", "1793218225.2", "26.200000001s")
+    expected = expected_summary(rows, "1793218198.999999999", "1793218225.2", "26.200000001s",
+                                {("start", "start"): "1793218198.999999999",
+                                 ("end", "start"): "1793218200.000000001",
+                                 ("start", "end"): "1793218225.1",
+                                 ("end", "end"): "1793218225.2"})
     for awk in AWKS:
         result = subprocess.run([awk, end_form_program()], input=stamps, capture_output=True, text=True, check=True)
         assert result.stdout == expected, awk
@@ -2093,7 +2439,7 @@ def test_restoring_the_file_read_before_a_failed_end_form_keeps_one_invocation_e
     stamps = recorded(record)
     start, end = stamps["start", "start"], stamps["end", "end"]
     rows = [(label, seconds(stamps["start", label], stamps["end", label])) for label in ("start", "end")]
-    assert rerun.stdout == expected_summary(rows, start, end, seconds(start, end))
+    assert rerun.stdout == expected_summary(rows, start, end, seconds(start, end), stamps)
 
 
 def test_compatibility_names_jq_for_the_linear_cli_read_back() -> None:

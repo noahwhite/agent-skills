@@ -142,6 +142,8 @@ The run rules for a `metrics=on` run - where the figures live, timed launches, e
 
 - **Usage:** Each launch's Tokens and Tool calls are read as the "Read a subagent's usage" row and the "Usage from shell-launched agents" rule in [references/runtimes.md](references/runtimes.md) state; this section states no usage formula of its own.
 
+- **Start and End:** Each launch's `Start` is taken immediately before the launch and its `End` when the launch returns; the summary shows each as a whole-second UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`), in the field order [references/metrics.md](references/metrics.md) defines.
+
 With `metrics` on, launch no command before the start form, not even to read a file or list a directory, except the scratch-directory creation that the step 0 checklist fallback needs when no todo tool exists, whose directory the start form then uses; after step 0 creates the todo list, read this skill's references and the profile with the runtime's file-read tool, which launches nothing.
 
 ## 0. Track everything on a todo list
