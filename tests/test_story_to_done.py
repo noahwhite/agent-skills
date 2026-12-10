@@ -1606,12 +1606,19 @@ def end_form(record: Path) -> str:
 AWKS = sorted({os.path.realpath(path) for name in ("awk", "gawk", "mawk", "nawk") if (path := shutil.which(name))})
 
 
-def run_end_form(record: Path, awk: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+def run_end_form(record: Path, awk: str, tmp_path: Path,
+                 date: str | None = None) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "awk-bin"
     bin_dir.mkdir(exist_ok=True)
     link = bin_dir / "awk"
     link.unlink(missing_ok=True)
     link.symlink_to(awk)
+    if date is not None:
+        # The end form's own stamps come from a stubbed date, so the run is deterministic: the
+        # live clock is not a fixture any assertion can name.
+        stub = bin_dir / "date"
+        stub.write_text(f"#!/bin/sh\necho {date}\n")
+        stub.chmod(0o755)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
     return subprocess.run(["bash", "-c", end_form(record)], capture_output=True, text=True, env=env)
 
@@ -2039,7 +2046,11 @@ def test_a_wide_invocation_window_leaves_the_row_instants_at_their_own_values(tm
         + role_end("1793150600.750000000", "senior-engineer-1", "1", "2")
         + "start 1793200000.100000000 push-branch\nend 1793200000.200000000 push-branch\n"
     )
-    result = run_end_form(record, awk, tmp_path)
+    # The end form's own stamps come from a stubbed date, not the live clock: the window must end
+    # after both launches, yet close enough to the recorded invocation start that the elapsed is
+    # an exactly representable difference in the renderer's doubles - a live clock days past the
+    # fixed stamps loses nanosecond precision there and the exact assertion below fails.
+    result = run_end_form(record, awk, tmp_path, date="1793200000.600000000")
     assert result.returncode == 0 and result.stderr == ""
     cells = row_cells(result.stdout, "senior-engineer-1")
     assert cells[5:7] == [rfc3339("1793150000.250000000"), rfc3339("1793150600.750000000")]

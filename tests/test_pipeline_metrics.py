@@ -35,15 +35,16 @@ STAMP = """python3 -c 'import time; n=time.time_ns(); print(f"{n//10**9}.{n%10**
 FRESHNESS_SCRIPT = 'import os,sys; p,s=sys.argv[1],sys.argv[2]; a,b=s.split("."); print("fresh" if os.path.exists(p) and os.stat(p).st_mtime_ns >= int(a)*10**9+int(b) else "stale")'
 # The documented read-back of a `run` launch's held stamp: the provisional completion record the
 # capture wrapper appends to the metrics file at the launch's completion, matched by the row's
-# label. The label passes through awk's ARGV assignment, which carries it verbatim where -v would
-# process escape sequences.
-HELD_STAMP = """awk '$1 == "pending" && substr($0, length($1) + length($2) + 3) == l { print $2; exit }'"""
+# label. The label reaches the comparison through the shell environment: an awk assignment operand
+# processes escape sequences, so a label carrying a backslash would miss its own provisional
+# record; the environment value carries the label verbatim.
+HELD_STAMP = """awk '$1 == "pending" && substr($0, length($1) + length($2) + 3) == ENVIRON["ROW_LABEL"] { print $2; exit }'"""
 # The text contract pins the documented commands verbatim and the fixtures run these constants;
 # these import-time checks tie the constants to the same documented text, so the two cannot drift
 # apart silently. (A test-function assertion referencing the constants would instead be collected
 # by the phrase extractor as fragments too generic to be unique in SKILL.md.)
 assert "python3 -c '" + FRESHNESS_SCRIPT + "' '<agent log>' '<row start stamp>'" in SKILL.read_text()
-assert f"stamp=$({HELD_STAMP} l='<row label>' '<metrics file>' 2>/dev/null)" in SKILL.read_text()
+assert f"stamp=$(ROW_LABEL='<row label>' {HELD_STAMP} '<metrics file>' 2>/dev/null)" in SKILL.read_text()
 
 
 # --- the section under contract ------------------------------------------------------------------------
@@ -246,8 +247,9 @@ def test_the_end_stamp_is_taken_before_the_launch_is_classified() -> None:
     assert (
         "Its `end` line then writes the held stamp read back from the provisional record with the "
         "recovery folded into the command, "
-        "`stamp=$(awk '$1 == \"pending\" && substr($0, length($1) + length($2) + 3) == l "
-        "{ print $2; exit }' l='<row label>' '<metrics file>' 2>/dev/null); "
+        "`stamp=$(ROW_LABEL='<row label>' awk '$1 == \"pending\" && "
+        "substr($0, length($1) + length($2) + 3) == ENVIRON[\"ROW_LABEL\"] "
+        "{ print $2; exit }' '<metrics file>' 2>/dev/null); "
         "[ -n \"$stamp\" ] || "
         "stamp=$(python3 -c 'import time; n=time.time_ns(); "
         "print(f\"{n//10**9}.{n%10**9:09d}\")'); "
@@ -255,11 +257,18 @@ def test_the_end_stamp_is_taken_before_the_launch_is_classified() -> None:
         "'<tokens>' '<tool calls>' >> '<metrics file>'"
     ) in section()
     assert (
+        "The row label reaches the comparison through the shell environment, never an awk "
+        "assignment operand: an assignment operand processes escape sequences, so a label carrying "
+        "a backslash would miss its own provisional record and the guard would take a fresh stamp "
+        "instead of the held one. The environment value carries the label verbatim."
+    ) in section()
+    assert (
         "A `run <phase>` launch's drop writes the held stamp read back from the provisional record "
         "the wrapper held at the launch's completion, before the classification below, with the "
         "same missing-or-empty guard: "
-        "`stamp=$(awk '$1 == \"pending\" && substr($0, length($1) + length($2) + 3) == l "
-        "{ print $2; exit }' l='<row label>' '<metrics file>' 2>/dev/null); "
+        "`stamp=$(ROW_LABEL='<row label>' awk '$1 == \"pending\" && "
+        "substr($0, length($1) + length($2) + 3) == ENVIRON[\"ROW_LABEL\"] "
+        "{ print $2; exit }' '<metrics file>' 2>/dev/null); "
         "[ -n \"$stamp\" ] || "
         "stamp=$(python3 -c 'import time; n=time.time_ns(); "
         "print(f\"{n//10**9}.{n%10**9:09d}\")'); "
@@ -648,7 +657,7 @@ def record_end_at(g, label: str, tokens: str = "not reported",
     before the provisional record was written) recovers to a fresh stamp instead of poisoning
     the record."""
     command = (
-        f"stamp=$({HELD_STAMP} l={shlex.quote(label)} {shlex.quote(str(g.metrics))} 2>/dev/null); "
+        f"stamp=$(ROW_LABEL={shlex.quote(label)} {HELD_STAMP} {shlex.quote(str(g.metrics))} 2>/dev/null); "
         f"[ -n \"$stamp\" ] || stamp=$({STAMP}); "
         f"printf 'end %s %s\\t%s\\t%s\\n' \"$stamp\" {shlex.quote(label)} "
         f"{shlex.quote(tokens)} {shlex.quote(calls)} "
@@ -671,7 +680,7 @@ def record_drop_at(g, label: str) -> None:
     provisional record the wrapper held at the launch's completion, before the launch was
     classified, with the documented guard - a missing or empty stamp recovers to a fresh stamp."""
     command = (
-        f"stamp=$({HELD_STAMP} l={shlex.quote(label)} {shlex.quote(str(g.metrics))} 2>/dev/null); "
+        f"stamp=$(ROW_LABEL={shlex.quote(label)} {HELD_STAMP} {shlex.quote(str(g.metrics))} 2>/dev/null); "
         f"[ -n \"$stamp\" ] || stamp=$({STAMP}); "
         f"printf 'drop %s %s\\n' \"$stamp\" {shlex.quote(label)} "
         f">> {shlex.quote(str(g.metrics))}"
@@ -1380,6 +1389,59 @@ def test_the_documented_wrapper_holds_a_stamp_that_closes_a_kept_row(gate) -> No
     ends = [stamp for kind, stamp, lbl, _ in parse_record(g.metrics)
             if kind == "end" and lbl == "sweep"]
     assert ends == held, "the end line does not carry the wrapper's held stamp"
+
+
+def test_the_held_stamp_read_back_carries_a_backslash_bearing_label_verbatim(gate) -> None:
+    """A row label may carry a backslash - the label rules bar a tab, a newline and a quote, not a
+    backslash - and the end line must write the held stamp for such a label, not miss the
+    provisional record and fall back to a fresh stamp taken at classification time. The label
+    reaches the comparison through the shell environment, which carries it verbatim; an awk
+    assignment operand would process its escape sequences and miss. The start line is written with
+    the documented command directly: the record_start fixture's representative value check is
+    stricter than the label rule, and the rule in SKILL.md is the contract."""
+    g = gate
+    record_invocation_start(g)
+    label = "hunt\\1"
+    subprocess.run(
+        ["bash", "-c",
+         f"printf 'start %s %s\\t%s\\t%s\\t%s\\n' \"$({STAMP})\" {shlex.quote(label)} "
+         f"opencode test/sweeper 'not set' >> {shlex.quote(str(g.metrics))}"],
+        check=True, capture_output=True,
+    )
+    record_pending(g, label)
+    record_end_at(g, label)
+    record_invocation_end(g)
+    held = [stamp for kind, stamp, lbl, _ in parse_record(g.metrics)
+            if kind == "pending" and lbl == label]
+    assert held, "the provisional record left no held stamp"
+    ends = [stamp for kind, stamp, lbl, _ in parse_record(g.metrics)
+            if kind == "end" and lbl == label]
+    assert ends == held, "the end line does not carry the held stamp for the backslash label"
+    assert row_labels(g.metrics) == [label]
+
+
+def test_the_held_stamp_drop_read_back_carries_a_backslash_bearing_label_verbatim(gate) -> None:
+    """The drop line follows the same read-back rule as the end line: a label carrying a
+    backslash writes the held stamp, not a fresh one - the label reaches the comparison through
+    the shell environment, which carries it verbatim."""
+    g = gate
+    record_invocation_start(g)
+    label = "drop\\2"
+    subprocess.run(
+        ["bash", "-c",
+         f"printf 'start %s %s\\t%s\\t%s\\t%s\\n' \"$({STAMP})\" {shlex.quote(label)} "
+         f"opencode test/sweeper 'not set' >> {shlex.quote(str(g.metrics))}"],
+        check=True, capture_output=True,
+    )
+    record_pending(g, label)
+    record_drop_at(g, label)
+    held = [stamp for kind, stamp, lbl, _ in parse_record(g.metrics)
+            if kind == "pending" and lbl == label]
+    assert held, "the provisional record left no held stamp"
+    drops = [stamp for kind, stamp, lbl, _ in parse_record(g.metrics)
+             if kind == "drop" and lbl == label]
+    assert drops == held, "the drop line does not carry the held stamp for the backslash label"
+    assert row_labels(g.metrics) == []
 
 
 def test_a_row_ending_before_its_start_is_refused(gate) -> None:
