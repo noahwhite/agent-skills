@@ -7,7 +7,7 @@ $1 == "extra" { rest = $0; sub(/^extra[ \t]+/, "", rest); i = index(rest, "\t");
 $1 == "start" || $1 == "end" { rest = substr($0, length($1) + 2); i = index(rest, " "); st = (i > 0 ? substr(rest, 1, i - 1) : rest)
   if (st == "") { if (bad == "") bad = "the " $1 " stamp is missing" }
   else if (st !~ /^[0-9]+([.][0-9]+)?$/) { if (bad == "") bad = "the " $1 " stamp " st " is invalid" }
-  else if (st + 0 >= 253402300800) { if (bad == "") bad = "the " $1 " stamp " st " is out of range" }
+  else { w = st; sub(/\..*$/, "", w); if (w + 0 >= 253402300800) { if (bad == "") bad = "the " $1 " stamp " st " is out of range" } }
   k = substr($0, length($1) + length($2) + 3); parts = split(k, f, "\t"); k = f[1]
   if (k == "end" || (parts > 1 && k == "start")) { if (bad == "") bad = "the reserved label " k }
   if ($1 == "end") for (j = 2; j <= parts; j++) if (f[j] !~ /^[0-9]+( cumulative)?$/ && f[j] != "not reported") { if (bad == "") bad = "the figure " f[j] }
@@ -20,7 +20,7 @@ END { if (bad == "") exit 0; printf "metrics: the record is invalid: %s\n", bad 
 ' "$1" || exit $?
 s1=$(date -u +%s.%N)
 s2=$(date -u +%s.%N)
-printf '%s\n' "$s1" "$s2" | awk '{ if ($0 !~ /^[0-9]+([.][0-9]+)?$/) { printf "metrics: the end form stamp %s is invalid\n", $0 > "/dev/stderr"; exit 1 } else if ($0 + 0 >= 253402300800) { printf "metrics: the end form stamp %s is out of range\n", $0 > "/dev/stderr"; exit 1 } }' || exit 1
+printf '%s\n' "$s1" "$s2" | awk '{ if ($0 !~ /^[0-9]+([.][0-9]+)?$/) { printf "metrics: the end form stamp %s is invalid\n", $0 > "/dev/stderr"; bad = 1; exit 1 } else { w = $0; sub(/\..*$/, "", w); if (w + 0 >= 253402300800) { printf "metrics: the end form stamp %s is out of range\n", $0 > "/dev/stderr"; bad = 1; exit 1 } } } END { if (NR != 2 && bad != 1) { printf "metrics: the end form stamp capture is invalid\n" > "/dev/stderr"; exit 1 } }' || exit 1
 printf 'start %s end\nend %s end\n' "$s1" "$s2" >> "$1" && awk '
 function span(a, b,  x, y, d) { split(a, x, "."); split(b, y, "."); d = (y[1] - x[1]) * 1000000000 + substr(y[2] "000000000", 1, 9) - substr(x[2] "000000000", 1, 9); return sprintf("%d.%09ds", int(d / 1000000000), d % 1000000000) }
 function stamp(e,  s, days, era, doe, yoe, year, doy, mp, mon, day, hour, minute, second) {

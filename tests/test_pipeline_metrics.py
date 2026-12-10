@@ -260,8 +260,9 @@ def test_the_end_stamp_is_taken_before_the_launch_is_classified() -> None:
         "The row label reaches the comparison through the shell environment, never an awk "
         "assignment operand: an assignment operand processes escape sequences, so a label carrying "
         "a backslash would miss its own provisional record and the guard would take a fresh stamp "
-        "instead of the held one. The environment value carries the label verbatim."
+        "instead of the held one."
     ) in section()
+    assert "The environment value carries the label verbatim." in section()
     assert (
         "A `run <phase>` launch's drop writes the held stamp read back from the provisional record "
         "the wrapper held at the launch's completion, before the classification below, with the "

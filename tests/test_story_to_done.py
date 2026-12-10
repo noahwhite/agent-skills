@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -978,6 +979,18 @@ METRICS_NO_EDIT = (
     'a row label used twice or reserved gets a new label, under the row-label rule above, on the `start` and '
     '`end` lines of the later row that carries it.'
 )
+# SKL-240 review: the rejections whose true value the record cannot carry, so the coordinator
+# stops and reports instead of correcting or fabricating.
+METRICS_STOP_UNRECOVERABLE = (
+    'A row label that ends twice, and a start or end timestamp that is missing, invalid or out of range, get '
+    'no correction: the true value is not recoverable from the record, so the coordinator deletes no line and '
+    'makes up no timestamp, and stops and reports the invalid record instead.'
+)
+METRICS_CAPTURE_RERUN = (
+    "The end form's own captured timestamps are not part of the record and get no correction either: the "
+    'end form writes nothing when it refuses them, so the coordinator runs it again under the rule above, and '
+    'stops and reports if the capture fails again.'
+)
 METRICS_READ_BACK_RESULT = (
     'The read-back command compares the comment body with the summary body file exactly, byte for byte, '
     'and the read-back matched the summary only when it prints `true` and exits 0; anything else it '
@@ -1026,7 +1039,11 @@ METRICS_TIMED_LAUNCHES = (
     "label unique within the invocation, with its runtime, model, effort, duration, start, end, tokens, and tool "
     "calls as `references/metrics.md` defines; `not "
     "reported` stands for any figure the runtime does not return, and a resumed role's cumulative figure is "
-    "marked `cumulative`. The summary's `Start` and `End` cells show those two instants as whole-second UTC "
+    "marked `cumulative`."
+)
+# SKL-240 review: one sentence per Markdown line, as the protocol keeps throughout.
+METRICS_SUMMARY_CELLS = (
+    "The summary's `Start` and `End` cells show those two instants as whole-second UTC "
     "timestamps (`YYYY-MM-DDTHH:MM:SSZ`)."
 )
 METRICS_LAUNCH_POINTS = (
@@ -1153,8 +1170,9 @@ METRICS_END_INTRO = (
     f"`{METRICS_END_LAUNCH}`, where "
     "`<skill dir>` is the absolute directory your runtime loaded this skill from; it records `invocation_end` and "
     "prints the summary's table, the recorded extras and Totals from the metrics file, and it writes nothing and "
-    "reports the line when an extra slug, a figure cell or a row label breaks this format, so fix the record and "
-    "run it again."
+    "reports the line when an extra slug, a figure cell, a row label, a start or end timestamp, or the end form's "
+    "own captured timestamps break this format; the correction rule below states what the coordinator corrects, "
+    "runs again, or stops on."
 )
 METRICS_END_VERBATIM = (
     "The summary in the closing report is the template's heading line, a blank line, and then the end form's output "
@@ -1266,6 +1284,7 @@ PROTOCOL_LINES = [
     METRICS_LOCATION,
     METRICS_NEVER_NAMED,
     METRICS_TIMED_LAUNCHES,
+    "  " + METRICS_SUMMARY_CELLS,
     "  " + METRICS_LAUNCH_POINTS,
     METRICS_EXTRAS,
     METRICS_BRIEF_EXCLUSION,
@@ -1283,6 +1302,8 @@ PROTOCOL_LINES = [
     METRICS_END_INTRO,
     METRICS_SCRIPT_ONCE,
     METRICS_NO_EDIT,
+    METRICS_STOP_UNRECOVERABLE,
+    METRICS_CAPTURE_RERUN,
     METRICS_END_VERBATIM,
     METRICS_CLOSING_REPORT,
     METRICS_CAP_STOP,
@@ -1613,12 +1634,17 @@ def run_end_form(record: Path, awk: str, tmp_path: Path,
     link = bin_dir / "awk"
     link.unlink(missing_ok=True)
     link.symlink_to(awk)
+    stub = bin_dir / "date"
     if date is not None:
         # The end form's own stamps come from a stubbed date, so the run is deterministic: the
-        # live clock is not a fixture any assertion can name.
-        stub = bin_dir / "date"
-        stub.write_text(f"#!/bin/sh\necho {date}\n")
+        # live clock is not a fixture any assertion can name. The value is quoted, so it reaches
+        # the stub as one word whatever characters it carries.
+        stub.write_text(f"#!/bin/sh\necho {shlex.quote(date)}\n")
         stub.chmod(0o755)
+    else:
+        # A stub an earlier call left in the same scratch would stamp this run with the earlier
+        # call's date instead of the live clock.
+        stub.unlink(missing_ok=True)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
     return subprocess.run(["bash", "-c", end_form(record)], capture_output=True, text=True, env=env)
 
@@ -2118,6 +2144,9 @@ def test_a_start_line_whose_stamp_position_is_empty_fails_the_end_form(tmp_path:
     "1793218300",
     "1793218300.1",
     "253402300799",
+    # A fraction a double rounds up to the next second: the range check compares the whole part
+    # as a string, so the last second of year 9999 stays in range (SKL-240 review).
+    "253402300799.999999999",
 ])
 def test_a_supported_stamp_renders_truncated_to_whole_seconds(tmp_path: Path, awk: str, stamp: str) -> None:
     """The supported epoch forms: the whole second, zero, a short fraction and the last second of
@@ -2150,6 +2179,10 @@ def test_an_end_form_capture_outside_the_grammar_leaves_the_record_unchanged(
     fake_date = bin_dir / "date"
     fake_date.write_text("#!/bin/sh\nprintf '%s\\n' '" + bad_stamp + "'\n")
     fake_date.chmod(0o755)
+    # The test is parametrized over AWKS, so the run must use each awk, not whatever awk happens
+    # to be first on PATH.
+    link = bin_dir / "awk"
+    link.symlink_to(awk)
     record = tmp_path / "metrics.txt"
     record.write_text(role_start("1793218300.000000000", "eng", "opencode", "m", "high"))
     before = record.read_text()
@@ -2158,6 +2191,52 @@ def test_an_end_form_capture_outside_the_grammar_leaves_the_record_unchanged(
     assert result.returncode != 0 and result.stdout == "", "an invalid capture must not append or print"
     assert message in result.stderr
     assert record.read_text() == before, "the invalid capture leaves the metrics file as it was"
+
+
+@pytest.mark.parametrize("awk", AWKS)
+def test_an_end_form_capture_of_several_lines_is_refused(tmp_path: Path, awk: str) -> None:
+    """A `date` that prints several lines is not one capture: the end form requires exactly the
+    two stamps it captured and refuses the run, instead of taking the first line and leaving the
+    record's grammar broken."""
+    bin_dir = tmp_path / "multi-bin"
+    bin_dir.mkdir()
+    fake_date = bin_dir / "date"
+    fake_date.write_text("#!/bin/sh\nprintf '%s\\n' 1793200000.100000000 1793200000.200000000\n")
+    fake_date.chmod(0o755)
+    link = bin_dir / "awk"
+    link.symlink_to(awk)
+    record = tmp_path / "metrics.txt"
+    record.write_text(role_start("1793218300.000000000", "eng", "opencode", "m", "high"))
+    before = record.read_text()
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    result = subprocess.run(["bash", "-c", end_form(record)], capture_output=True, text=True, env=env)
+    assert result.returncode != 0 and result.stdout == "", "a multi-line capture must not append or print"
+    assert "metrics: the end form stamp capture is invalid" in result.stderr
+    assert record.read_text() == before, "the refusal leaves the metrics file as it was"
+
+
+@pytest.mark.parametrize("awk", AWKS)
+def test_the_date_stub_is_quoted_and_never_left_behind(tmp_path: Path, awk: str) -> None:
+    """The helper's date stub carries the value as one quoted word, so a value with a quote
+    reaches the end form as the stamp it is instead of breaking the stub's syntax, and a call
+    without a date runs on the live clock, not on a stub an earlier call left in the same
+    scratch."""
+    quoted_record = tmp_path / "quoted.txt"
+    quoted_record.write_text(role_start("1793218300.000000000", "eng", "opencode", "m", "high"))
+    before = quoted_record.read_text()
+    quoted = run_end_form(quoted_record, awk, tmp_path, date="1793'200000.6")
+    assert quoted.returncode != 0 and quoted.stdout == "", "a stamp carrying a quote must not append or print"
+    assert "the end form stamp 1793'200000.6 is invalid" in quoted.stderr, (
+        "the stub must carry the value verbatim, not break on its quote"
+    )
+    assert quoted_record.read_text() == before, "the refusal leaves the metrics file as it was"
+    fresh = tmp_path / "fresh.txt"
+    fresh.write_text(role_start("1793218300.000000000", "eng", "opencode", "m", "high"))
+    live = run_end_form(fresh, awk, tmp_path)
+    assert live.returncode == 0 and live.stderr == ""
+    end_stamp = float(recorded(fresh)["end", "end"])
+    assert end_stamp != 1793200000.6, "the second run must not reuse the first run's stub"
+    assert end_stamp > time.time() - 60, "the second run stamps with the live clock"
 
 
 def test_a_second_end_line_for_one_label_fails_the_end_form(tmp_path: Path) -> None:
