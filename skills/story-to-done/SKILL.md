@@ -215,7 +215,8 @@ It must include:
 - The story identifier.
 - The line `path: <value>`, whose whole text is exactly that, `<value>` being the path step 1 selected, so the role never reselects the path.
 - The line `worktree: <absolute path>`, whose whole text is exactly that, `<absolute path>` being the story worktree you created, distinct from the `path: <value>` line.
-- An instruction to load and follow `engineering-workflow` for the whole story, from triage, the pre-PR gate and the PR to `profile.git.integration_branch` to the merge per `profile.review.merge_owner`, the deploy, and the move to `profile.tracker.states.in_deployment_review`.
+- That the engineer seat does implementation only and coordinates nothing in this workflow, as the first two Boundaries bullets state: the coordinator runs the pre-PR gate phases and every review, and hands the engineer the findings to fix.
+- An instruction to load and follow `engineering-workflow` for the implementation of the whole story, from triage, the pre-PR gate and the PR to `profile.git.integration_branch` to the merge per `profile.review.merge_owner`, the deploy, and the move to `profile.tracker.states.in_deployment_review`.
 - What to hand back: the story state, each PR link, the head SHA each PR's review of record covered, the merged commit, and the environment and deployed build it verified; or, if it stops, that it is blocked and why, including when no arbiter can launch; a missing arbitration is never clean or converged.
 - That the hand-back also returns each worktree path it worked in.
 - The arbitration ledger: the handback, and every later handback including each fix handback, carries for each PR a section headed `## Arbitration ledger` that holds a Markdown table whose header row is `| round | kind | head | engineer | reviewer agent | reviewer model | report |`, or the single line `No rounds yet.` when the PR has no round or the handback has no PR.
@@ -370,6 +371,10 @@ End the report with the bare `report: final` line, as [Arguments](#arguments) st
 ## Boundaries
 
 - You resolve the arguments, spawn the two roles, relay QA's failed items, and confirm every state; the senior engineer implements and the QA agent verifies, each through its own skill.
+- The engineer seat does implementation only: it writes code and tests, runs real checks on them, commits and pushes, and fixes the findings and failed items it is handed.
+  It never coordinates or manages any part of this skill's workflow: it does not launch, sequence, retry or time the pre-PR gate phases, the reviewers or the adjudicator, does not keep the arbitration ledger, and does not decide what runs next.
+  The coordinator, the root of the session, owns all of that: it runs every gate phase, launches the arbiter and reviewers on their own seats, keeps the ledger, and decides each next step.
+  Where `engineering-workflow` assigns gate orchestration to "the implementing agent", this skill assigns it to the coordinator for the run.
 - Only a QA agent's closing decision moves the story to Done; never mark it done yourself, and never on merge alone.
 - The coordinator never merges a PR, including the evidence PR; never ticks an AC or DoD box; never moves the story state; never decides a QA verdict; and never bypasses a review gate.
 - With `metrics` on, the coordinator's single permitted tracker write is the summary comment, which it reads back and repeats in the closing report; with `metrics` off it makes no tracker write.
