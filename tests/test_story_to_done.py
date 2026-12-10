@@ -2044,9 +2044,134 @@ def test_a_wide_invocation_window_leaves_the_row_instants_at_their_own_values(tm
     cells = row_cells(result.stdout, "senior-engineer-1")
     assert cells[5:7] == [rfc3339("1793150000.250000000"), rfc3339("1793150600.750000000")]
     assert cells[4] == "600.500000000s"
-    assert "1793100000.500000000 to " in result.stdout and "Elapsed wall-clock: " in result.stdout, (
-        "the invocation window's elapsed is measured from the invocation stamps, unchanged by the per-launch cells"
+    # The elapsed is compared with the difference between the recorded invocation endpoints: the
+    # window starts at the recorded invocation_start, unchanged by the per-launch cells, and ends
+    # at the invocation_end the end form appended.
+    totals = re.search(r"- Elapsed wall-clock: (\S+) \((\S+) to (\S+)\)", result.stdout)
+    assert totals, "the summary reports the elapsed wall-clock with its two endpoints"
+    elapsed, echoed_start, echoed_end = totals.groups()
+    stamps = recorded(record)
+    assert echoed_start == stamps["start", "start"] == "1793100000.500000000", (
+        "the invocation window's elapsed is measured from the invocation stamps, "
+        "unchanged by the per-launch cells"
     )
+    assert echoed_end == stamps["end", "end"], "the window ends at the recorded invocation_end"
+    assert elapsed == seconds(stamps["start", "start"], stamps["end", "end"]), (
+        "the elapsed is the difference between the recorded invocation endpoints"
+    )
+
+
+# SKL-240 pre-PR gate round 1: a stamp that is not a supported epoch is a record error the end
+# form refuses before it appends or renders, and one label carries exactly one end line.
+
+
+@pytest.mark.parametrize("awk", AWKS)
+@pytest.mark.parametrize(("stamp", "message"), [
+    ("banana", "the end stamp banana is invalid"),
+    ("-1", "the end stamp -1 is invalid"),
+    ("1.2.3", "the end stamp 1.2.3 is invalid"),
+    ("253402300800", "the end stamp 253402300800 is out of range"),
+])
+def test_a_stamp_outside_the_record_grammar_fails_the_end_form(
+    tmp_path: Path, awk: str, stamp: str, message: str
+) -> None:
+    record = tmp_path / "metrics.txt"
+    record.write_text(
+        role_start("1793218300.000000000", "eng", "opencode", "m", "high")
+        + role_end(stamp, "eng", "1", "2")
+    )
+    before = record.read_text()
+    result = run_end_form(record, awk, tmp_path)
+    assert result.returncode != 0 and result.stdout == "", "a malformed stamp must not print a summary"
+    assert message in result.stderr
+    assert record.read_text() == before, "the rejection leaves the metrics file as it was"
+
+
+@pytest.mark.parametrize("awk", AWKS)
+def test_a_start_line_whose_stamp_position_is_empty_fails_the_end_form(tmp_path: Path, awk: str) -> None:
+    """An empty start capture leaves the stamp position empty and slides the label out of the
+    record's grammar: the end form refuses the line instead of rendering a blank-role row with a
+    fabricated stamp and a second row whose Start reads `not recorded`."""
+    record = tmp_path / "metrics.txt"
+    record.write_text("start  qa-3\topencode\tm\thigh\nend 1793218301.000000000 qa-3\t1\t2\n")
+    before = record.read_text()
+    result = run_end_form(record, awk, tmp_path)
+    assert result.returncode != 0 and result.stdout == "", "an empty stamp must not print a summary"
+    assert "the start stamp is missing" in result.stderr
+    assert record.read_text() == before, "the rejection leaves the metrics file as it was"
+
+
+@pytest.mark.parametrize("awk", AWKS)
+@pytest.mark.parametrize("stamp", [
+    "0",
+    "1793218300",
+    "1793218300.1",
+    "253402300799",
+])
+def test_a_supported_stamp_renders_truncated_to_whole_seconds(tmp_path: Path, awk: str, stamp: str) -> None:
+    """The supported epoch forms: the whole second, zero, a short fraction and the last second of
+    year 9999 all render, each truncated to whole seconds; `not recorded` stays reserved for a
+    genuinely absent record."""
+    record = tmp_path / "metrics.txt"
+    record.write_text(
+        role_start(stamp, "eng", "opencode", "m", "high") + role_end(stamp, "eng", "1", "2")
+    )
+    result = run_end_form(record, awk, tmp_path)
+    assert result.returncode == 0 and result.stderr == ""
+    cells = row_cells(result.stdout, "eng")
+    assert cells[5] == rfc3339(stamp) and cells[6] == rfc3339(stamp)
+
+
+@pytest.mark.parametrize("awk", AWKS)
+@pytest.mark.parametrize(("bad_stamp", "message"), [
+    ("banana", "metrics: the end form stamp banana is invalid"),
+    ("", "metrics: the end form stamp  is invalid"),
+    ("-1", "metrics: the end form stamp -1 is invalid"),
+    ("253402300800", "metrics: the end form stamp 253402300800 is out of range"),
+])
+def test_an_end_form_capture_outside_the_grammar_leaves_the_record_unchanged(
+    tmp_path: Path, awk: str, bad_stamp: str, message: str
+) -> None:
+    """The end form validates its own captured stamps before appending them: a failed or
+    malformed `date` capture is reported and the metrics file keeps its content."""
+    bin_dir = tmp_path / "bad-bin"
+    bin_dir.mkdir()
+    fake_date = bin_dir / "date"
+    fake_date.write_text("#!/bin/sh\nprintf '%s\\n' '" + bad_stamp + "'\n")
+    fake_date.chmod(0o755)
+    record = tmp_path / "metrics.txt"
+    record.write_text(role_start("1793218300.000000000", "eng", "opencode", "m", "high"))
+    before = record.read_text()
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    result = subprocess.run(["bash", "-c", end_form(record)], capture_output=True, text=True, env=env)
+    assert result.returncode != 0 and result.stdout == "", "an invalid capture must not append or print"
+    assert message in result.stderr
+    assert record.read_text() == before, "the invalid capture leaves the metrics file as it was"
+
+
+def test_a_second_end_line_for_one_label_fails_the_end_form(tmp_path: Path) -> None:
+    """A repeated completion must not silently replace the row's End, duration and usage: the
+    end form refuses a second end line for one label, leaves the record unchanged, and one end
+    line without a start line stays valid (the orphan-end test above)."""
+    record = tmp_path / "metrics.txt"
+    record.write_text(
+        role_start("1793218300.000000000", "qa-round-1", "opencode", "m", "high")
+        + role_end("1793218400.000000000", "qa-round-1", "1", "2")
+        + role_end("1793218900.000000000", "qa-round-1", "9", "9")
+    )
+    before = record.read_text()
+    result = subprocess.run(["bash", "-c", end_form(record)], capture_output=True, text=True)
+    assert result.returncode != 0 and result.stdout == "", "a duplicate end must not print a summary"
+    assert "the label qa-round-1 ends twice" in result.stderr
+    assert record.read_text() == before, "the rejection leaves the metrics file as it was"
+    record.write_text(
+        role_start("1793218300.000000000", "qa-round-1", "opencode", "m", "high")
+        + role_end("1793218400.000000000", "qa-round-1", "1", "2")
+    )
+    result = subprocess.run(["bash", "-c", end_form(record)], capture_output=True, text=True)
+    assert result.returncode == 0 and result.stderr == "", "one end line per label recovers the record"
+    assert ("| qa-round-1 | opencode | m | high | 100.000000000s | "
+            f"{rfc3339('1793218300.000000000')} | {rfc3339('1793218400.000000000')} | 1 | 2 |") in result.stdout
 
 
 def test_a_reused_role_label_fails_the_end_form(tmp_path: Path) -> None:

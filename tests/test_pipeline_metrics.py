@@ -33,11 +33,17 @@ STAMP = """python3 -c 'import time; n=time.time_ns(); print(f"{n//10**9}.{n%10**
 # modification time, at nanosecond resolution, against the row's start stamp and prints fresh
 # or stale; agent_log_fresh runs it verbatim.
 FRESHNESS_SCRIPT = 'import os,sys; p,s=sys.argv[1],sys.argv[2]; a,b=s.split("."); print("fresh" if os.path.exists(p) and os.stat(p).st_mtime_ns >= int(a)*10**9+int(b) else "stale")'
-# The text contract pins the documented command verbatim and agent_log_fresh runs this constant;
-# this import-time check ties the constant to the same documented text, so the two cannot drift
-# apart silently. (A test-function assertion referencing the constant would instead be collected
+# The documented read-back of a `run` launch's held stamp: the provisional completion record the
+# capture wrapper appends to the metrics file at the launch's completion, matched by the row's
+# label. The label passes through awk's ARGV assignment, which carries it verbatim where -v would
+# process escape sequences.
+HELD_STAMP = """awk '$1 == "pending" && substr($0, length($1) + length($2) + 3) == l { print $2; exit }'"""
+# The text contract pins the documented commands verbatim and the fixtures run these constants;
+# these import-time checks tie the constants to the same documented text, so the two cannot drift
+# apart silently. (A test-function assertion referencing the constants would instead be collected
 # by the phrase extractor as fragments too generic to be unique in SKILL.md.)
 assert "python3 -c '" + FRESHNESS_SCRIPT + "' '<agent log>' '<row start stamp>'" in SKILL.read_text()
+assert f"stamp=$({HELD_STAMP} l='<row label>' '<metrics file>' 2>/dev/null)" in SKILL.read_text()
 
 
 # --- the section under contract ------------------------------------------------------------------------
@@ -208,34 +214,53 @@ def test_a_stopped_pass_waits_only_within_the_seat_s_phase_deadline() -> None:
 
 def test_the_end_stamp_is_taken_before_the_launch_is_classified() -> None:
     """The end stamp ordering is in the contract, not only in the fixtures: the stamp is taken when
-    the launch completes, before the reuse-line read and the freshness check, and the documented
-    end and drop commands for a `run` launch write the held stamp read back from the end-stamp
-    file. The capture wrapper keeps the launch's own exit status and clears any earlier stamp
-    first, and a stamp that is missing, empty or older than the row's start is a record error."""
+    the launch completes, before the reuse-line read and the freshness check, and the `run` launch
+    wrapper holds it in the metrics file itself as a provisional completion record keyed by the
+    row's label - the Independence rule keeps a launch timestamp in the metrics file, never in a
+    side file. The wrapper keeps the launch's own exit status, the end and drop commands read the
+    held stamp back from the provisional record, and a stamp that is missing, empty or older than
+    the row's start is a record error."""
     assert (
         "The end timestamp is taken when the launch completes, failed or not, before the launch is "
         "classified: before the `reuse:` line is read and before the freshness check runs, so no "
         "classification helper counts as launch time."
     ) in section()
     assert (
-        "rm -f '<session scratch>/end-stamp'; <launch command>; rc=$?; "
-        "python3 -c 'import time; n=time.time_ns(); "
-        "print(f\"{n//10**9}.{n%10**9:09d}\")' > '<session scratch>/end-stamp'; (exit \"$rc\")"
+        "A `run <phase>` launch takes the stamp in the same shell command as the launch itself and "
+        "holds it in the metrics file as a provisional completion record keyed by the row's label: "
+        "`<launch command>; rc=$?; "
+        "printf 'pending %s %s\\n' \"$(python3 -c 'import time; n=time.time_ns(); "
+        "print(f\"{n//10**9}.{n%10**9:09d}\")')\" '<row label>' >> '<metrics file>'; (exit \"$rc\")"
     ) in section()
     assert (
         "The wrapper's exit status is the launch's own: the Non-launch classification, the shard "
         "driver's stop at the first non-zero exit and the stop reason's exit code all read it"
     ) in section()
     assert (
-        "Its `end` line then writes the held stamp with the recovery folded into the command, "
-        "`stamp=$(cat '<session scratch>/end-stamp' 2>/dev/null); [ -n \"$stamp\" ] || "
+        "The provisional record is keyed by the row's unique label, so no earlier launch's stamp "
+        "can be misread, and if this launch is killed before the provisional record is written the "
+        "guard below recovers to a fresh stamp; the record only appends, so the provisional line "
+        "stays in the file after the end or drop line carries its stamp, and a provisional line is "
+        "not a row."
+    ) in section()
+    assert (
+        "Its `end` line then writes the held stamp read back from the provisional record with the "
+        "recovery folded into the command, "
+        "`stamp=$(awk '$1 == \"pending\" && substr($0, length($1) + length($2) + 3) == l "
+        "{ print $2; exit }' l='<row label>' '<metrics file>' 2>/dev/null); "
+        "[ -n \"$stamp\" ] || "
         "stamp=$(python3 -c 'import time; n=time.time_ns(); "
         "print(f\"{n//10**9}.{n%10**9:09d}\")'); "
         "printf 'end %s %s\\t%s\\t%s\\n' \"$stamp\" '<row label>' "
         "'<tokens>' '<tool calls>' >> '<metrics file>'"
     ) in section()
     assert (
-        "stamp=$(cat '<session scratch>/end-stamp' 2>/dev/null); [ -n \"$stamp\" ] || "
+        "A `run <phase>` launch's drop writes the held stamp read back from the provisional record "
+        "the wrapper held at the launch's completion, before the classification below, with the "
+        "same missing-or-empty guard: "
+        "`stamp=$(awk '$1 == \"pending\" && substr($0, length($1) + length($2) + 3) == l "
+        "{ print $2; exit }' l='<row label>' '<metrics file>' 2>/dev/null); "
+        "[ -n \"$stamp\" ] || "
         "stamp=$(python3 -c 'import time; n=time.time_ns(); "
         "print(f\"{n//10**9}.{n%10**9:09d}\")'); "
         "printf 'drop %s %s\\n' \"$stamp\" '<row label>' "
@@ -243,11 +268,11 @@ def test_the_end_stamp_is_taken_before_the_launch_is_classified() -> None:
     ) in section()
     assert (
         "If the held stamp is missing or empty when the `end` or `drop` line is written - the "
-        "wrapper was killed before the stamp command ran - the launch is over by the time the "
-        "session reads the missing stamp, so the guard above takes the stamp immediately with the "
-        "standard stamp command and writes that stamp; the documented commands never append a "
-        "missing or empty stamp, because the record only appends and a poisoned line cannot be "
-        "removed by following the skill"
+        "wrapper was killed before the provisional record was written - the launch is over by the "
+        "time the session reads the missing record, so the guard above takes the stamp immediately "
+        "with the standard stamp command and writes that stamp; the documented commands never "
+        "append a missing or empty stamp, because the record only appends and a poisoned line "
+        "cannot be removed by following the skill"
     ) in section()
     assert (
         "An `end` or `drop` line is written only when the stamp it carries is this row's: a stamp "
@@ -588,19 +613,22 @@ def record_start(g, label: str, runtime: str, model: str, effort: str) -> None:
     subprocess.run(["bash", "-c", command], check=True, capture_output=True)
 
 
-def capture_stamp(g) -> Path:
-    """The documented stamp capture, held in the session scratch's end-stamp file.
+def record_pending(g, label: str) -> None:
+    """The documented provisional completion record, as the `run <phase>` capture wrapper holds it.
 
     SKILL.md Metrics, Recording a row: a `run <phase>` launch takes the end stamp in the same
-    shell command as the launch itself, so the stamp lands when the launch completes and before
-    any classification (the reuse-line read or the freshness check); the end and drop lines then
-    write the held stamp read back from the file. Here the launch has already returned, so the
-    stamp command runs on its own and writes the same file the documented command would have.
+    shell command as the launch itself and appends it to the metrics file as a provisional record
+    keyed by the row's label, so the stamp lands when the launch completes and before any
+    classification (the reuse-line read or the freshness check), and the Independence rule keeps
+    it in the metrics file, never in a side file; the end and drop lines then write the held
+    stamp read back from the provisional record. Here the launch has already returned, so the
+    hold runs on its own.
     """
-    result = subprocess.run(["bash", "-c", STAMP], capture_output=True, text=True, check=True)
-    path = g.session_scratch / "end-stamp"
-    path.write_text(result.stdout.strip() + "\n")
-    return path
+    command = (
+        f"printf 'pending %s %s\\n' \"$({STAMP})\" {shlex.quote(label)} "
+        f">> {shlex.quote(str(g.metrics))}"
+    )
+    subprocess.run(["bash", "-c", command], check=True, capture_output=True)
 
 
 def record_end(g, label: str, tokens: str = "not reported", calls: str = "not reported") -> None:
@@ -612,14 +640,15 @@ def record_end(g, label: str, tokens: str = "not reported", calls: str = "not re
     subprocess.run(["bash", "-c", command], check=True, capture_output=True)
 
 
-def record_end_at(g, label: str, stamp_file: Path, tokens: str = "not reported",
+def record_end_at(g, label: str, tokens: str = "not reported",
                   calls: str = "not reported") -> None:
     """The documented row end command for a `run` launch: it writes the held stamp read back from
-    the end-stamp file captured at the launch's completion, before the launch was classified, with
-    the documented guard - a missing or empty stamp (the wrapper was killed before the stamp
-    command ran) recovers to a fresh stamp instead of poisoning the record."""
+    the provisional record the wrapper held at the launch's completion, before the launch was
+    classified, with the documented guard - a missing or empty stamp (the wrapper was killed
+    before the provisional record was written) recovers to a fresh stamp instead of poisoning
+    the record."""
     command = (
-        f"stamp=$(cat {shlex.quote(str(stamp_file))} 2>/dev/null); "
+        f"stamp=$({HELD_STAMP} l={shlex.quote(label)} {shlex.quote(str(g.metrics))} 2>/dev/null); "
         f"[ -n \"$stamp\" ] || stamp=$({STAMP}); "
         f"printf 'end %s %s\\t%s\\t%s\\n' \"$stamp\" {shlex.quote(label)} "
         f"{shlex.quote(tokens)} {shlex.quote(calls)} "
@@ -637,12 +666,12 @@ def record_drop(g, label: str) -> None:
     subprocess.run(["bash", "-c", command], check=True, capture_output=True)
 
 
-def record_drop_at(g, label: str, stamp_file: Path) -> None:
+def record_drop_at(g, label: str) -> None:
     """The documented drop command for a `run` launch: it writes the held stamp read back from the
-    end-stamp file captured at the launch's completion, before the launch was classified, with the
-    documented guard - a missing or empty stamp recovers to a fresh stamp."""
+    provisional record the wrapper held at the launch's completion, before the launch was
+    classified, with the documented guard - a missing or empty stamp recovers to a fresh stamp."""
     command = (
-        f"stamp=$(cat {shlex.quote(str(stamp_file))} 2>/dev/null); "
+        f"stamp=$({HELD_STAMP} l={shlex.quote(label)} {shlex.quote(str(g.metrics))} 2>/dev/null); "
         f"[ -n \"$stamp\" ] || stamp=$({STAMP}); "
         f"printf 'drop %s %s\\n' \"$stamp\" {shlex.quote(label)} "
         f">> {shlex.quote(str(g.metrics))}"
@@ -704,20 +733,20 @@ def record_after_launch(g, label: str, result: subprocess.CompletedProcess, key:
 
     The launch dropped when it exited 0 on the phase's own reuse hit line, or exited non-zero
     without a fresh agent log - absent, or an earlier attempt's stale leftover; every other
-    launch keeps its row. The end stamp is captured when the launch completes and before the
-    reuse-line read or the freshness check (capture_stamp writes the documented end-stamp file),
-    so those helper commands are not counted as launch time; both the end and the drop write the
-    held stamp through the documented commands.
+    launch keeps its row. The end stamp is held in the provisional record when the launch
+    completes and before the reuse-line read or the freshness check (record_pending appends the
+    documented provisional record), so those helper commands are not counted as launch time;
+    both the end and the drop write the held stamp read back through the documented commands.
     """
-    stamp_file = capture_stamp(g)
+    record_pending(g, label)
     reuse_lines = [line for line in result.stderr.splitlines() if line.startswith("reuse:")]
     hit = bool(reuse_lines) and re.fullmatch(r"reuse: hit \S+ from run \S+", reuse_lines[0])
     if result.returncode == 0 and hit:
-        record_drop_at(g, label, stamp_file)
+        record_drop_at(g, label)
     elif result.returncode != 0 and not agent_log_fresh(g, key, label):
-        record_drop_at(g, label, stamp_file)
+        record_drop_at(g, label)
     else:
-        record_end_at(g, label, stamp_file)
+        record_end_at(g, label)
 
 
 def _nanoseconds(stamp: str) -> int:
@@ -751,12 +780,16 @@ def row_instants(g, label: str) -> tuple[str, str]:
 
 
 def parse_record(path: Path) -> list[tuple[str, str, str, list[str]]]:
-    """The metrics file as (kind, timestamp, label, fields) tuples, in recorded order."""
+    """The metrics file as (kind, timestamp, label, fields) tuples, in recorded order.
+
+    `pending` is the provisional completion record the `run <phase>` capture wrapper holds at the
+    launch's completion: keyed by the row's label, it is not a row - the end or drop line that
+    carries its stamp supersedes it, and the record only appends, so it stays in the file."""
     rows = []
     for line in path.read_text().splitlines():
         head, _, tail = line.partition("\t")
         kind, stamp, label = head.split(" ", 2)
-        if kind not in ("start", "end", "drop"):
+        if kind not in ("start", "end", "drop", "pending"):
             raise ValueError(f"unknown record kind {kind!r} in {path}: {line!r}")
         rows.append((kind, stamp, label, tail.split("\t") if tail else []))
     return rows
@@ -790,8 +823,9 @@ def row_durations_ns(path: Path) -> dict[str, int]:
     it was also recorded - a label both ended and dropped is a contradictory record and raises.
     The drop line's stamp follows the same rule as the end line's (SKILL.md Metrics, Recording
     a row): a stamp that is missing, empty, or older than the row's start stamp - a stamp
-    misread from an earlier launch, which the wrapper's `rm -f` and held-stamp rule keep out
-    of the record - is a record error and raises, and so is a dropped label that was restarted,
+    misread from an earlier launch, which the wrapper's label-keyed provisional record and
+    held-stamp rule keep out of the record - is a record error and raises, and so is a dropped
+    label that was restarted,
     a label started, ended or dropped twice, or a row started with neither an end nor a drop.
     """
     starts: dict[str, int] = {}
@@ -1276,39 +1310,76 @@ def test_a_usage_error_before_the_launch_drops_its_row(gate) -> None:
 
 
 def test_the_documented_wrapper_returns_the_launchs_own_exit_status(gate) -> None:
-    """The documented `run <phase>` capture wrapper runs the launch, captures the stamp, and then
-    exits with the launch's own status: a pre-launch refusal inside the wrapper (missing
-    --agent-cmd, exit 2) still exits non-zero, the stamp file holds this launch's stamp, and the
-    non-launch rule classifies the refusal as a drop, so a launch that launched nothing gets no
-    row and the stop reason keeps its exit code."""
+    """The documented `run <phase>` capture wrapper runs the launch, holds the stamp in the
+    metrics file as a provisional record, and then exits with the launch's own status: a
+    pre-launch refusal inside the wrapper (missing --agent-cmd, exit 2) still exits non-zero,
+    the provisional record holds this launch's stamp, and the non-launch rule classifies the
+    refusal as a drop, so a launch that launched nothing gets no row and the stop reason keeps
+    its exit code."""
     g = gate
     record_invocation_start(g)
     record_start(g, "sweep", "opencode", "test/sweeper", "not set")
-    stamp_file = g.session_scratch / "end-stamp"
     err_file = g.session_scratch / "wrap.err"
     # The documented wrapper, verbatim in shape, around a launch the script refuses before any
     # agent; the stderr redirection is a fixture detail so the classification can read it.
     wrapper = (
-        f"rm -f {shlex.quote(str(stamp_file))}; "
         f"bash {shlex.quote(str(SCRIPT))} run sweep --repo {shlex.quote(str(g.repo))} "
         f"--base HEAD --scratch {shlex.quote(str(g.scratch))} --model test/sweeper "
         f"2> {shlex.quote(str(err_file))}; "
-        f"rc=$?; {STAMP} > {shlex.quote(str(stamp_file))}; "
+        f"rc=$?; printf 'pending %s %s\\n' \"$({STAMP})\" 'sweep' "
+        f">> {shlex.quote(str(g.metrics))}; "
         f"(exit \"$rc\")"
     )
     wrapped = subprocess.run(
         ["bash", "-c", wrapper], capture_output=True, text=True, env=g.env,
     )
     assert wrapped.returncode == 2, wrapped.stdout + wrapped.stderr
-    assert stamp_file.read_text().strip(), "the wrapper captured no stamp"
-    # The refusal is classified with the stamp the wrapper itself captured - not a fresh one -
+    held = [stamp for kind, stamp, lbl, _ in parse_record(g.metrics)
+            if kind == "pending" and lbl == "sweep"]
+    assert held, "the wrapper left no provisional record"
+    # The refusal is classified with the stamp the wrapper itself held - not a fresh one -
     # so the test proves the recorded timestamp is the wrapper's held stamp.
     assert wrapped.returncode != 0 and not agent_log_fresh(g, "sweep", "sweep")
-    record_drop_at(g, "sweep", stamp_file)
+    record_drop_at(g, "sweep")
     assert row_labels(g.metrics) == [], "the pre-launch refusal kept a row"
     assert "sweep" not in row_durations_ns(g.metrics)
-    held = stamp_file.read_text().strip()
-    assert held in g.metrics.read_text(), "the recorded stamp is not the wrapper's held stamp"
+    drops = [stamp for kind, stamp, lbl, _ in parse_record(g.metrics)
+             if kind == "drop" and lbl == "sweep"]
+    assert drops == held, "the recorded stamp is not the wrapper's held stamp"
+
+
+def test_the_documented_wrapper_holds_a_stamp_that_closes_a_kept_row(gate) -> None:
+    """The documented wrapper and the classification together on the kept path: a successful
+    launch holds its stamp in the provisional record, the fresh agent log keeps the row, and the
+    end line carries the wrapper's held stamp - not a fresh one taken at classification time."""
+    g = gate
+    record_invocation_start(g)
+    # The script requires a preflight at this head before any phase run; here it is a fixture
+    # step, and the test asserts on the sweep row the wrapper holds and the classification closes.
+    preflight(g)
+    record_start(g, "sweep", "opencode", "test/sweeper", "not set")
+    wrapper = (
+        f"bash {shlex.quote(str(SCRIPT))} run sweep --repo {shlex.quote(str(g.repo))} "
+        f"--base HEAD --scratch {shlex.quote(str(g.scratch))} --model test/sweeper "
+        f"--agent-cmd {shlex.quote(QUIET_SWEEP_AGENT)}; "
+        f"rc=$?; printf 'pending %s %s\\n' \"$({STAMP})\" 'sweep' "
+        f">> {shlex.quote(str(g.metrics))}; "
+        f"(exit \"$rc\")"
+    )
+    wrapped = subprocess.run(
+        ["bash", "-c", wrapper], capture_output=True, text=True, env=g.env,
+    )
+    assert wrapped.returncode == 0, wrapped.stdout + wrapped.stderr
+    held = [stamp for kind, stamp, lbl, _ in parse_record(g.metrics)
+            if kind == "pending" and lbl == "sweep"]
+    assert held, "the wrapper left no provisional record"
+    assert agent_log_fresh(g, "sweep", "sweep")
+    record_end_at(g, "sweep")
+    record_invocation_end(g)
+    assert row_labels(g.metrics) == ["sweep"]
+    ends = [stamp for kind, stamp, lbl, _ in parse_record(g.metrics)
+            if kind == "end" and lbl == "sweep"]
+    assert ends == held, "the end line does not carry the wrapper's held stamp"
 
 
 def test_a_row_ending_before_its_start_is_refused(gate) -> None:
@@ -1366,23 +1437,23 @@ def test_a_row_with_a_bad_drop_stamp_is_refused(gate) -> None:
 
 
 def test_the_documented_recovery_closes_a_killed_wrapper_s_row(gate) -> None:
-    """The killed-wrapper path end to end: the wrapper was killed before its stamp command ran,
-    the end-stamp file is absent, and the documented guarded commands recover to a fresh stamp -
-    the record never carries a missing or empty stamp, and the stopped pass composes."""
+    """The killed-wrapper path end to end: the wrapper was killed before the provisional record
+    was written, the record holds no pending line for the row, and the documented guarded
+    commands recover to a fresh stamp - the record never carries a missing or empty stamp, and
+    the stopped pass composes."""
     g = gate
     record_invocation_start(g)
     record_start(g, "sweep", "opencode", "test/sweeper", "not set")
-    # The wrapper was killed before the stamp command: the stamp file does not exist.
-    missing = g.session_scratch / "end-stamp"
-    assert not missing.exists()
-    record_end_at(g, "sweep", missing)
+    # The wrapper was killed before the provisional record: no pending line was appended.
+    assert not [kind for kind, _, _, _ in parse_record(g.metrics) if kind == "pending"]
+    record_end_at(g, "sweep")
     record_invocation_end(g)
     assert row_labels(g.metrics) == ["sweep"]
     summary = composed_summary(g, "stopped: sweep no completion signal (killed)")
     assert "sweep" in summary
     # The drop path recovers the same way: a second row, dropped through the same guard.
     record_start(g, "hunt", "opencode", "test/hunter", "not set")
-    record_drop_at(g, "hunt", missing)
+    record_drop_at(g, "hunt")
     assert "hunt" not in row_labels(g.metrics)
     assert "hunt" not in row_durations_ns(g.metrics)
 
