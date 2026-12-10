@@ -52,19 +52,18 @@ git:
   branch_prefixes:
     feature: feature/
 review:
-  # Owner directive 2026-11-20: the reviewer runs Gemini 3.8 Flash through OpenRouter.
-  # The Google provider's own prepayment credits are depleted and the Copilot route refuses this
-  # container's PAT, so OpenRouter is the working route; the seat answered a probe on 2026-11-20.
+  # Owner correction 2026-12-10: the reviewer runs Gemini 4 Neon High through the agy CLI, never
+  # through OpenRouter. The 2026-11-20 OpenRouter routing was wrong; it fails whenever the shared
+  # OpenRouter key cannot afford the model's 65536-token request ceiling. This is the same seat
+  # the owner's home profile configures, with the same deny rules for shell, file writes and URLs.
   # Labs across the gate: reviewer Google, arbiter OpenAI, hunter MiniMax, sweeper zhipu, and the
   # adjudicator DeepSeek, so those five roles are pairwise distinct; the simplicity reviewer shares
   # the adjudicator's DeepSeek lab, and it and the fixer sit outside this gate's phases.
-  # The opencode runtime enforces no filesystem sandbox here and the seat has no deny rules, so
-  # the reviewer's read-only rule is prompt-level: launch it against a throwaway detached worktree,
-  # never the branch, and treat any edit it makes as a failed round.
   reviewer:
-    name: Gemini 3.8 Flash
-    runtime: opencode
-    model: openrouter/google/gemini-3.8-flash
+    name: Gemini 4 Neon High
+    runtime: command
+    model: gemini-4-neon-high
+    command: set -o pipefail; out="{output_file}"; case "$out" in /*) ;; *) out="$PWD/$out" ;; esac; mkdir -p "$(dirname "$out")" || exit 1; rm -f -- "$out" || exit 1; d="$(mktemp -d)" || exit 1; agy --model gemini-4-neon-high --dangerously-skip-permissions --settings '{"permissions":{"deny":["command(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}' --output-format json 2> "$d/err" < "{prompt_file}" | jq -rs 'if length == 1 and .[0].status == "SUCCESS" and ((.[0].response // "") | test("\\S")) then .[0].response else error("no successful agy result") end' > "$d/report"; rc=$?; if [ $rc -eq 0 ]; then mv "$d/report" "$out" || rc=1; else cat "$d/err" >&2; fi; rm -rf "$d"; exit $rc
   adjudicator:
     name: DeepSeek V4.1 Flash
     runtime: opencode
@@ -77,10 +76,10 @@ review:
     # the same day, which is what makes the GLM sweep seat routable. Every seat below answered a
     # probe in this container on 2026-11-20 or 2026-11-21; the fixer did so after the owner rewired
     # it off the dead Anthropic route (SKL-397).
-    # Labs: sweeper zhipu, hunter MiniMax, arbiter OpenAI and reviewer Google, all four served
-    # through OpenRouter, and adjudicator DeepSeek, fixer Xiaomi. Those four distinct models map to
-    # four distinct labs, but they share one OpenRouter credential, so a single key limit event
-    # takes sweep, hunt, review and arbitration down together.
+    # Labs: sweeper zhipu, hunter MiniMax and arbiter OpenAI, served through OpenRouter or the
+    # provider's own key, reviewer Google through agy, adjudicator DeepSeek, fixer Xiaomi. Those
+    # models map to distinct labs; the sweep, hunt and arbitration seats still share one OpenRouter
+    # credential, so a single key limit event takes them down together.
     sweeper:
       name: GLM-5.3 Flash
       runtime: opencode
