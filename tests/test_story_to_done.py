@@ -683,8 +683,8 @@ def test_only_qa_moves_the_story_to_done() -> None:
 # SKL-159: continuation grants no new authority, so the prohibition is pinned in Boundaries,
 # outside the step sections the state scan reads.
 BOUNDARIES_NO_NEW_AUTHORITY = (
-    "The coordinator never merges a PR, including the evidence PR; never ticks an AC or DoD box; never moves "
-    "the story state; never decides a QA verdict; and never bypasses a review gate."
+    "The coordinator never merges the evidence PR, ticks an AC or DoD box, moves the story to "
+    "`profile.tracker.states.done`, decides a QA verdict, or bypasses a review gate."
 )
 BOUNDARIES_CONTINUATION_AUTHORITY = (
     "A continuation grants no new authority: it leaves that prohibition, and the single permitted tracker "
