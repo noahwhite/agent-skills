@@ -56,9 +56,9 @@ review:
   # through OpenRouter. The 2026-11-20 OpenRouter routing was wrong; it fails whenever the shared
   # OpenRouter key cannot afford the model's 65536-token request ceiling. This is the same seat
   # the owner's home profile configures, with the same deny rules for shell, file writes and URLs.
-  # Labs across the gate: reviewer Google, arbiter OpenAI, hunter MiniMax, sweeper zhipu, and the
-  # adjudicator DeepSeek, so those five roles are pairwise distinct; the simplicity reviewer shares
-  # the adjudicator's DeepSeek lab, and it and the fixer sit outside this gate's phases.
+  # Labs across the gate: reviewer Google, arbiter OpenAI, hunter MiniMax, and the adjudicator and
+  # sweeper DeepSeek; the simplicity reviewer also shares DeepSeek, and it and the fixer sit outside
+  # this gate's phases.
   reviewer:
     name: Gemini 4 Neon High
     runtime: command
@@ -71,19 +71,20 @@ review:
   shadow_adjudicators: []
   merge_owner: agent
   pre_pr:
-    # Owner directive 2026-11-20: sweep GLM-5.3 Flash, verify-and-hunt MiniMax M3.1 Flash (Kimi
-    # K3.1 Pro until 2026-11-21), arbitrate GPT-6.2 Astra. The owner raised the OpenRouter key limit
-    # the same day, which is what makes the GLM sweep seat routable. Every seat below answered a
-    # probe in this container on 2026-11-20 or 2026-11-21; the fixer did so after the owner rewired
-    # it off the dead Anthropic route (SKL-397).
-    # Labs: sweeper zhipu, hunter MiniMax and arbiter OpenAI, served through OpenRouter or the
-    # provider's own key, reviewer Google through agy, adjudicator DeepSeek, fixer Xiaomi. Those
-    # models map to distinct labs; the sweep, hunt and arbitration seats still share one OpenRouter
-    # credential, so a single key limit event takes them down together.
+    # Owner directive 2026-11-20: verify-and-hunt MiniMax M3.1 Flash (Kimi K3.1 Pro until
+    # 2026-11-21), arbitrate GPT-6.2 Astra. Owner correction 2026-12-10: the sweeper is DeepSeek V4.1
+    # Flash on its own provider key, matching the owner's home profile, replacing GLM-5.3 Flash on
+    # OpenRouter, whose sweeps repeatedly hit the phase timeout or failed report delivery. Every
+    # other seat below answered a probe in this container on 2026-11-20 or 2026-11-21; the fixer did
+    # so after the owner rewired it off the dead Anthropic route (SKL-397).
+    # Labs: sweeper DeepSeek, hunter MiniMax and arbiter OpenAI, reviewer Google through agy,
+    # adjudicator DeepSeek, fixer Xiaomi. The sweeper shares the adjudicator's DeepSeek lab, as in
+    # the home profile; the hunt and arbitration seats still share one OpenRouter credential, so a
+    # single key limit event takes them down together.
     sweeper:
-      name: GLM-5.3 Flash
+      name: DeepSeek V4.1 Flash
       runtime: opencode
-      model: openrouter/z-ai/glm-5.3-flash
+      model: deepseek/deepseek-flash
     # Owner directive 2026-11-21: the hunter runs MiniMax M3.1 Flash on OpenRouter, replacing Kimi
     # K3.1 Pro. The OpenCode Go route to the same model is at its monthly usage limit, so OpenRouter
     # is the working route; the seat answered a probe on 2026-11-21. It replaced moonshotai/
