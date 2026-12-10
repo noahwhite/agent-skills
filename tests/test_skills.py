@@ -127,9 +127,7 @@ def test_frontmatter_follows_spec(skill):
         assert 1 <= len(meta["compatibility"]) <= 500
     if "metadata" in meta:
         assert all(isinstance(k, str) and isinstance(v, str) for k, v in meta["metadata"].items())
-    # SKL-240 review: story-refinement's one-sentence-per-line split of its Timed launches bullet
-    # adds one body line, so the budget moves with it; no other skill is near the boundary.
-    assert len(body.splitlines()) <= 500, "keep SKILL.md within 500 lines; move detail to references/"
+    assert len(body.splitlines()) < 500, "keep SKILL.md under 500 lines; move detail to references/"
 
 
 def test_links_stay_inside_the_skill(skill):

@@ -191,9 +191,7 @@ def test_frontmatter_is_valid() -> None:
     assert "pointing" in meta["description"].lower()
     assert meta["license"] == "Apache-2.0"
     assert 1 <= len(meta["compatibility"]) <= 500
-    # SKL-240 review: the one-sentence-per-line split of the Timed launches bullet adds one body
-    # line, so the budget moves with it.
-    assert len(body.splitlines()) <= 500
+    assert len(body.splitlines()) < 500
 
 
 def test_skill_defines_two_stages_and_four_steps() -> None:

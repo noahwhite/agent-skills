@@ -10,7 +10,6 @@ description: >-
 license: Apache-2.0
 compatibility: Requires a tracker CLI or MCP server (Linear by default), the configured facilitator, product owner, and reviewer roles, and a runtime that can run each role as its profile entry says.
 ---
-
 # Story refinement
 
 Run refinement and pointing as a facilitated ceremony with three voters and one facilitator.
