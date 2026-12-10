@@ -215,8 +215,7 @@ It must include:
 - The story identifier.
 - The line `path: <value>`, whose whole text is exactly that, `<value>` being the path step 1 selected, so the role never reselects the path.
 - The line `worktree: <absolute path>`, whose whole text is exactly that, `<absolute path>` being the story worktree you created, distinct from the `path: <value>` line.
-- That the engineer seat does implementation only and coordinates nothing in this workflow, as the first two Boundaries bullets state: the coordinator runs the pre-PR gate phases and every review, and hands the engineer the findings to fix.
-- An instruction to load and follow `engineering-workflow` for the implementation of the whole story, from triage, the pre-PR gate and the PR to `profile.git.integration_branch` to the merge per `profile.review.merge_owner`, the deploy, and the move to `profile.tracker.states.in_deployment_review`.
+- An instruction to load and follow `engineering-workflow` for the whole story, from triage, the pre-PR gate and the PR to `profile.git.integration_branch` to the merge per `profile.review.merge_owner`, the deploy, and the move to `profile.tracker.states.in_deployment_review`.
 - What to hand back: the story state, each PR link, the head SHA each PR's review of record covered, the merged commit, and the environment and deployed build it verified; or, if it stops, that it is blocked and why, including when no arbiter can launch; a missing arbitration is never clean or converged.
 - That the hand-back also returns each worktree path it worked in.
 - The arbitration ledger: the handback, and every later handback including each fix handback, carries for each PR a section headed `## Arbitration ledger` that holds a Markdown table whose header row is `| round | kind | head | engineer | reviewer agent | reviewer model | report |`, or the single line `No rounds yet.` when the PR has no round or the handback has no PR.
@@ -244,7 +243,7 @@ On `deployed` the brief is the list above.
 On `no-deployment`, its hand-back item asks for the merged commit in place of the environment and deployed build.
 On `spike`, it also says that the steps from the PR through the merge run only when the spike changes a tracked file, and its hand-back item asks for each deliverable's link, with its commit when one exists, in place of the environment and deployed build.
 
-This skill assigns merge approval to no manager, so `engineering-workflow`'s own merge rules apply, run by the coordinator in the engineer's place (see Boundaries).
+This skill assigns merge approval to no manager, so `engineering-workflow`'s own merge rules apply.
 Let the senior engineer do the engineering; do not pre-empt its choices.
 The engineer never does pre-PR arbitration (`adversarial-review-pipeline` Phase 3, `engineering-workflow` step 4 Verify stage) or rules a finding valid, invalid or accepted risk or the gate converged (applying the gate's scope guard is not arbitration), and fixes what QA ruled not met or the adjudicator ruled valid, except what `references/code-review.md` (Handling findings) files or records, without overturning those rulings; a separate clean, neutral arbiter on `profile.review.pre_pr.arbiter`, independent of engineer and coordinator, arbitrates every head.
 
@@ -371,14 +370,10 @@ End the report with the bare `report: final` line, as [Arguments](#arguments) st
 ## Boundaries
 
 - You resolve the arguments, spawn the two roles, relay QA's failed items, and confirm every state; the senior engineer implements and the QA agent verifies, each through its own skill.
-- The engineer seat does implementation only: it writes code and tests, runs real checks on them, commits and pushes, and fixes the findings and failed items it is handed.
-  It never coordinates or manages any part of this skill's workflow: it does not launch, sequence, retry or time the pre-PR gate phases, the reviewers or the adjudicator, does not keep the arbitration ledger, and does not decide what runs next.
-  The coordinator, the root of the session, owns all of that: it runs every gate phase, launches the arbiter and reviewers on their own seats, keeps the ledger, and decides each next step.
-  Where `engineering-workflow` assigns gate orchestration to "the implementing agent", this skill assigns it to the coordinator for the run.
-  The same holds for the PR, the review of record, the merge, the deploy and the move to deployment review: wherever this skill has the engineer hand back a PR, a review of record, a merged commit, a deployed build or that state, the coordinator produces it, and the engineer's handback carries only its commits, pushed head SHA and real-check output.
 - Only a QA agent's closing decision moves the story to Done; never mark it done yourself, and never on merge alone.
-- The coordinator opens and merges the story's integration PR itself, because the engineer seat does implementation only: it merges per `profile.review.merge_owner`, only after the review of record on the exact head, the merge guard in `references/code-review.md` and the expected-head condition, then runs the deploy and its verification and moves the story to `profile.tracker.states.in_deployment_review`.
-  It never merges the QA agent's evidence PR; never ticks an AC or DoD box; never moves the story to `profile.tracker.states.done`; never decides a QA verdict; and never bypasses a review gate.
+- The engineer seat only implements and fixes: it commits, pushes and reports real-check output, and coordinates nothing.
+  The coordinator runs everything else for the engineer's part of the story, including every gate phase, the ledger, the PR, the review of record, the merge, the deploy and the move to `profile.tracker.states.in_deployment_review`; wherever this skill has the engineer hand those back, the coordinator produces them.
+- The coordinator never merges the evidence PR, ticks an AC or DoD box, moves the story to `profile.tracker.states.done`, decides a QA verdict, or bypasses a review gate.
 - With `metrics` on, the coordinator's single permitted tracker write is the summary comment, which it reads back and repeats in the closing report; with `metrics` off it makes no tracker write.
 - A continuation grants no new authority: it leaves that prohibition, and the single permitted tracker write above, exactly as they are.
 - The review of record and QA's own gates run in full inside each role's skill; this loop never shortens them.
