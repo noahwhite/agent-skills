@@ -50,7 +50,8 @@ ENGINEER_LINES = [
     "the PR to `profile.git.integration_branch` to the merge per `profile.review.merge_owner`, the deploy, and "
     "the move to `profile.tracker.states.in_deployment_review`.",
     "- The gate handback: when you reach `engineering-workflow` step 4, stop there and hand back `gate-ready` with the "
-    "full head SHA, the worktree path and the base ref; open no PR. When you are resumed with the gate's report for the "
+    "full head SHA, the worktree path and the base ref `origin/<integration branch>`; open no PR. When you are resumed "
+    "with the gate's report for the "
     "head under review, that report is the gate's output (`engineering-workflow` step 4), and you continue with the PR, "
     "the review of record, the merge and the move to `profile.tracker.states.in_deployment_review`.",
     "- Keep working until everything the brief asks for is done, and only stop to ask when you can't go on without the "
@@ -672,11 +673,12 @@ NO_DEPLOYMENT_QA_SHA256 = "cb1e875107f7823661515ab7d71329c4329a8d9a8bde381a932ac
 # re-gate base and arbitrate-launch lines, the scope line now fixes the gate's findings, and the ledger clause
 # returns the entries unchanged. The SKL-499 gate round re-pinned all three once more: the entry-shape ledger
 # bullet left the engineer brief for the coordinator's ledger-fill sentence, so the engineer is told only to
-# return the ledger unchanged and add no arbitration rows.
+# return the ledger unchanged and add no arbitration rows. The SKL-499 gate finding 4 re-pinned all three: the
+# gate handback item now names the base ref `origin/<integration branch>`.
 ENGINEER_SHA256 = {
-    "deployed": "114dfc3454e4fa12a6e6ce314ce882106b2a6c23622450d288105f93060cd8cc",
-    "no-deployment": "1c2b37cfb07131a6295980d2316037f333ea4bbf400f9a40aa05f9c4efa53701",
-    "spike": "6204f92ae877fddc6ed67f6a9a007233ad8ebcd8f4b52bc0e6cd66b7e372dc66",
+    "deployed": "1e8b9452295829695d75c08fc80b075f2f665d62874a8e69b4e18ad06cb47581",
+    "no-deployment": "b4d2bc68bc281c98517c271dff52a102d0598cbb25f4858d926924c54297ee6b",
+    "spike": "603d969594eaf890ed9f17dcd8c40d1e87fe88851893b0123d7a2fed219d89f4",
 }
 
 

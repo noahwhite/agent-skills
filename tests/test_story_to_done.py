@@ -4822,7 +4822,9 @@ LEDGER_MISSING_STOP = (
     "When you hold no ledger for a PR that has earlier rounds, stop and report the missing ledger before you "
     "launch the engineer again."
 )
-ARBITER_MODEL_FLAG = "passes `profile.review.pre_pr.arbiter.model` verbatim to `--model`"
+ARBITER_MODEL_FLAG = (
+    "passes `profile.review.pre_pr.arbiter.model` verbatim to `--model`, and the entry's name to `--agent`"
+)
 VERIFIED_HEAD_LINE = "`VERIFIED-HEAD: <full head SHA>`"
 VERIFIER_LINE = "`VERIFIER: <agent name> <model id>`"
 ENGINEER_PATH_TEMPLATES = ("brief-engineer-deployed.md", "brief-engineer-no-deployment.md", "brief-engineer-spike.md")
@@ -4895,9 +4897,11 @@ def test_no_engineer_brief_tells_the_engineer_to_write_ledger_rows(name: str) ->
     assert "return its entries unchanged and add no arbitration rows" in text, name
 
 
-def test_the_coordination_section_passes_the_arbiter_model_verbatim() -> None:
+def test_the_coordination_section_passes_the_arbiter_model_and_agent_verbatim() -> None:
     # SKL-499 moved the arbitrate-launch instruction out of the engineer brief into the Coordination section,
     # where the coordinator runs the gate; the brief now returns the ledger unchanged and adds no arbitration rows.
+    # SKL-499 gate finding 4: both halves of the launch sentence are pinned - the model to `--model` and the
+    # entry's name to `--agent` - so deleting either half fails here.
     assert ARBITER_MODEL_FLAG in section(SKILL.read_text(), "Coordination")
 
 

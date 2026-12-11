@@ -39,27 +39,48 @@ STEP_3 = "3. QA agent: verify the deployed story"
 COORDINATION = "Coordination"
 
 
+def _fence_marker(line: str) -> tuple[str, int] | None:
+    """The fence this line opens or closes: ("`" or "~", count) for a ``` or ~~~ line, else None."""
+    stripped = line.lstrip()
+    for marker in ("```", "~~~"):
+        if stripped.startswith(marker):
+            return marker[0], len(marker)
+    return None
+
+
 def _outside_fences(text: str) -> str:
     """The text with fenced code lines blanked to same-length spaces: offsets are preserved, but a
-    `## ` line inside a fence is no longer a heading."""
+    `## ` line inside a fence is no longer a heading. Both fence styles count, ``` and ~~~; a fence
+    closes only on a marker of the same character at least as long as the opening one, as Markdown
+    requires, so a nested fence of the other style stays inside."""
     out = []
-    in_fence = False
+    fence: tuple[str, int] | None = None
     for line in text.splitlines():
-        if line.lstrip().startswith("```"):
-            in_fence = not in_fence
+        marker = _fence_marker(line)
+        if fence is not None:
+            if marker and marker[0] == fence[0] and marker[1] >= fence[1]:
+                fence = None
+                out.append(line)
+            else:
+                out.append(" " * len(line))
+            continue
+        if marker:
+            fence = marker
             out.append(line)
             continue
-        out.append(" " * len(line) if in_fence else line)
+        out.append(line)
     return "\n".join(out)
 
 
 def section(text: str, heading: str) -> str:
+    """The section body, with fenced text blanked: the slice a scan reads carries no fenced prose,
+    so a `## ` line or an instruction inside a fence is never scanned as brief text."""
     blanked = _outside_fences(text)
     match = re.search(rf"^## {re.escape(heading)}\s*$", blanked, re.MULTILINE)
     assert match, f"missing section: {heading}"
     rest = blanked[match.end():]
     following = re.search(r"^## ", rest, re.MULTILINE)
-    return text[match.end(): match.end() + following.start()] if following else text[match.end():]
+    return rest[: following.start()] if following else rest
 
 
 def bullets_after(body: str, intro: str) -> str:
@@ -191,7 +212,8 @@ def test_engineering_workflow_states_the_caller_supplied_gate_report() -> None:
 # "Escalation" section holds; a gate seat that cannot launch stops the run as blocked.
 GATE_HANDBACK_ITEM = (
     "- The gate handback: when you reach `engineering-workflow` step 4, stop there and hand back "
-    "`gate-ready` with the full head SHA, the worktree path and the base ref; open no PR. When you are "
+    "`gate-ready` with the full head SHA, the worktree path and the base ref `origin/<integration branch>`; "
+    "open no PR. When you are "
     "resumed with the gate's report for the head under review, that report is the gate's output "
     "(`engineering-workflow` step 4), and you continue with the PR, the review of record, the merge and "
     "the move to `profile.tracker.states.in_deployment_review`."
@@ -240,6 +262,12 @@ GATE_READY_SEAT_STOP = (
     "clean."
 )
 GATE_READY_NO_GATE = "the senior engineer runs no gate phase and no arbiter at any point"
+# SKL-499 gate finding 4: the relaunch brief for a command or codex seat is named, consistent with
+# the seat resolution rule that a such a seat is a new launch with the same brief as its prompt file.
+GATE_READY_RELAUNCH = (
+    "a `command` or `codex` seat is a new launch with a new brief, the step 2 brief plus the gate's "
+    "report for the named head, and a subagent seat is resumed"
+)
 STEP_2_READ_BACK = "When it hands back, do the step 0 checklist read-back first"
 STEP_2_BLOCKED_STOP = "If it handed back blocked or the story is not in deployment review, stop and report why."
 
@@ -263,6 +291,7 @@ def test_the_gate_ready_handback_is_classified_before_the_read_back_and_the_bloc
 def test_the_gate_ready_handback_launches_the_gate_on_the_named_head_and_runs_the_bounded_loop() -> None:
     body = section(SKILL.read_text(), STEP_2)
     assert GATE_READY_GATE in body
+    assert GATE_READY_RELAUNCH in body
     assert GATE_READY_SEAT_STOP in body
     assert GATE_READY_REVERIFY in body
     assert GATE_READY_ESCALATION in body
@@ -473,6 +502,43 @@ def test_the_scan_rejects_a_brief_that_launches_or_coordinates_another_seat(name
     assert seat_launch_instructions(BAD_BRIEFS[name]), f"the scan missed: {BAD_BRIEFS[name]}"
 
 
+# SKL-499 gate finding 4: the scan helpers never read fenced text. ~~~ is a fence style alongside
+# ```, so a fenced `## ` heading is not a heading and fenced brief text is blanked in the section
+# slice the scan reads: an instruction inside a fence is an example, never an order to the role.
+def test_a_fenced_heading_in_either_fence_style_is_not_a_heading() -> None:
+    text = (
+        "## Before\n"
+        "~~~\n"
+        "## Fenced\n"
+        "```\n"
+        "## Also fenced\n"
+        "```\n"
+        "~~~\n"
+        "## Fenced\n"
+        "real body\n"
+    )
+    assert section(text, "Fenced") == "\nreal body"
+
+
+def test_the_section_slice_blanks_fenced_text_so_the_scan_never_reads_it() -> None:
+    text = (
+        "## Target\n"
+        "~~~\n"
+        "- Launch the arbiter on every head.\n"
+        "~~~\n"
+        "```\n"
+        "- Launch the arbiter on every head.\n"
+        "```\n"
+        "```\n"
+        "- An instruction to run the pre-PR gate and launch the arbiter.\n"
+        "```\n"
+        "- Keep working until the brief is done.\n"
+    )
+    body = section(text, "Target")
+    assert "Launch the arbiter" not in body
+    assert not seat_launch_instructions(body)
+
+
 CLEAN_BRIEFS = {
     "role-internal-reviewers": (
         "- Don't start review or hardening rounds, or launch reviewer subagents, beyond the review gates "
@@ -484,12 +550,8 @@ CLEAN_BRIEFS = {
     ),
     # SKL-499 gate finding 2 removed the `descriptive-arbitrate-launch` whitelist entry: the
     # arbitrate-launch instruction moved out of the briefs into the Coordination section, so the scan
-    # no longer has to tolerate it inside a brief.
-    "no-arbiter-can-launch": (
-        "- What to hand back: the story state, each PR link, and the merged commit; or, if it stops, "
-        "that it is blocked and why, including when no arbiter can launch; a missing arbitration is "
-        "never clean or converged."
-    ),
+    # no longer has to tolerate it inside a brief. Finding 4 removed the stale `no-arbiter-can-launch`
+    # entry: it pinned "including when no arbiter can launch" wording no shipped brief carries.
     "coordinator-as-subject": "- The coordinator launches each pre-PR gate phase and the arbiter on its own seat.",
     "prohibition-auxiliary": "- You must not launch the arbiter or run any gate phase yourself.",
 }
