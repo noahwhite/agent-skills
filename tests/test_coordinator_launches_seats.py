@@ -84,7 +84,11 @@ def section(text: str, heading: str) -> str:
 
 
 def bullets_after(body: str, intro: str) -> str:
-    """The contiguous bullet list that follows the intro line: the brief itself."""
+    """The contiguous bullet list that follows the intro line: the brief itself.
+
+    SKL-499 gate finding 5: a blank line inside the list is skipped, not treated as the end; the
+    list ends only at a non-blank line that is neither a bullet nor indented, so a loose
+    (blank-line-separated) list is read whole and a bullet after a blank is never hidden."""
     lines = body.splitlines()
     assert intro in lines, f"no intro line {intro!r} in the body"
     start = lines.index(intro) + 1
@@ -92,6 +96,8 @@ def bullets_after(body: str, intro: str) -> str:
         start += 1
     brief = []
     for line in lines[start:]:
+        if line == "":
+            continue
         if not (line.startswith("- ") or line.startswith("  ")):
             break
         brief.append(line)
@@ -590,3 +596,20 @@ CLEAN_BRIEFS = {
 @pytest.mark.parametrize("name", sorted(CLEAN_BRIEFS))
 def test_the_scan_tolerates_negations_descriptions_and_role_internal_reviewers(name: str) -> None:
     assert not seat_launch_instructions(CLEAN_BRIEFS[name]), name
+
+
+def test_a_blank_line_inside_the_list_does_not_hide_a_forbidden_bullet() -> None:
+    # SKL-499 gate finding 5: a loose (blank-line-separated) brief list is read whole, so a forbidden
+    # bullet after a blank line is still extracted and scanned, not hidden by the blank.
+    body = (
+        "It must include:\n"
+        "\n"
+        "- The story identifier.\n"
+        "\n"
+        "- Launch the arbiter on every head.\n"
+        "\n"
+        "On `deployed` the brief is the list above.\n"
+    )
+    brief = bullets_after(body, "It must include:")
+    assert "Launch the arbiter on every head." in brief
+    assert seat_launch_instructions(brief), "the blank line still hides the forbidden bullet"

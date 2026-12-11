@@ -21,6 +21,8 @@ import jsonschema
 import pytest
 import yaml
 
+from test_coordinator_launches_seats import bullets_after
+
 ROOT = Path(__file__).resolve().parent.parent
 SKILL = ROOT / "skills" / "story-to-done" / "SKILL.md"
 PROTOCOL = ROOT / "skills" / "story-to-done" / "references" / "metrics-protocol.md"
@@ -4874,18 +4876,11 @@ def test_the_brief_defines_rounds_provenance_and_numbering_and_returns_the_ledge
 # engineer-facing text tells the engineer to write ledger rows; the engineer returns the ledger
 # unchanged and adds no arbitration rows.
 def step_2_brief_list() -> str:
-    """The brief list the step 2 section carries under "It must include:"."""
-    lines = visible(SKILL.read_text()).splitlines()
-    start = lines.index("It must include:") + 1
-    while start < len(lines) and lines[start] == "":
-        start += 1
-    brief = []
-    for line in lines[start:]:
-        if not (line.startswith("- ") or line.startswith("  ")):
-            break
-        brief.append(line)
-    assert brief, "no brief follows 'It must include:'"
-    return "\n".join(brief)
+    """The brief list the step 2 section carries under "It must include:".
+
+    SKL-499 gate finding 5: scoped to the step 2 section and sharing `bullets_after`, so one
+    implementation reads the list; a blank line inside it no longer hides later bullets."""
+    return bullets_after(section(visible(SKILL.read_text()), STEP_2), "It must include:")
 
 
 @pytest.mark.parametrize("name", ["step 2 brief list", *ENGINEER_PATH_TEMPLATES])
