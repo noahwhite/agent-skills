@@ -62,7 +62,8 @@ ENGINEER_LINES = [
     "The tests the real-check rule needs are called for by this brief.",
     NO_SELF_REVIEW,
     "Don't add features, tests, files, docs or refactors the brief or the story's acceptance criteria don't call for.",
-    "The pre-PR gate and the review of record that `engineering-workflow` defines stay allowed.",
+    "You run no pre-PR gate phase and no arbiter: the coordinator launches each pre-PR gate phase and the "
+    "arbiter on its own seat. The review of record that `engineering-workflow` defines stays allowed.",
     "- The engineer never does pre-PR arbitration (`adversarial-review-pipeline` Phase 3, `engineering-workflow` step 4 "
     "Verify stage) or rules a finding valid, invalid or accepted risk or the gate converged (applying the gate's scope "
     "guard is not arbitration), and fixes what QA ruled not met or the adjudicator ruled valid, except what "
@@ -662,11 +663,13 @@ NO_DEPLOYMENT_QA_SHA256 = "cb1e875107f7823661515ab7d71329c4329a8d9a8bde381a932ac
 # all three for the role permission lines and their per-path state move. SKL-70 re-pinned all three because it moves
 # the engineering-workflow lines that the engineer brief assets cite. The severity gate re-pinned all three for the
 # arbitration rule and the review-of-record line the engineer brief assets carry. SKL-411 re-pinned all three for
-# the re-gate line's --story-base.
+# the re-gate line's --story-base. SKL-499 re-pinned all three: the engineer brief's gate permission line now runs
+# no gate phase and no arbiter, and the engineering-workflow lines the assets cite moved with the caller-supplied
+# gate report statement.
 ENGINEER_SHA256 = {
-    "deployed": "c3aee2a1a1ce503e309b418cc0ea8670ad99a5e4d66b316d0c2ba8b5b87d65de",
-    "no-deployment": "d4a2c11a63229a61392b12b74e87d587793bd98517b9bf5f2788da1429c3e7d8",
-    "spike": "ad7354d5246bbd5bdad59ac00ab2b5718d7a046de45603f30bf5cc6b24481c49",
+    "deployed": "b7d57a7dbaf7dc130104414601b86decf1b97d850334d7a8699e30911ab9ffad",
+    "no-deployment": "981d438de95683c69add4ad2d12ff12246834c5f0bee831fa07d8defc243ed49",
+    "spike": "6739c8190e1811a6e70385800889659d5e0efe647466d1f99d8e0f9c75b05b4e",
 }
 
 
