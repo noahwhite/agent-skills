@@ -40,19 +40,30 @@ COORDINATION = "Coordination"
 
 
 def _fence_marker(line: str) -> tuple[str, int] | None:
-    """The fence this line opens or closes: ("`" or "~", count) for a ``` or ~~~ line, else None."""
+    """The fence this line opens or closes: ("`" or "~", count) for a fence line, else None.
+
+    A fence line is a line that, after any leading whitespace, is either only a run of three or
+    more backticks or tildes, or that run followed by an info string (SKL-499 gate report smaller
+    item: count the run and require a fence-only or info-string line, so a 4-backtick fence is not
+    closed by an inner triple-backtick line and a line that merely opens an inline ``` span at
+    column 0 does not open a fence)."""
     stripped = line.lstrip()
-    for marker in ("```", "~~~"):
-        if stripped.startswith(marker):
-            return marker[0], len(marker)
+    for ch in ("`", "~"):
+        run = len(stripped) - len(stripped.lstrip(ch))
+        if run >= 3:
+            rest = stripped[run:]
+            if rest == "" or (ch == "`" or not rest.startswith(ch)):
+                return ch, run
     return None
 
 
 def _outside_fences(text: str) -> str:
-    """The text with fenced code lines blanked to same-length spaces: offsets are preserved, but a
-    `## ` line inside a fence is no longer a heading. Both fence styles count, ``` and ~~~; a fence
-    closes only on a marker of the same character at least as long as the opening one, as Markdown
-    requires, so a nested fence of the other style stays inside."""
+    """The text with fenced code lines blanked to spaces, joined with newlines: a `## ` line inside
+    a fence is no longer a heading. Both fence styles count, ``` and ~~~; a fence closes only on a
+    marker of the same character at least as long as the opening one, as Markdown requires, so a
+    nested fence of the other style stays inside. Line endings are normalized to newlines, so
+    character offsets are not preserved for CRLF input; no caller maps offsets back (SKL-499 gate
+    report smaller item)."""
     out = []
     fence: tuple[str, int] | None = None
     for line in text.splitlines():
@@ -573,6 +584,36 @@ def test_the_section_slice_blanks_fenced_text_so_the_scan_never_reads_it() -> No
     body = section(text, "Target")
     assert "Launch the arbiter" not in body
     assert not seat_launch_instructions(body)
+
+
+def test_a_longer_fence_is_not_closed_by_a_shorter_inner_fence() -> None:
+    # SKL-499 gate report smaller item (C11): _fence_marker counts the fence run length, so an inner
+    # triple-backtick line does not close a 4-backtick fence, and text after the real closing fence
+    # is still scanned.
+    text = (
+        "## Target\n"
+        "````\n"
+        "- Launch the arbiter on every head.\n"
+        "```\n"
+        "````\n"
+        "- Launch the QA seat for the next round.\n"
+    )
+    body = section(text, "Target")
+    assert "Launch the arbiter on every head." not in body, "the 4-fence content must stay blanked"
+    assert seat_launch_instructions(body) == ["- Launch the QA seat for the next round."]
+
+
+def test_a_line_opening_an_inline_code_span_does_not_open_a_fence() -> None:
+    # SKL-499 gate report smaller item (C12): a fence line must be fence-only or carry an info
+    # string, so a line at column 0 that opens an inline triple-backtick span does not open a fence
+    # and blank the rest of the text to EOF.
+    text = (
+        "## Target\n"
+        "A `code` span at the start: ```\n"
+        "- Launch the arbiter on every head.\n"
+    )
+    body = section(text, "Target")
+    assert seat_launch_instructions(body) == ["- Launch the arbiter on every head."]
 
 
 CLEAN_BRIEFS = {
