@@ -18,9 +18,10 @@ coordinator is the sole writer of the gate and arbiter ledger rows; the engineer
 was given unchanged and adds no arbitration rows.
 
 The seat-launch scan covers every role brief the skill ships - the step 2 and step 3 brief lists in
-the skill and every brief template in the skill's assets - and rejects a brief that tells its role to
-launch or coordinate another workflow seat. A reviewer a role launches inside its own skill's gates
-(the QA evidence PR, the review of record) is not a workflow seat and stays allowed.
+the skill, the step 4 hand-back additions, and every brief template in the skill's assets - and
+rejects a brief that tells its role to launch or coordinate another workflow seat, past a leading
+adverb or subordinate phrase. A reviewer a role launches inside its own skill's gates (the QA
+evidence PR, the review of record) is not a workflow seat and stays allowed.
 """
 
 import re
@@ -38,19 +39,35 @@ STEP_3 = "3. QA agent: verify the deployed story"
 COORDINATION = "Coordination"
 
 
+def _outside_fences(text: str) -> str:
+    """The text with fenced code lines blanked to same-length spaces: offsets are preserved, but a
+    `## ` line inside a fence is no longer a heading."""
+    out = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            out.append(line)
+            continue
+        out.append(" " * len(line) if in_fence else line)
+    return "\n".join(out)
+
+
 def section(text: str, heading: str) -> str:
-    match = re.search(rf"^## {re.escape(heading)}\s*$", text, re.MULTILINE)
+    blanked = _outside_fences(text)
+    match = re.search(rf"^## {re.escape(heading)}\s*$", blanked, re.MULTILINE)
     assert match, f"missing section: {heading}"
-    rest = text[match.end():]
+    rest = blanked[match.end():]
     following = re.search(r"^## ", rest, re.MULTILINE)
-    return rest[: following.start()] if following else rest
+    return text[match.end(): match.end() + following.start()] if following else text[match.end():]
 
 
 def bullets_after(body: str, intro: str) -> str:
     """The contiguous bullet list that follows the intro line: the brief itself."""
     lines = body.splitlines()
+    assert intro in lines, f"no intro line {intro!r} in the body"
     start = lines.index(intro) + 1
-    while lines[start] == "":
+    while start < len(lines) and lines[start] == "":
         start += 1
     brief = []
     for line in lines[start:]:
@@ -294,12 +311,24 @@ def seat_launch_instructions(brief: str) -> list[str]:
     return hits
 
 
+def step_4_handback_additions() -> str:
+    """The step 4 lines that tell the coordinator what to put into the engineer hand-back brief:
+    prose added to the step 2 brief, not a template, so the scan covers them here too
+    (SKL-499 gate finding 4)."""
+    body = section(SKILL.read_text(), "4. Act on the QA outcome")
+    lines = [line for line in body.splitlines() if "hand-back brief" in line]
+    assert len(lines) >= 1, "step 4 carries no hand-back brief additions"
+    return "\n".join(lines)
+
+
 def shipped_briefs() -> dict[str, str]:
-    """Every role brief the skill ships: the two brief lists in the skill and every brief template."""
+    """Every role brief the skill ships: the two brief lists in the skill, the step 4 hand-back
+    additions, and every brief template."""
     story = SKILL.read_text()
     briefs = {
         "SKILL.md step 2 brief": bullets_after(section(story, STEP_2), "It must include:"),
         "SKILL.md step 3 brief": bullets_after(section(story, STEP_3), "Brief it as a QA agent, with only:"),
+        "SKILL.md step 4 hand-back additions": step_4_handback_additions(),
     }
     for path in sorted(ASSETS.glob("brief-*.md")):
         briefs[path.name] = path.read_text()

@@ -414,7 +414,8 @@ def test_steps_two_to_twelve_outside_the_handoff_blocks_are_unchanged() -> None:
     assert text.count(REGATE_LINE) == 1, "step 4 must carry the SKL-411 re-gate base line once"
     text = text.replace(REGATE_LINE, "", 1)
     assert text.count(f"\n{CALLER_SUPPLIED_GATE_LINE}\n") == 1, \
-        "step 4 must carry the SKL-499 caller-supplied report line once"
+        "steps 2 to 12 must carry the SKL-499 caller-supplied report line once; its step 4 placement " \
+        "is pinned by tests/test_coordinator_launches_seats.py"
     text = text.replace(f"\n{CALLER_SUPPLIED_GATE_LINE}\n", "", 1)
     assert hashlib.sha256(text.encode()).hexdigest() == STEPS_TWO_TO_TWELVE_SHA256
 
