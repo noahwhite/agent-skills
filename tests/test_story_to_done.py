@@ -1085,9 +1085,12 @@ METRICS_LAUNCH_POINTS = (
     "row in step 3, a continuation of that round under step 4 is a further launch row within the same "
     "round, each checklist read-back resume of a QA agent is a launch row of its own within that QA agent's "
     "round, and so is each interim-deadline resume, naming resume and stale-checklist resume of a QA agent under "
-    "`references/interim-handbacks.md`. Each pre-PR gate phase and arbiter launch the coordinator makes is "
-    "a launch row too, carrying its `profile.review.pre_pr` entry's runtime and model and `not reported` for "
-    "the effort of an entry that carries none."
+    "`references/interim-handbacks.md`. Each launch on a `profile.review.pre_pr` seat the coordinator "
+    "makes is a launch row too: each pre-PR gate phase, the arbiter, and each escalation-loop seat - "
+    "the correctness lens on `profile.review.pre_pr.hunter`, the simplicity lens on "
+    "`profile.review.pre_pr.simplicity_reviewer`, the verifier on `profile.review.pre_pr.arbiter`, and "
+    "the fix stage on `profile.review.pre_pr.fixer` - carrying its entry's runtime and model and "
+    "`not set` for the effort of an entry that carries none."
 )
 METRICS_EXTRAS = (
     "- **Extras:** take each `story-to-done` extra at the step that observes it: **Start** from the step 1 "
@@ -4998,7 +5001,8 @@ LEDGER_HELD_RESUME = (
     "for the story branch, even before a PR exists"
 )
 LEDGER_HELD_RELAUNCH_BRIEF = (
-    "the step 2 brief plus the gate's report and the held ledger for the named head"
+    "the brief or resume message that launched the engineer for this head plus the gate's report "
+    "and the held ledger for the named head"
 )
 
 

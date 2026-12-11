@@ -454,6 +454,27 @@ def test_story_to_done_read_backs_check_a_waived_pr_against_the_recorded_sha() -
         ) in section(text, heading), heading
 
 
+# Review of record round 2 finding 1: the ledger read-back is scoped to the gate rounds and loop
+# verifier passes the coordinator ran on the merged head, so a post-PR head that a delta review
+# covered alone, and a loop that converged at its review stage before any verifier pass, merge
+# without a ledger entry instead of aborting a valid, fully reviewed PR at read-back.
+LEDGER_READ_BACK = (
+    "The same `headRefOid` must also carry, in the `## Arbitration ledger` you hold for that PR, an "
+    "entry for every gate round and every loop verifier pass you ran on it: a round you ran with no "
+    "entry is reported with the PR and stops the loop, because the review of record alone never shows "
+    "that the head went through the pre-PR gate. A merged head you ran no gate round and no loop "
+    "verifier pass on - a head the review of record covered by delta alone after the PR opened, or a "
+    "loop that converged at its review stage before any verifier pass - carries no entry by design; "
+    "the read-back records that the head never went through a gate and continues."
+)
+
+
+def test_story_to_done_read_back_scopes_the_ledger_check_to_the_rounds_it_ran() -> None:
+    body = section(skill("story-to-done"), "2. Senior engineer: implement to deployment review")
+    assert LEDGER_READ_BACK in body
+    assert "a merged head with no entry in the held ledger" not in body
+
+
 def test_skills_name_the_comment_pr_review() -> None:
     for name, lines in SKILL_LINES.items():
         text = skill(name)

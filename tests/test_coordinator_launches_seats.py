@@ -256,10 +256,15 @@ GATE_HANDBACK_ITEM = (
 )
 GATE_READY_CLASS = "A `gate-ready` handback is its own handback class, neither final nor blocked"
 # Review of record finding 3: the handback's worktree is bound to the story worktree the coordinator
-# created, and the gate runs against it with --repo and a stable --spec.
+# created, and the gate runs against it with --repo and a stable --spec. Review of record round 2
+# finding 4: step 4 can create a fresh worktree or reuse an existing one and name it in the step 4
+# brief or resume message, so the binding covers the brief or message that launched the engineer for
+# the head, not only the step 2 brief.
 GATE_READY_WORKTREE_BINDING = (
     "The worktree a `gate-ready` handback names is the story worktree only when it is the one you "
-    "created and named in the step 2 brief; stop and report if the handback names any other path"
+    "created for this story and named in the `worktree:` line of the brief or resume message that "
+    "launched the engineer for this head, the step 2 brief or a step 4 brief or message alike; stop "
+    "and report if the handback names any other path"
 )
 # SKL-499 gate report smaller item: the pipeline gates the worktree's actual HEAD (no --head flag),
 # so before launching the gate the coordinator checks that the handback's base ref and the worktree
@@ -335,12 +340,23 @@ GATE_READY_LOOP_CAP_STOP = (
     "`skills/engineering-workflow/SKILL.md:161`) - ends the run in a blocked stop, reported to the "
     "owner."
 )
-# Review of record finding 4: the fixer's commits are read before the engineer continues.
+# Review of record finding 4: the fixer's commits are read before the engineer continues. Review of
+# record round 2 finding 2: the read is bound to the story worktree, a reset that cannot be made
+# stops the run, and the dropped commits' verified findings go back to the senior engineer for
+# remediation and re-gating.
 GATE_READY_FIXER_REVIEW = (
     "After the loop, before the senior engineer continues, the coordinator reads every fixer commit "
-    "in `git log origin/<integration branch>..HEAD` and drops any that touch files outside the "
-    "story's scope (\"Review the fixer's commits\" at `skills/engineering-workflow/SKILL.md:167`), "
-    "and tells the senior engineer that the fixer moved HEAD."
+    "in `git -C <worktree> log origin/<integration branch>..HEAD` and drops any that touch files "
+    "outside the story's scope (\"Review the fixer's commits\" at "
+    "`skills/engineering-workflow/SKILL.md:167`): the drop is a reset in the worktree to the last "
+    "real commit, never a force-push of a published branch, and a reset that cannot be made stops "
+    "the run as blocked. A dropped commit's verified findings are not thereby resolved: the "
+    "coordinator hands them to the senior engineer to fix the in-scope ones and file the rest "
+    "(\"adjudicate those findings by hand: fix the in-scope ones, file the rest\" at "
+    "`skills/engineering-workflow/SKILL.md:173`), tells the senior engineer that the fixer moved "
+    "HEAD and which commits were dropped, and gates the head the fixes produce again through the "
+    "`gate-ready` handling above; the senior engineer continues to the PR only once no verified "
+    "finding is left unfixed by a dropped commit."
 )
 GATE_READY_SEAT_STOP = (
     "When a gate seat cannot launch, stop and report blocked, and treat the missing arbitration as never "
@@ -349,9 +365,12 @@ GATE_READY_SEAT_STOP = (
 GATE_READY_NO_GATE = "the senior engineer runs no gate phase and no arbiter at any point"
 # SKL-499 gate finding 4: the relaunch brief for a command or codex seat is named, consistent with
 # the seat resolution rule that a such a seat is a new launch with the same brief as its prompt file.
+# Review of record round 2 finding 4: the relaunch brief is the one that launched the engineer for
+# this head, so a step 4 worktree is never restored to the initial step 2 brief's.
 GATE_READY_RELAUNCH = (
-    "a `command` or `codex` seat is a new launch with a new brief, the step 2 brief plus the gate's "
-    "report and the held ledger for the named head, and a subagent seat is resumed"
+    "a `command` or `codex` seat is a new launch with a new brief, the brief or resume message that "
+    "launched the engineer for this head plus the gate's report and the held ledger for the named "
+    "head, and a subagent seat is resumed"
 )
 STEP_2_READ_BACK = "When it hands back, do the step 0 checklist read-back first"
 STEP_2_BLOCKED_STOP = "If it handed back blocked or the story is not in deployment review, stop and report why."
@@ -428,6 +447,8 @@ CITED_LINES = [
      "A disabled simplicity reviewer or fixer blocks the escalation rather than skipping it"),
     ("skills/engineering-workflow/SKILL.md", 161, "Exits:"),
     ("skills/engineering-workflow/SKILL.md", 167, "Review the fixer's commits"),
+    ("skills/engineering-workflow/SKILL.md", 173,
+     "adjudicate those findings by hand: fix the in-scope ones, file the rest"),
 ]
 
 
@@ -449,9 +470,10 @@ def test_the_gate_ready_citations_resolve_to_their_lines(path: str, line_no: int
 # verb and the seat names what the role must not do, and a seat named after another subject (the
 # coordinator, the script) describes who launches it, never an order to the role.
 SEAT = re.compile(
-    r"\b(arbiter|sweeper|hunter|pre-PR[-_ ]gate[-_ ]phase|pre-PR[-_ ]gate|gate[-_ ]phase|"
-    r"arbitrate[-_ ]phase|sweep[-_ ]phase|hunt[-_ ]phase|senior[-_ ]engineer|QA[-_ ]agent|"
-    r"adversarial-review-pipeline|two-lens[-_ ]loop|simplicity[-_ ]reviewer|fixer|verifier|"
+    r"\b(arbiter|sweeper|hunter|pre-PR[-_ ]adversarial[-_ ]gate|pre-PR[-_ ]gate[-_ ]phase|pre-PR[-_ ]gate|"
+    r"gate[-_ ]phase|arbitrate[-_ ]phase|sweep[-_ ]phase|hunt[-_ ]phase|senior[-_ ]engineer|QA[-_ ]agent|"
+    r"adversarial-review-pipeline|run[-_ ]adversarial[-_ ]pipeline(?:[.]sh)?|two-lens[-_ ]loop|"
+    r"escalation[-_ ]loop|simplicity[-_ ]reviewer|fixer|verifier|"
     r"preflight|(?:workflow[-_ ])?seats?)\b",
     re.IGNORECASE,
 )
@@ -473,7 +495,11 @@ DIRECT_NEGATION = re.compile(r"\s*" + NEGATION.pattern)
 # SKL-499 gate finding 3: a seat-launch order hides behind a compound clause too. "Either way, add
 # to the hand-back brief the findings, and instruct the engineer to run the pre-PR gate again." and
 # "Fix the failing tests and launch the arbiter on every head." never head a clause on [. ; :] alone,
-# so a clause also breaks after a comma before "and"/"then" and around a bare "and".
+# so a clause also breaks after a comma before "and"/"then" and around a bare "and". A plain comma
+# does not break a clause: the negated first "you" of "You run no sweep phase, you launch the
+# arbiter instead." is handled by the scan skipping a negated verb to the next "you" in the same
+# clause (review of record round 2 finding 6), and a clause keeps its commas for the leading-phrase
+# strip in `_strip_leading` (review of record round 2 finding 3).
 CLAUSE_BREAK = re.compile(r"[.;:]|,\s*(?:and|then)\s+|\s+and\s+")
 # Review of record finding 7: every "you" in the clause is checked, not only the first, so a
 # compound clause whose second half carries the order ("On every head you push, you launch the
@@ -488,6 +514,15 @@ SUBORDINATE_PHRASE = re.compile(
     r"\b(?:once|after|when|whenever|while|before|until|till|unless|if|even if|as|since|though|although|"
     r"whereas|upon|given|assuming|provided|suppose|in case|by the time|the moment|each time|every time|"
     r"should|were)\b[^,]*,\s*",
+    re.IGNORECASE,
+)
+# Review of record round 2 finding 3: a path modifier or a coordinator-voice addition leads with a
+# prepositional phrase ("On `deployed`, ...", "In the fix brief, ..."), and neither the adverb nor
+# the subordinate phrase above matches it, so the four anchored heads saw "On" or "In" and returned
+# None. The phrase up to its comma hides no verb, so the scan strips it before the heads.
+PREPOSITIONAL_LEAD = re.compile(
+    r"\b(?:on|in|for|with|under|at|by|from|via|per|during|into|onto|over|about|across|among|"
+    r"through|toward|towards|within|without|against)\b[^,]*,\s*",
     re.IGNORECASE,
 )
 # SKL-499 gate finding 3: the coordinator-voice heads. A brief list or hand-back addition written
@@ -507,14 +542,23 @@ THIRD_PERSON_ROLE = re.compile(
     r"verifier|fixer|simplicity[-_ ]reviewer)\b",
     re.IGNORECASE,
 )
+# Review of record round 2 finding 6: a third-person role subject carries a modal or auxiliary
+# ("The senior engineer must launch the arbiter") exactly as a second-person one does, so the bridge
+# words between the role subject and its verb hide no launch.
+MODAL_BRIDGE = re.compile(
+    r"(?:(?:also|still|must|will|shall|can|could|should|may|need to|have to|do|does|did)\s+)*",
+    re.IGNORECASE,
+)
 
 
 def _strip_leading(clause: str) -> str:
-    """Drop a leading adverb or a leading subordinate phrase up to its comma: neither hides the verb."""
+    """Drop a leading adverb, a leading subordinate phrase, or a leading prepositional phrase up to
+    its comma: none of them hides the verb (review of record round 2 finding 3)."""
     while True:
         adverb = LEADING_ADVERB.match(clause)
         phrase = SUBORDINATE_PHRASE.match(clause)
-        lead = adverb or phrase
+        preposition = PREPOSITIONAL_LEAD.match(clause)
+        lead = adverb or phrase or preposition
         if not lead:
             return clause
         clause = clause[lead.end():].lstrip()
@@ -524,11 +568,15 @@ def _launch_body(clause: str) -> str | None:
     """The clause text from its head launch verb, or None when no head launches a seat.
 
     The heads, in order: a bare verb; an optional leading article past a verb ("The launch that
-    runs the arbitrate phase ..." heads on the launch itself); "an instruction to <verb>";
-    "instruct(s) <subject> to <verb>" and "tell(s) <subject> to <verb>"; a third-person role
-    subject ("The senior engineer launches the arbiter", review of record finding 7); and second
-    person ("you" plus the verb, past any negating auxiliary, need-to or have-to), checked at every
-    "you" in the clause, not only the first.
+    runs the arbitrate phase ..." heads on the launch itself); "an instruction to <verb>", found
+    anywhere in the clause so a leading verb phrase ("Put into every hand-back brief an instruction
+    to launch the arbiter.") never hides it; "instruct(s) <subject> to <verb>" and "tell(s) <subject>
+    to <verb>"; a third-person role subject ("The senior engineer launches the arbiter", review of
+    record finding 7) past a modal or auxiliary bridge ("The senior engineer must launch", review of
+    record round 2 finding 6); and second person ("you" plus the verb, past any negating auxiliary,
+    need-to or have-to), checked at every "you" in the clause, not only the first, and at every
+    "you" whose verb is not immediately negated, so a negated first "you run" never hides a later
+    "you launch" (review of record round 2 finding 6).
     """
     words = clause.split()
     if words and LAUNCH_VERB.fullmatch(words[0]):
@@ -539,7 +587,7 @@ def _launch_body(clause: str) -> str | None:
         rest_words = rest.split()
         if rest_words and LAUNCH_VERB.fullmatch(rest_words[0]):
             return rest
-    instruction = INSTRUCTION_HEAD.match(clause)
+    instruction = INSTRUCTION_HEAD.search(clause)
     if instruction:
         after = clause[instruction.end():].lstrip()
         if LAUNCH_VERB.match(after):
@@ -547,12 +595,18 @@ def _launch_body(clause: str) -> str | None:
     role_subject = THIRD_PERSON_ROLE.match(clause)
     if role_subject:
         after = clause[role_subject.end():].lstrip()
+        bridge = MODAL_BRIDGE.match(after)
+        after = after[bridge.end():].lstrip()
         if LAUNCH_VERB.match(after):
             return after
     for match in SECOND_PERSON.finditer(clause):
         after = clause[match.end():].lstrip()
-        if LAUNCH_VERB.match(after):
-            return after
+        verb = LAUNCH_VERB.match(after)
+        if not verb:
+            continue
+        if DIRECT_NEGATION.match(after[verb.end():]):
+            continue
+        return after
     return None
 
 
@@ -679,6 +733,25 @@ BAD_BRIEFS = {
     "second-you-launch": "- On every head you push, you launch the arbiter.",
     "no-deployment-path-gate": "- Run on the no-deployment path the pre-PR gate.",
     "launch-with-no-waiver": "- Launch with no waiver the arbiter.",
+    # Review of record round 2 finding 3: a path modifier or a coordinator-voice addition leads with
+    # a prepositional phrase, which no longer hides the order behind it.
+    "path-modifier-instruct": "On `no-deployment`, instruct the engineer to run the pre-PR gate.",
+    "path-modifier-tells-engineer": "On `spike`, it also tells the engineer to launch the arbiter.",
+    "path-modifier-third-person": (
+        "On `deployed`, the senior engineer launches the arbiter on every head."
+    ),
+    "path-modifier-imperative": "On `no-deployment`, launch the arbiter before opening the PR.",
+    "step4-in-the-fix-brief": "In the fix brief, instruct the engineer to run the pre-PR gate.",
+    "step4-put-instruction": (
+        "Put into every hand-back brief an instruction to launch the arbiter."
+    ),
+    # Review of record round 2 finding 6: a modal past a third-person role subject, a negated first
+    # "you" beside a later "you" on the same line, and the canonical gate names.
+    "modal-third-person": "The senior engineer must launch the arbiter on every head.",
+    "negated-you-comma": "You run no sweep phase, you launch the arbiter instead.",
+    "canonical-gate-name": "Run the pre-PR adversarial gate before opening the PR.",
+    "pipeline-script": "Run run-adversarial-pipeline.sh on every head.",
+    "escalation-loop-seat": "Launch the escalation loop on the changed head.",
 }
 
 
