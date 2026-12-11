@@ -218,14 +218,16 @@ def test_the_gate_ready_handback_launches_the_gate_on_the_named_head_and_converg
 # AC4: a brief that tells its role to launch or coordinate another workflow seat fails.
 #
 # The workflow's own seats, never a reviewer a role launches inside its own skill's gates: the seat
-# list names the senior engineer, the QA agent, each gate phase runner and the arbiter, and the gate
-# phases by name. An instruction is imperative (its clause starts with the verb) or second person
-# ("you" plus the verb, past any negating auxiliary); a negation between the verb and the seat names
-# what the role must not do, and a seat named after another subject (the coordinator, the script,
-# the launch) describes who launches it, never an order to the role.
+# list names the senior engineer, the QA agent, each gate phase runner and the arbiter, the gate
+# phases by name, and another workflow seat by either word. An instruction is imperative (its clause
+# starts with the verb, past any leading adverb or subordinate phrase) or second person ("you" plus
+# the verb, past any negating auxiliary, need-to or have-to); a negation between the verb and the
+# seat names what the role must not do, and a seat named after another subject (the coordinator, the
+# script, the launch) describes who launches it, never an order to the role.
 SEAT = re.compile(
     r"\b(arbiter|sweeper|hunter|pre-PR[- ]gate[- ]phase|pre-PR[- ]gate|gate[- ]phase|"
-    r"arbitrate[- ]phase|sweep[- ]phase|hunt[- ]phase|senior[- ]engineer|QA[- ]agent)\b",
+    r"arbitrate[- ]phase|sweep[- ]phase|hunt[- ]phase|senior[- ]engineer|QA[- ]agent|"
+    r"(?:workflow[- ])?seats?)\b",
     re.IGNORECASE,
 )
 LAUNCH_VERB = re.compile(
@@ -237,16 +239,35 @@ NEGATION = re.compile(r"\b(no|not|never|nor|don't|doesn't|cannot|can't)\b", re.I
 NEGATING_AUX = re.compile(r"\b(not|never|don't|doesn't|cannot|can't)\b", re.IGNORECASE)
 CLAUSE_BREAK = re.compile(r"[.;:]")
 SECOND_PERSON = re.compile(
-    r"\byou\b\s+((?:(?:also|still|must|will|shall|can|could|should|may|do|does|did)\s+)*)",
+    r"\byou\b\s+((?:(?:also|still|must|will|shall|can|could|should|may|need to|have to|do|does|did)\s+)*)",
+    re.IGNORECASE,
+)
+LEADING_ADVERB = re.compile(r"\b(?:then|also|next|now|first|finally)\b[\s,]*", re.IGNORECASE)
+SUBORDINATE_PHRASE = re.compile(
+    r"\b(?:once|after|when|whenever|while|before|until|till|unless|if|even if|as|since|though|although|"
+    r"whereas|upon|given|assuming|provided|suppose|in case|by the time|the moment|each time|every time|"
+    r"should|were)\b[^,]*,\s*",
     re.IGNORECASE,
 )
 
 
+def _strip_leading(clause: str) -> str:
+    """Drop a leading adverb or a leading subordinate phrase up to its comma: neither hides the verb."""
+    while True:
+        adverb = LEADING_ADVERB.match(clause)
+        phrase = SUBORDINATE_PHRASE.match(clause)
+        lead = adverb or phrase
+        if not lead:
+            return clause
+        clause = clause[lead.end():].lstrip()
+
+
 def _flagged_clause(clause: str) -> bool:
     """Whether one clause tells its addressee to launch or coordinate a workflow seat."""
+    clause = _strip_leading(clause.lstrip())
     words = clause.split()
     if words and LAUNCH_VERB.fullmatch(words[0]):
-        body = clause.lstrip()
+        body = clause
     else:
         match = SECOND_PERSON.search(clause)
         if not match or NEGATING_AUX.search(match.group(1)):
@@ -298,6 +319,12 @@ BAD_BRIEFS = {
     "coordinate-the-phases": "- Coordinate the gate phases: launch the sweeper first.",
     "you-start-the-engineer": "You start the senior engineer for the fix round.",
     "run-the-hunt-phase": "- Run the hunt phase on the diff.",
+    # SKL-499 gate finding 3: a leading adverb or subordinate phrase, and the criterion's own wording,
+    # no longer hide a seat-launch instruction.
+    "then-run-the-gate": "- Then run the pre-PR gate on the new head.",
+    "also-run-the-hunt-phase": "- Also run the hunt phase.",
+    "once-green-launch-the-arbiter": "- Once CI is green, launch the arbiter.",
+    "coordinate-another-workflow-seat": "- Coordinate another workflow seat.",
 }
 
 
