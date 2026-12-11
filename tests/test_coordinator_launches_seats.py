@@ -10,6 +10,13 @@ brief. The senior engineer brief tells the engineer to run no pre-PR gate phase 
 `skills/engineering-workflow/SKILL.md` step 4 states that when the caller supplies the gate's report
 for the head under review, that report is the gate's output and the engineer runs no gate phase.
 
+The engineer brief carries the gate exchange: at `engineering-workflow` step 4 the engineer hands the
+gated head back as `gate-ready` without opening the PR, and step 2's coordinator logic classifies that
+handback before the step 0 read-back and the blocked stop, launches each pre-PR gate phase and the
+arbiter on the named head, records the results, and resumes the engineer with the gate's report. The
+coordinator is the sole writer of the gate and arbiter ledger rows; the engineer returns the ledger it
+was given unchanged and adds no arbitration rows.
+
 The seat-launch scan covers every role brief the skill ships - the step 2 and step 3 brief lists in
 the skill and every brief template in the skill's assets - and rejects a brief that tells its role to
 launch or coordinate another workflow seat. A reviewer a role launches inside its own skill's gates
@@ -158,6 +165,56 @@ def test_engineering_workflow_states_the_caller_supplied_gate_report() -> None:
     assert CALLER_SUPPLIED_REPORT in section(text, "4. Pre-PR adversarial gate (required)")
 
 
+# The gate exchange (SKL-499 gate finding 1): the engineer stops at `engineering-workflow` step 4 and
+# hands the gated head back as `gate-ready` without opening the PR; the coordinator classifies that
+# handback before the step 0 read-back and the blocked stop, launches each pre-PR gate phase and the
+# arbiter on the head the handback names, records the results in the ledger, and resumes the engineer
+# with the gate's report until the arbiter reports converged.
+GATE_HANDBACK_ITEM = (
+    "- The gate handback: when you reach `engineering-workflow` step 4, stop there and hand back "
+    "`gate-ready` with the full head SHA, the worktree path and the base ref; open no PR. When you are "
+    "resumed with the gate's report for the head under review, that report is the gate's output "
+    "(`engineering-workflow` step 4), and you continue with the PR, the review of record, the merge and "
+    "the move to `profile.tracker.states.in_deployment_review`."
+)
+GATE_READY_CLASS = "A `gate-ready` handback is its own handback class, neither final nor blocked"
+GATE_READY_GATE = (
+    "Launch each pre-PR gate phase and the arbiter on its `profile.review.pre_pr` seat against the head "
+    "the handback names, record each result in the `## Arbitration ledger` against that head, and launch "
+    "the senior engineer again with the gate's report"
+)
+GATE_READY_CONVERGE = (
+    "Valid findings in the report go back to the senior engineer as fixes, and each new head is gated "
+    "again, as a `--delta` re-gate, until the arbiter reports converged."
+)
+GATE_READY_NO_GATE = "the senior engineer runs no gate phase and no arbiter at any point"
+STEP_2_READ_BACK = "When it hands back, do the step 0 checklist read-back first"
+STEP_2_BLOCKED_STOP = "If it handed back blocked or the story is not in deployment review, stop and report why."
+
+
+def test_the_step_2_brief_list_carries_the_gate_handback_item() -> None:
+    brief = bullets_after(section(SKILL.read_text(), STEP_2), "It must include:")
+    assert GATE_HANDBACK_ITEM in brief
+
+
+def test_the_engineer_asset_brief_carries_the_same_gate_handback_item() -> None:
+    assert GATE_HANDBACK_ITEM in (ASSETS / "brief-engineer.md").read_text()
+
+
+def test_the_gate_ready_handback_is_classified_before_the_read_back_and_the_blocked_stop() -> None:
+    body = section(SKILL.read_text(), STEP_2)
+    assert GATE_READY_CLASS in body
+    assert body.index(GATE_READY_CLASS) < body.index(STEP_2_READ_BACK)
+    assert body.index(GATE_READY_CLASS) < body.index(STEP_2_BLOCKED_STOP)
+
+
+def test_the_gate_ready_handback_launches_the_gate_on_the_named_head_and_converges_before_the_pr() -> None:
+    body = section(SKILL.read_text(), STEP_2)
+    assert GATE_READY_GATE in body
+    assert GATE_READY_CONVERGE in body
+    assert GATE_READY_NO_GATE in body
+
+
 # AC4: a brief that tells its role to launch or coordinate another workflow seat fails.
 #
 # The workflow's own seats, never a reviewer a role launches inside its own skill's gates: the seat
@@ -258,10 +315,9 @@ CLEAN_BRIEFS = {
         "- Don't start review or hardening rounds, or launch reviewer subagents, beyond the review gates "
         "this brief and the skills it tells you to load define. " + ENGINEER_BRIEF_GATE_RULE
     ),
-    "descriptive-arbitrate-launch": (
-        "- The launch that runs the arbitrate phase passes `profile.review.pre_pr.arbiter.model` verbatim "
-        "to `--model`, and the entry's name to `--agent`."
-    ),
+    # SKL-499 gate finding 2 removed the `descriptive-arbitrate-launch` whitelist entry: the
+    # arbitrate-launch instruction moved out of the briefs into the Coordination section, so the scan
+    # no longer has to tolerate it inside a brief.
     "no-arbiter-can-launch": (
         "- What to hand back: the story state, each PR link, and the merged commit; or, if it stops, "
         "that it is blocked and why, including when no arbiter can launch; a missing arbitration is "

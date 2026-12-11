@@ -46,9 +46,13 @@ NO_SELF_REVIEW = (
     "the skills it tells you to load define."
 )
 ENGINEER_LINES = [
-    "- Load and follow `engineering-workflow` for the whole story, from triage, the pre-PR gate and the PR to "
-    "`profile.git.integration_branch` to the merge per `profile.review.merge_owner`, the deploy, and the move to "
-    "`profile.tracker.states.in_deployment_review`.",
+    "- Load and follow `engineering-workflow` for the whole story, from triage, fixing the pre-PR gate's findings and "
+    "the PR to `profile.git.integration_branch` to the merge per `profile.review.merge_owner`, the deploy, and "
+    "the move to `profile.tracker.states.in_deployment_review`.",
+    "- The gate handback: when you reach `engineering-workflow` step 4, stop there and hand back `gate-ready` with the "
+    "full head SHA, the worktree path and the base ref; open no PR. When you are resumed with the gate's report for the "
+    "head under review, that report is the gate's output (`engineering-workflow` step 4), and you continue with the PR, "
+    "the review of record, the merge and the move to `profile.tracker.states.in_deployment_review`.",
     "- Keep working until everything the brief asks for is done, and only stop to ask when you can't go on without the "
     "coordinator or before a risky step. The stop this brief already defines still holds: if you must stop, hand back "
     "blocked and say why.",
@@ -82,8 +86,7 @@ ENGINEER_LINES = [
     "`{{scratch}}/senior-engineer/senior-engineer-todo.md`",
 ]
 HANDBACK_TAIL = (
-    "; or, if it stops, that it is blocked and why, including when no arbiter can launch; a missing arbitration is "
-    "never clean or converged."
+    "; or, if it stops, that it is blocked and why; a missing arbitration is never clean or converged."
 )
 ENGINEER_HANDBACK = {
     "deployed": "- What to hand back: the story state, each PR link, the head SHA each PR's review of record covered, "
@@ -665,11 +668,13 @@ NO_DEPLOYMENT_QA_SHA256 = "cb1e875107f7823661515ab7d71329c4329a8d9a8bde381a932ac
 # arbitration rule and the review-of-record line the engineer brief assets carry. SKL-411 re-pinned all three for
 # the re-gate line's --story-base. SKL-499 re-pinned all three: the engineer brief's gate permission line now runs
 # no gate phase and no arbiter, and the engineering-workflow lines the assets cite moved with the caller-supplied
-# gate report statement.
+# gate report statement. The SKL-499 fix round re-pinned all three again: the gate handback brief item replaced the
+# re-gate base and arbitrate-launch lines, the scope line now fixes the gate's findings, and the ledger clause
+# returns the entries unchanged.
 ENGINEER_SHA256 = {
-    "deployed": "b7d57a7dbaf7dc130104414601b86decf1b97d850334d7a8699e30911ab9ffad",
-    "no-deployment": "981d438de95683c69add4ad2d12ff12246834c5f0bee831fa07d8defc243ed49",
-    "spike": "6739c8190e1811a6e70385800889659d5e0efe647466d1f99d8e0f9c75b05b4e",
+    "deployed": "65c92d23b26390405f297121505c42f3c91870785fd10625bfe6c7058f905322",
+    "no-deployment": "e5fd01d4a0f065a40e37b2806db4b6b1a3f1faf93a8089dddf85d6862c821c45",
+    "spike": "af5fda9e4bb7496f55d4cc74119a12ab7a481065c3969aa4a222a37994e3a471",
 }
 
 

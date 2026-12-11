@@ -811,11 +811,11 @@ def test_the_arbitration_rule_names_both_stages_and_the_profile_arbiter() -> Non
             assert phrase in rule, phrase
 
 
-def test_no_launchable_arbiter_hands_back_blocked() -> None:
+def test_the_hand_back_defines_blocked_and_guards_missing_arbitration() -> None:
     body = section(SKILL.read_text(), STEP_2)
     hand_back = next(line for line in body.splitlines() if line.startswith("- What to hand back:"))
     assert (
-        "or, if it stops, that it is blocked and why, including when no arbiter can launch; "
+        "or, if it stops, that it is blocked and why; "
         "a missing arbitration is never clean or converged."
     ) in hand_back
     assert "launch their review roles as shell commands (`runtime: command`, `codex` or `opencode`)" in body
@@ -831,7 +831,7 @@ def test_an_adjudicator_ruling_dispute_goes_to_the_user() -> None:
 def test_the_engineer_brief_stays_neutral_and_names_the_gate_and_branch() -> None:
     body = section(SKILL.read_text(), STEP_2)
     assert "The brief carries facts and constraints, never your expectations about the outcome." in body.splitlines()
-    assert "the pre-PR gate and the PR to `profile.git.integration_branch`" in body
+    assert "fixing the pre-PR gate's findings and the PR to `profile.git.integration_branch`" in body
 
 
 # SKL-48: the `metrics` switch, its off path, and its wiring.
@@ -4272,7 +4272,8 @@ STEP_3_HEADING = "3. QA agent: verify the deployed story"
 STEP_3_SHA256 = "0fbe54d0c798f259a1dff5063bdd8c20ddf87eacd01933ffc1f87d2e0245652f"
 # SKL-138 re-pinned IN_PROGRESS_SHA256 for the step 4 nested launch line (NESTED_STEP_4), which carries no pending item.
 # SKL-346 re-pinned IN_PROGRESS_SHA256 for the arbitration ledger hand-back lines, which carry no pending item.
-IN_PROGRESS_SHA256 = "40f0ab4f13d839dfa464e93be4b26b108ce82ec862e6e16bac48cae91ce2281c"
+# SKL-499 re-pinned IN_PROGRESS_SHA256 for the ledger hand-back line's sole-writer reword, which carries no pending item.
+IN_PROGRESS_SHA256 = "16cbbca9b51edfcf906b89d0cd79fcec5fc97f2789dc9745c302bfe8eb3f1100"
 # SKL-356 re-pinned IN_DEPLOYMENT_REVIEW_SHA256 for the owner-wait deferral line (OWNER_WAIT_DEFER), which carries no pending item.
 IN_DEPLOYMENT_REVIEW_SHA256 = "6ed2ebf62b1e00190b69f18eb7e619a5c1e973ce3b7ff64b76e6daf2b50e7955"
 # The only lines of a state bullet that may state the pending owner ruling record.
@@ -4872,9 +4873,10 @@ def test_the_brief_defines_rounds_provenance_reports_and_numbering(name: str) ->
         assert phrase in text, phrase
 
 
-@pytest.mark.parametrize("name", ["SKILL.md step 2", *ENGINEER_PATH_TEMPLATES])
-def test_the_step_2_brief_passes_the_arbiter_model_verbatim(name: str) -> None:
-    assert ARBITER_MODEL_FLAG in ledger_sources()[name]
+def test_the_coordination_section_passes_the_arbiter_model_verbatim() -> None:
+    # SKL-499 moved the arbitrate-launch instruction out of the engineer brief into the Coordination section,
+    # where the coordinator runs the gate; the brief now returns the ledger unchanged and adds no arbitration rows.
+    assert ARBITER_MODEL_FLAG in section(SKILL.read_text(), "Coordination")
 
 
 def test_step_2_has_the_coordinator_fill_the_identity_cells_from_the_seat_and_the_reports() -> None:
@@ -4913,7 +4915,8 @@ def test_step_2_puts_the_held_ledger_in_the_brief_and_stops_without_one() -> Non
 @pytest.mark.parametrize("case", ["engineer-deployed", "engineer-no-deployment", "engineer-spike"])
 def test_every_rendered_engineer_brief_carries_the_ledger_clause(case: str, tmp_path: Path) -> None:
     text = " ".join(rendered_brief(tmp_path, RENDER_CASES[case]).split())
-    for anchor in (LEDGER_HEADING, LEDGER_HEADER_ROW, LEDGER_EMPTY, ARBITER_MODEL_FLAG):
+    # The arbitrate-launch instruction moved to the Coordination section (SKL-499), so it is no longer an anchor here.
+    for anchor in (LEDGER_HEADING, LEDGER_HEADER_ROW, LEDGER_EMPTY):
         assert text.count(anchor) == 1, anchor
 
 
