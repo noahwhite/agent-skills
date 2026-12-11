@@ -367,7 +367,11 @@ LAUNCH_VERB = re.compile(
 )
 NEGATION = re.compile(r"\b(no|not|never|nor|don't|doesn't|cannot|can't)\b", re.IGNORECASE)
 NEGATING_AUX = re.compile(r"\b(not|never|don't|doesn't|cannot|can't)\b", re.IGNORECASE)
-CLAUSE_BREAK = re.compile(r"[.;:]")
+# SKL-499 gate finding 3: a seat-launch order hides behind a compound clause too. "Either way, add
+# to the hand-back brief the findings, and instruct the engineer to run the pre-PR gate again." and
+# "Fix the failing tests and launch the arbiter on every head." never head a clause on [. ; :] alone,
+# so a clause also breaks after a comma before "and"/"then" and around a bare "and".
+CLAUSE_BREAK = re.compile(r"[.;:]|,\s*(?:and|then)\s+|\s+and\s+")
 SECOND_PERSON = re.compile(
     r"\byou\b\s+((?:(?:also|still|must|will|shall|can|could|should|may|need to|have to|do|does|did)\s+)*)",
     re.IGNORECASE,
@@ -381,10 +385,11 @@ SUBORDINATE_PHRASE = re.compile(
 )
 # SKL-499 gate finding 3: the coordinator-voice heads. A brief list or hand-back addition written
 # as "An instruction to <verb>", "instruct(s) <subject> to <verb>" or "tell(s) <subject> to <verb>"
-# is an order to the role like a bare imperative.
+# is an order to the role like a bare imperative. SKL-499 gate finding 4 (L4): `instructs?` so the
+# head matches both "instruct" and the third-person "instructs", not the non-word "instructes".
 ARTICLE_HEAD = re.compile(r"\b(?:the|a|an)\b[\s]+", re.IGNORECASE)
 INSTRUCTION_HEAD = re.compile(
-    r"\b(?:an?\s+instruction\s+to|instruct(?:es)?\s+(?:\S+\s+)*?\bto|tell(?:s)?\s+(?:\S+\s+)*?\bto)\b",
+    r"\b(?:an?\s+instruction\s+to|instructs?\s+(?:\S+\s+)*?\bto|tell(?:s)?\s+(?:\S+\s+)*?\bto)\b",
     re.IGNORECASE,
 )
 
@@ -504,10 +509,21 @@ BAD_BRIEFS = {
     "an-instruction-to-run-the-gate": "- An instruction to run the pre-PR gate and launch the arbiter.",
     "an-instruction-to-launch-the-arbiter": "- An instruction to launch the arbiter on every head.",
     "instruct-the-engineer-to-launch": "instruct the engineer to launch the arbiter and run the pre-PR gate.",
+    # SKL-499 gate finding 4 (L4): the third-person head "Instructs" is an order too; `instructs?`
+    # matches it where `instruct(?:es)?` did not.
+    "instructs-the-engineer-to-launch": "- Instructs the engineer to launch the arbiter.",
     "arbitrate-launch-declarative": (
         "- The launch that runs the arbitrate phase passes `profile.review.pre_pr.arbiter.model` verbatim "
         "to `--model`, and the entry's name to `--agent`."
     ),
+    # SKL-499 gate finding 3: a seat-launch order hidden in a compound clause. The first is the step 4
+    # hand-back sentence shape, the second a bare compound imperative; neither heads a clause on
+    # [. ; :] alone, so the clause scan must break after ", and"/", then" and around a bare "and".
+    "step4-either-way-instruct": (
+        "Either way, add to the hand-back brief the findings, and instruct the engineer to run the "
+        "pre-PR gate again."
+    ),
+    "fix-and-launch-the-arbiter": "- Fix the failing tests and launch the arbiter on every head.",
 }
 
 
