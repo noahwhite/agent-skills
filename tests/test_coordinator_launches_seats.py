@@ -259,12 +259,14 @@ GATE_READY_CLASS = "A `gate-ready` handback is its own handback class, neither f
 # created, and the gate runs against it with --repo and a stable --spec. Review of record round 2
 # finding 4: step 4 can create a fresh worktree or reuse an existing one and name it in the step 4
 # brief or resume message, so the binding covers the brief or message that launched the engineer for
-# the head, not only the step 2 brief.
+# the head, not only the step 2 brief. Review of record round 3 finding 3: the worktree can also be
+# one the coordinator reused (SKILL.md names an existing unmerged story worktree and creates nothing),
+# so the binding accepts a created or reused worktree.
 GATE_READY_WORKTREE_BINDING = (
     "The worktree a `gate-ready` handback names is the story worktree only when it is the one you "
-    "created for this story and named in the `worktree:` line of the brief or resume message that "
-    "launched the engineer for this head, the step 2 brief or a step 4 brief or message alike; stop "
-    "and report if the handback names any other path"
+    "created or reused for this story and named in the `worktree:` line of the brief or resume message "
+    "that launched the engineer for this head, the step 2 brief or a step 4 brief or message alike; "
+    "stop and report if the handback names any other path"
 )
 # SKL-499 gate report smaller item: the pipeline gates the worktree's actual HEAD (no --head flag),
 # so before launching the gate the coordinator checks that the handback's base ref and the worktree
@@ -343,20 +345,23 @@ GATE_READY_LOOP_CAP_STOP = (
 # Review of record finding 4: the fixer's commits are read before the engineer continues. Review of
 # record round 2 finding 2: the read is bound to the story worktree, a reset that cannot be made
 # stops the run, and the dropped commits' verified findings go back to the senior engineer for
-# remediation and re-gating.
+# remediation and re-gating. Review of record round 3 finding 4: the HEAD-movement notice is
+# unconditional, a filed finding counts as resolved so the continuation condition is satisfiable,
+# and the re-gate is conditional on a fix producing a head.
 GATE_READY_FIXER_REVIEW = (
     "After the loop, before the senior engineer continues, the coordinator reads every fixer commit "
     "in `git -C <worktree> log origin/<integration branch>..HEAD` and drops any that touch files "
     "outside the story's scope (\"Review the fixer's commits\" at "
     "`skills/engineering-workflow/SKILL.md:167`): the drop is a reset in the worktree to the last "
     "real commit, never a force-push of a published branch, and a reset that cannot be made stops "
-    "the run as blocked. A dropped commit's verified findings are not thereby resolved: the "
-    "coordinator hands them to the senior engineer to fix the in-scope ones and file the rest "
-    "(\"adjudicate those findings by hand: fix the in-scope ones, file the rest\" at "
-    "`skills/engineering-workflow/SKILL.md:173`), tells the senior engineer that the fixer moved "
-    "HEAD and which commits were dropped, and gates the head the fixes produce again through the "
-    "`gate-ready` handling above; the senior engineer continues to the PR only once no verified "
-    "finding is left unfixed by a dropped commit."
+    "the run as blocked. The coordinator tells the senior engineer that the fixer moved HEAD, and "
+    "which commits were dropped when any were. A dropped commit's verified findings are not thereby "
+    "resolved: the coordinator hands them to the senior engineer to fix the in-scope ones and file "
+    "the rest (\"adjudicate those findings by hand: fix the in-scope ones, file the rest\" at "
+    "`skills/engineering-workflow/SKILL.md:173`), and gates again through the `gate-ready` handling "
+    "above the head any in-scope fix produces; when every dropped finding is filed with no code "
+    "change, no new head is produced and no re-gate runs. The senior engineer continues to the PR "
+    "only once every verified finding a dropped commit carried is fixed or filed."
 )
 GATE_READY_SEAT_STOP = (
     "When a gate seat cannot launch, stop and report blocked, and treat the missing arbitration as never "
@@ -525,6 +530,18 @@ PREPOSITIONAL_LEAD = re.compile(
     r"through|toward|towards|within|without|against)\b[^,]*,\s*",
     re.IGNORECASE,
 )
+# Review of record round 3 finding 2: the shipped path modifiers lead with a preposition and a
+# backtick-quoted path token and carry no comma ("On `deployed` the brief is the list above."), and a
+# bare "and" inside a compound path ("On `no-deployment` and `spike`, ...") splits the clause before
+# the comma-based PREPOSITIONAL_LEAD above can strip it. The scan strips a leading "On `path`" (and
+# "On `path` and `path`") from the line, before the clause split, so the order after the phrase is
+# scanned; a phrase with no backtick-quoted token is left to PREPOSITIONAL_LEAD.
+PREPOSITIONAL_PATH = re.compile(
+    r"\b(?:on|in|for|with|under|at|by|from|via|per|during|into|onto|over|about|across|among|"
+    r"through|toward|towards|within|without|against)\b\s+"
+    r"`[^`]+`(?:\s+and\s+`[^`]+`)*\s*,?\s*",
+    re.IGNORECASE,
+)
 # SKL-499 gate finding 3: the coordinator-voice heads. A brief list or hand-back addition written
 # as "An instruction to <verb>", "instruct(s) <subject> to <verb>" or "tell(s) <subject> to <verb>"
 # is an order to the role like a bare imperative. SKL-499 gate finding 4 (L4): `instructs?` so the
@@ -532,6 +549,15 @@ PREPOSITIONAL_LEAD = re.compile(
 ARTICLE_HEAD = re.compile(r"\b(?:the|a|an)\b[\s]+", re.IGNORECASE)
 INSTRUCTION_HEAD = re.compile(
     r"\b(?:an?\s+instruction\s+to|instructs?\s+(?:\S+\s+)*?\bto|tell(?:s)?\s+(?:\S+\s+)*?\bto)\b",
+    re.IGNORECASE,
+)
+# Review of record round 3 finding 2: a negation immediately before an instruction head negates the
+# instruction, so "Never instruct the engineer to run the pre-PR gate." and "Do not tell the engineer
+# to launch the arbiter." are coordinator prohibitions, not orders to launch; the scan skips such a
+# head instead of flagging it. The negation must sit right before the head, so a negation elsewhere
+# in the clause does not vouch for it.
+NEGATION_BEFORE_INSTRUCTION = re.compile(
+    r"(?<![\w-])(?:no|not|never|nor|don't|doesn't|cannot|can't)(?![\w-])[\s]*$",
     re.IGNORECASE,
 )
 # Review of record finding 7: a third-person role subject is an order to that role like a bare
@@ -544,9 +570,11 @@ THIRD_PERSON_ROLE = re.compile(
 )
 # Review of record round 2 finding 6: a third-person role subject carries a modal or auxiliary
 # ("The senior engineer must launch the arbiter") exactly as a second-person one does, so the bridge
-# words between the role subject and its verb hide no launch.
+# words between the role subject and its verb hide no launch. Review of record round 3 finding 2:
+# THIRD_PERSON_ROLE matches only singular role subjects, which take "has to" and "needs to" where a
+# second-person subject takes "have to" and "need to", so the bridge names both forms.
 MODAL_BRIDGE = re.compile(
-    r"(?:(?:also|still|must|will|shall|can|could|should|may|need to|have to|do|does|did)\s+)*",
+    r"(?:(?:also|still|must|will|shall|can|could|should|may|need to|have to|has to|needs to|do|does|did)\s+)*",
     re.IGNORECASE,
 )
 
@@ -564,40 +592,56 @@ def _strip_leading(clause: str) -> str:
         clause = clause[lead.end():].lstrip()
 
 
+def _negated(body: str) -> bool:
+    """Whether a launch-verb body's verb is immediately negated ("run no gate phase"), so the head
+    orders no launch: the scan then falls through to the next head instead of returning a negated
+    order that would shadow a later one (review of record round 3 finding 2)."""
+    verb = LAUNCH_VERB.match(body)
+    return bool(verb) and bool(DIRECT_NEGATION.match(body[verb.end():]))
+
+
 def _launch_body(clause: str) -> str | None:
     """The clause text from its head launch verb, or None when no head launches a seat.
 
     The heads, in order: a bare verb; an optional leading article past a verb ("The launch that
-    runs the arbitrate phase ..." heads on the launch itself); "an instruction to <verb>", found
-    anywhere in the clause so a leading verb phrase ("Put into every hand-back brief an instruction
-    to launch the arbiter.") never hides it; "instruct(s) <subject> to <verb>" and "tell(s) <subject>
-    to <verb>"; a third-person role subject ("The senior engineer launches the arbiter", review of
-    record finding 7) past a modal or auxiliary bridge ("The senior engineer must launch", review of
-    record round 2 finding 6); and second person ("you" plus the verb, past any negating auxiliary,
-    need-to or have-to), checked at every "you" in the clause, not only the first, and at every
-    "you" whose verb is not immediately negated, so a negated first "you run" never hides a later
-    "you launch" (review of record round 2 finding 6).
+    runs the arbitrate phase ..." heads on the launch itself); "an instruction to <verb>",
+    "instruct(s) <subject> to <verb>" and "tell(s) <subject> to <verb>", found anywhere in the clause
+    at every match, so a leading verb phrase ("Put into every hand-back brief an instruction to
+    launch the arbiter.") and an earlier non-launch instruction ("Instruct the engineer to fix the
+    bugs, tell the engineer to launch the arbiter.") never hide a later launch, and a negation right
+    before a head ("Never instruct the engineer to run the pre-PR gate.") is a prohibition, not an
+    order; a third-person role subject ("The senior engineer launches the arbiter", review of record
+    finding 7) past a modal or auxiliary bridge ("The senior engineer must launch", review of record
+    round 2 finding 6; "The senior engineer has to launch", review of record round 3 finding 2); and
+    second person ("you" plus the verb, past any negating auxiliary, need-to or have-to), checked at
+    every "you" in the clause, not only the first, and at every "you" whose verb is not immediately
+    negated, so a negated first "you run" never hides a later "you launch" (review of record round 2
+    finding 6). A head whose launch verb is itself immediately negated ("The senior engineer runs no
+    sweep phase, you launch the arbiter instead.") orders no launch, so the scan does not return it
+    and falls through to the next head instead of letting the negated head shadow a later "you"
+    (review of record round 3 finding 2).
     """
     words = clause.split()
-    if words and LAUNCH_VERB.fullmatch(words[0]):
+    if words and LAUNCH_VERB.fullmatch(words[0]) and not _negated(clause):
         return clause
     article = ARTICLE_HEAD.match(clause)
     if article:
         rest = clause[article.end():]
         rest_words = rest.split()
-        if rest_words and LAUNCH_VERB.fullmatch(rest_words[0]):
+        if rest_words and LAUNCH_VERB.fullmatch(rest_words[0]) and not _negated(rest):
             return rest
-    instruction = INSTRUCTION_HEAD.search(clause)
-    if instruction:
+    for instruction in INSTRUCTION_HEAD.finditer(clause):
+        if NEGATION_BEFORE_INSTRUCTION.search(clause[: instruction.start()]):
+            continue
         after = clause[instruction.end():].lstrip()
-        if LAUNCH_VERB.match(after):
+        if LAUNCH_VERB.match(after) and not _negated(after):
             return after
     role_subject = THIRD_PERSON_ROLE.match(clause)
     if role_subject:
         after = clause[role_subject.end():].lstrip()
         bridge = MODAL_BRIDGE.match(after)
         after = after[bridge.end():].lstrip()
-        if LAUNCH_VERB.match(after):
+        if LAUNCH_VERB.match(after) and not _negated(after):
             return after
     for match in SECOND_PERSON.finditer(clause):
         after = clause[match.end():].lstrip()
@@ -632,6 +676,12 @@ def seat_launch_instructions(brief: str) -> list[str]:
     hits = []
     for line in brief.splitlines():
         body = re.sub(r"^\s*(?:[-*]\s+|\d+\.\s+)", "", line)
+        # Review of record round 3 finding 2: strip a leading path modifier ("On `deployed` ...",
+        # "On `no-deployment` and `spike`, ...") before the clause split, so a bare "and" inside the
+        # phrase cannot hide the order that follows it.
+        lead = PREPOSITIONAL_PATH.match(body)
+        if lead:
+            body = body[lead.end():].lstrip()
         for clause in CLAUSE_BREAK.split(body):
             if _flagged_clause(clause):
                 hits.append(line.strip())
@@ -752,6 +802,15 @@ BAD_BRIEFS = {
     "canonical-gate-name": "Run the pre-PR adversarial gate before opening the PR.",
     "pipeline-script": "Run run-adversarial-pipeline.sh on every head.",
     "escalation-loop-seat": "Launch the escalation loop on the changed head.",
+    # Review of record round 3 finding 2: the comma-less and compound shipped path-modifier format,
+    # a third-person "has to"/"needs to" modal, a second instruction head after a non-launch one, and
+    # a negated third-person head beside a later "you" all fail the scan.
+    "path-modifier-comma-less": "On `deployed` the senior engineer launches the arbiter on every head.",
+    "path-modifier-compound": "On `no-deployment` and `spike`, launch the arbiter before opening the PR.",
+    "third-person-has-to": "The senior engineer has to launch the arbiter on every head.",
+    "third-person-needs-to": "The QA agent needs to run the pre-PR gate.",
+    "second-instruction-head": "Instruct the engineer to fix the bugs, tell the engineer to launch the arbiter.",
+    "negated-third-person-then-you": "The senior engineer runs no sweep phase, you launch the arbiter instead.",
 }
 
 
@@ -859,6 +918,10 @@ CLEAN_BRIEFS = {
     # entry: it pinned "including when no arbiter can launch" wording no shipped brief carries.
     "coordinator-as-subject": "- The coordinator launches each pre-PR gate phase and the arbiter on its own seat.",
     "prohibition-auxiliary": "- You must not launch the arbiter or run any gate phase yourself.",
+    # Review of record round 3 finding 2: a negation right before an instruction head makes it a
+    # coordinator prohibition, not an order to launch, so the scan does not flag it.
+    "negated-instruction-never": "- Never instruct the engineer to run the pre-PR gate.",
+    "negated-instruction-do-not": "- Do not tell the engineer to launch the arbiter.",
 }
 
 

@@ -457,15 +457,26 @@ def test_story_to_done_read_backs_check_a_waived_pr_against_the_recorded_sha() -
 # Review of record round 2 finding 1: the ledger read-back is scoped to the gate rounds and loop
 # verifier passes the coordinator ran on the merged head, so a post-PR head that a delta review
 # covered alone, and a loop that converged at its review stage before any verifier pass, merge
-# without a ledger entry instead of aborting a valid, fully reviewed PR at read-back.
+# without a ledger entry instead of aborting a valid, fully reviewed PR at read-back. Review of
+# record round 3 finding 1: a no-entry merged head continues only when a gate or loop the coordinator
+# ran on an earlier head of the PR converged before it, or the loop on the head itself converged at
+# its review stage; any other no-entry merged head - an empty ledger, or a branch whose last gate
+# returned findings no later head re-gated to convergence - stops the loop, so skipping `gate-ready`
+# no longer merges an ungated or unconverged head.
 LEDGER_READ_BACK = (
     "The same `headRefOid` must also carry, in the `## Arbitration ledger` you hold for that PR, an "
     "entry for every gate round and every loop verifier pass you ran on it: a round you ran with no "
     "entry is reported with the PR and stops the loop, because the review of record alone never shows "
     "that the head went through the pre-PR gate. A merged head you ran no gate round and no loop "
-    "verifier pass on - a head the review of record covered by delta alone after the PR opened, or a "
-    "loop that converged at its review stage before any verifier pass - carries no entry by design; "
-    "the read-back records that the head never went through a gate and continues."
+    "verifier pass on carries no entry by design only when one of two facts holds: a gate or a loop "
+    "you ran on an earlier head of the same PR converged before this head, so this head is a delta "
+    "head the review of record covered by delta alone after the PR opened; or the two-lens loop you "
+    "ran on this head itself converged at its review stage before any verifier pass. The read-back "
+    "records which of the two facts covers the head and continues. Any other no-entry merged head is "
+    "reported with the PR, the ledger's head coverage and the last gate result, and stops the loop: a "
+    "branch whose every head carries no entry, or whose last gate returned findings no later head "
+    "re-gated to convergence, merged without a converged pre-PR gate, and the review of record alone "
+    "never shows that."
 )
 
 
@@ -473,6 +484,9 @@ def test_story_to_done_read_back_scopes_the_ledger_check_to_the_rounds_it_ran() 
     body = section(skill("story-to-done"), "2. Senior engineer: implement to deployment review")
     assert LEDGER_READ_BACK in body
     assert "a merged head with no entry in the held ledger" not in body
+    # Review of record round 3 finding 1: the read-back no longer continues on any no-entry head.
+    assert "the read-back records that the head never went through a gate and continues" not in body
+    assert "Any other no-entry merged head" in body
 
 
 def test_skills_name_the_comment_pr_review() -> None:

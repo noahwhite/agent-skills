@@ -4600,7 +4600,7 @@ WORKTREE_EXISTING = (
 )
 WORKTREE_BRIEF_LINE = (
     "- The line `worktree: <absolute path>`, whose whole text is exactly that, `<absolute path>` being the story "
-    "worktree you created, distinct from the `path: <value>` line."
+    "worktree you created or reused, distinct from the `path: <value>` line."
 )
 WORKTREE_HANDBACK = "- That the hand-back also returns each worktree path it worked in."
 
