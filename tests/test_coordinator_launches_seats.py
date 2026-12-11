@@ -305,10 +305,12 @@ def test_the_gate_ready_citations_resolve_to_their_lines(path: str, line_no: int
 # The workflow's own seats, never a reviewer a role launches inside its own skill's gates: the seat
 # list names the senior engineer, the QA agent, each gate phase runner and the arbiter, the gate
 # phases by name, and another workflow seat by either word. An instruction is imperative (its clause
-# starts with the verb, past any leading adverb or subordinate phrase) or second person ("you" plus
-# the verb, past any negating auxiliary, need-to or have-to); a negation between the verb and the
-# seat names what the role must not do, and a seat named after another subject (the coordinator, the
-# script, the launch) describes who launches it, never an order to the role.
+# heads with the verb, past any leading adverb or subordinate phrase, past an optional leading
+# article - "The launch that runs the arbitrate phase ..." is an instruction about the launch - or
+# behind "an instruction to", "instruct(s) <subject> to" or "tell(s) <subject> to") or second person
+# ("you" plus the verb, past any negating auxiliary, need-to or have-to); a negation between the
+# verb and the seat names what the role must not do, and a seat named after another subject (the
+# coordinator, the script) describes who launches it, never an order to the role.
 SEAT = re.compile(
     r"\b(arbiter|sweeper|hunter|pre-PR[- ]gate[- ]phase|pre-PR[- ]gate|gate[- ]phase|"
     r"arbitrate[- ]phase|sweep[- ]phase|hunt[- ]phase|senior[- ]engineer|QA[- ]agent|"
@@ -334,6 +336,14 @@ SUBORDINATE_PHRASE = re.compile(
     r"should|were)\b[^,]*,\s*",
     re.IGNORECASE,
 )
+# SKL-499 gate finding 3: the coordinator-voice heads. A brief list or hand-back addition written
+# as "An instruction to <verb>", "instruct(s) <subject> to <verb>" or "tell(s) <subject> to <verb>"
+# is an order to the role like a bare imperative.
+ARTICLE_HEAD = re.compile(r"\b(?:the|a|an)\b[\s]+", re.IGNORECASE)
+INSTRUCTION_HEAD = re.compile(
+    r"\b(?:an?\s+instruction\s+to|instruct(?:es)?\s+(?:\S+\s+)*?\bto|tell(?:s)?\s+(?:\S+\s+)*?\bto)\b",
+    re.IGNORECASE,
+)
 
 
 def _strip_leading(clause: str) -> str:
@@ -347,20 +357,43 @@ def _strip_leading(clause: str) -> str:
         clause = clause[lead.end():].lstrip()
 
 
+def _launch_body(clause: str) -> str | None:
+    """The clause text from its head launch verb, or None when no head launches a seat.
+
+    The heads, in order: a bare verb; an optional leading article past a verb ("The launch that
+    runs the arbitrate phase ..." heads on the launch itself); "an instruction to <verb>";
+    "instruct(s) <subject> to <verb>" and "tell(s) <subject> to <verb>"; and second person
+    ("you" plus the verb, past any negating auxiliary, need-to or have-to).
+    """
+    words = clause.split()
+    if words and LAUNCH_VERB.fullmatch(words[0]):
+        return clause
+    article = ARTICLE_HEAD.match(clause)
+    if article:
+        rest = clause[article.end():]
+        rest_words = rest.split()
+        if rest_words and LAUNCH_VERB.fullmatch(rest_words[0]):
+            return rest
+    instruction = INSTRUCTION_HEAD.match(clause)
+    if instruction:
+        after = clause[instruction.end():].lstrip()
+        if LAUNCH_VERB.match(after):
+            return after
+    match = SECOND_PERSON.search(clause)
+    if not match or NEGATING_AUX.search(match.group(1)):
+        return None
+    after = clause[match.end():].lstrip()
+    if not LAUNCH_VERB.match(after):
+        return None
+    return after
+
+
 def _flagged_clause(clause: str) -> bool:
     """Whether one clause tells its addressee to launch or coordinate a workflow seat."""
     clause = _strip_leading(clause.lstrip())
-    words = clause.split()
-    if words and LAUNCH_VERB.fullmatch(words[0]):
-        body = clause
-    else:
-        match = SECOND_PERSON.search(clause)
-        if not match or NEGATING_AUX.search(match.group(1)):
-            return False
-        after = clause[match.end():].lstrip()
-        if not LAUNCH_VERB.match(after):
-            return False
-        body = after
+    body = _launch_body(clause)
+    if body is None:
+        return False
     verb = LAUNCH_VERB.match(body)
     assert verb, "the body starts at a launch verb"
     tail = body[verb.end():]
@@ -422,6 +455,16 @@ BAD_BRIEFS = {
     "also-run-the-hunt-phase": "- Also run the hunt phase.",
     "once-green-launch-the-arbiter": "- Once CI is green, launch the arbiter.",
     "coordinate-another-workflow-seat": "- Coordinate another workflow seat.",
+    # SKL-499 gate finding 3: the coordinator-voice phrasings the step 2 brief list and the step 4
+    # hand-back additions are written in, and the declarative arbitrate-launch line this story moved
+    # out of the briefs into the Coordination section, are all seat-launch instructions too.
+    "an-instruction-to-run-the-gate": "- An instruction to run the pre-PR gate and launch the arbiter.",
+    "an-instruction-to-launch-the-arbiter": "- An instruction to launch the arbiter on every head.",
+    "instruct-the-engineer-to-launch": "instruct the engineer to launch the arbiter and run the pre-PR gate.",
+    "arbitrate-launch-declarative": (
+        "- The launch that runs the arbitrate phase passes `profile.review.pre_pr.arbiter.model` verbatim "
+        "to `--model`, and the entry's name to `--agent`."
+    ),
 }
 
 
