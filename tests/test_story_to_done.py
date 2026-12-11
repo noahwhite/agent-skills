@@ -4855,22 +4855,44 @@ def test_the_brief_carries_the_ledger_heading_columns_and_empty_line(name: str) 
 
 
 @pytest.mark.parametrize("name", ["SKILL.md step 2", *ENGINEER_PATH_TEMPLATES])
-def test_the_brief_defines_rounds_provenance_reports_and_numbering(name: str) -> None:
+def test_the_brief_defines_rounds_provenance_and_numbering_and_returns_the_ledger_unchanged(name: str) -> None:
     text = ledger_sources()[name]
     for phrase in (
         "a re-run at an unchanged head is a new round",
         "a step 4 fix, a rebase, a merge or a force-push",
         "numbered contiguously from 1 per PR",
-        "the absolute path of the retained per-round report",
-        "the absolute path or `https://` URL of the verifier's report",
-        "`ARBITER-AGENT:` and `ARBITER-MODEL:` lines",
-        "the `VERIFIER:` line of the verifier's report",
-        "never from your text",
         "the absolute directory that holds the retained per-round reports",
         "return its entries unchanged",
         "no new-head review or verification is waived",
     ):
         assert phrase in text, phrase
+
+
+# SKL-499 gate finding 2: the entry-shape text is the coordinator's, not the engineer's. No
+# engineer-facing text tells the engineer to write ledger rows; the engineer returns the ledger
+# unchanged and adds no arbitration rows.
+def step_2_brief_list() -> str:
+    """The brief list the step 2 section carries under "It must include:"."""
+    lines = visible(SKILL.read_text()).splitlines()
+    start = lines.index("It must include:") + 1
+    while start < len(lines) and lines[start] == "":
+        start += 1
+    brief = []
+    for line in lines[start:]:
+        if not (line.startswith("- ") or line.startswith("  ")):
+            break
+        brief.append(line)
+    assert brief, "no brief follows 'It must include:'"
+    return "\n".join(brief)
+
+
+@pytest.mark.parametrize("name", ["step 2 brief list", *ENGINEER_PATH_TEMPLATES])
+def test_no_engineer_brief_tells_the_engineer_to_write_ledger_rows(name: str) -> None:
+    sources = ledger_sources()
+    text = step_2_brief_list() if name == "step 2 brief list" else sources[name]
+    for phrase in ("Each new entry gives", "Write `-`", "never from your text"):
+        assert phrase not in text, f"{name} still tells the engineer to write rows: {phrase}"
+    assert "return its entries unchanged and add no arbitration rows" in text, name
 
 
 def test_the_coordination_section_passes_the_arbiter_model_verbatim() -> None:
@@ -4882,6 +4904,10 @@ def test_the_coordination_section_passes_the_arbiter_model_verbatim() -> None:
 def test_step_2_has_the_coordinator_fill_the_identity_cells_from_the_seat_and_the_reports() -> None:
     text = ledger_sources()["SKILL.md step 2"]
     for phrase in (
+        "you write each new entry, giving the round number, the kind, the full head SHA, and the report as "
+        "exactly one value",
+        "the absolute path of the retained per-round report the pipeline script printed",
+        "the absolute path or `https://` URL of the verifier's report",
         "the seat you launched the engineer on",
         "copying the `ARBITER-AGENT:` and `ARBITER-MODEL:` lines of the retained report",
         "the `VERIFIER:` line of the verifier's report",

@@ -670,11 +670,13 @@ NO_DEPLOYMENT_QA_SHA256 = "cb1e875107f7823661515ab7d71329c4329a8d9a8bde381a932ac
 # no gate phase and no arbiter, and the engineering-workflow lines the assets cite moved with the caller-supplied
 # gate report statement. The SKL-499 fix round re-pinned all three again: the gate handback brief item replaced the
 # re-gate base and arbitrate-launch lines, the scope line now fixes the gate's findings, and the ledger clause
-# returns the entries unchanged.
+# returns the entries unchanged. The SKL-499 gate round re-pinned all three once more: the entry-shape ledger
+# bullet left the engineer brief for the coordinator's ledger-fill sentence, so the engineer is told only to
+# return the ledger unchanged and add no arbitration rows.
 ENGINEER_SHA256 = {
-    "deployed": "65c92d23b26390405f297121505c42f3c91870785fd10625bfe6c7058f905322",
-    "no-deployment": "e5fd01d4a0f065a40e37b2806db4b6b1a3f1faf93a8089dddf85d6862c821c45",
-    "spike": "af5fda9e4bb7496f55d4cc74119a12ab7a481065c3969aa4a222a37994e3a471",
+    "deployed": "114dfc3454e4fa12a6e6ce314ce882106b2a6c23622450d288105f93060cd8cc",
+    "no-deployment": "1c2b37cfb07131a6295980d2316037f333ea4bbf400f9a40aa05f9c4efa53701",
+    "spike": "6204f92ae877fddc6ed67f6a9a007233ad8ebcd8f4b52bc0e6cd66b7e372dc66",
 }
 
 
