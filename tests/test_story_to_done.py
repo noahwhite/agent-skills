@@ -4880,10 +4880,12 @@ def test_the_step_2_brief_passes_the_arbiter_model_verbatim(name: str) -> None:
 def test_step_2_has_the_coordinator_fill_the_identity_cells_from_the_seat_and_the_reports() -> None:
     text = ledger_sources()["SKILL.md step 2"]
     for phrase in (
-        "the seat you launched it on",
+        "the seat you launched the engineer on",
         "copying the `ARBITER-AGENT:` and `ARBITER-MODEL:` lines of the retained report",
         "the `VERIFIER:` line of the verifier's report",
         "never from the engineer's text",
+        "Record each pre-PR gate phase and arbiter result you launch in the same ledger against the head "
+        "under review",
     ):
         assert phrase in text, phrase
 

@@ -363,6 +363,13 @@ REGATE_LINE = (
     "pass `--base origin/<integration branch> --story-base origin/<integration branch>`, a full review the script "
     "never falls back to by itself.\n"
 )
+# SKL-499 adds the caller-supplied gate report line to step 4. The digest above is kept the same way: the
+# line is pinned here and cut out before hashing, so every other byte still has to match, and
+# tests/test_coordinator_launches_seats.py pins the line whole in the step 4 section.
+CALLER_SUPPLIED_GATE_LINE = (
+    "When the caller supplies the gate's report for the head under review, that report is the gate's output "
+    "and the engineer runs no gate phase."
+)
 
 
 def steps_two_to_twelve() -> str:
@@ -406,6 +413,9 @@ def test_steps_two_to_twelve_outside_the_handoff_blocks_are_unchanged() -> None:
     text = text.replace(VERIFIER_LINES, "", 1)
     assert text.count(REGATE_LINE) == 1, "step 4 must carry the SKL-411 re-gate base line once"
     text = text.replace(REGATE_LINE, "", 1)
+    assert text.count(f"\n{CALLER_SUPPLIED_GATE_LINE}\n") == 1, \
+        "step 4 must carry the SKL-499 caller-supplied report line once"
+    text = text.replace(f"\n{CALLER_SUPPLIED_GATE_LINE}\n", "", 1)
     assert hashlib.sha256(text.encode()).hexdigest() == STEPS_TWO_TO_TWELVE_SHA256
 
 
