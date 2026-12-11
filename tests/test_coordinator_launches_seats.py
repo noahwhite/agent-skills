@@ -224,7 +224,8 @@ GATE_READY_CLASS = "A `gate-ready` handback is its own handback class, neither f
 GATE_READY_GATE = (
     "Launch each pre-PR gate phase and the arbiter on its `profile.review.pre_pr` seat against the head "
     "the handback names, record each result in the `## Arbitration ledger` against that head, and launch "
-    "the senior engineer again with the gate's report"
+    "the senior engineer again with the gate's report and the `## Arbitration ledger` you hold for the "
+    "story branch, even before a PR exists"
 )
 # The bounded re-gate loop (SKL-499 gate finding 1): one bounded re-verify, then the capped two-lens
 # escalation loop when a pipeline escalation condition holds, recorded as escalation-verification rows.
@@ -268,7 +269,7 @@ GATE_READY_NO_GATE = "the senior engineer runs no gate phase and no arbiter at a
 # the seat resolution rule that a such a seat is a new launch with the same brief as its prompt file.
 GATE_READY_RELAUNCH = (
     "a `command` or `codex` seat is a new launch with a new brief, the step 2 brief plus the gate's "
-    "report for the named head, and a subagent seat is resumed"
+    "report and the held ledger for the named head, and a subagent seat is resumed"
 )
 STEP_2_READ_BACK = "When it hands back, do the step 0 checklist read-back first"
 STEP_2_BLOCKED_STOP = "If it handed back blocked or the story is not in deployment review, stop and report why."

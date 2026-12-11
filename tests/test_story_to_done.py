@@ -4945,6 +4945,42 @@ def test_step_2_puts_the_held_ledger_in_the_brief_and_stops_without_one() -> Non
     assert stop < text.index("Spawn a clean, neutral subagent")
 
 
+# SKL-499 gate finding 1: the first gate of every story runs before any PR exists, so the ledger is
+# keyed per PR only after the fact. The coordinator keeps the ledger it writes for the story branch,
+# attaches those rows to the PR opened from that branch's head, and treats an engineer handback's
+# ledger only as a check against its own copy, never as a replacement. The post-gate resume or
+# relaunch carries the held ledger even before a PR exists, so the engineer that opens the PR is
+# never given `No rounds yet.` for a head the coordinator already gated.
+LEDGER_HELD_COORDINATION = (
+    "The coordinator keeps the ledger it writes for the story branch, attaches those rows to the PR "
+    "opened from that branch's head, and treats an engineer handback's ledger only as a check against "
+    "its own copy, never as a replacement."
+)
+LEDGER_HELD_STEP_2 = (
+    "You keep the ledger you write for the story branch, attach those rows to the PR opened from that "
+    "branch's head, and treat an engineer handback's ledger only as a check against your own copy, "
+    "never as a replacement."
+)
+LEDGER_HELD_RESUME = (
+    "launch the senior engineer again with the gate's report and the `## Arbitration ledger` you hold "
+    "for the story branch, even before a PR exists"
+)
+LEDGER_HELD_RELAUNCH_BRIEF = (
+    "the step 2 brief plus the gate's report and the held ledger for the named head"
+)
+
+
+def test_the_coordination_section_states_the_coordinator_keeps_its_own_ledger() -> None:
+    assert LEDGER_HELD_COORDINATION in section(SKILL.read_text(), "Coordination")
+
+
+def test_step_2_keeps_its_own_ledger_and_carries_it_in_the_post_gate_resume() -> None:
+    text = ledger_sources()["SKILL.md step 2"]
+    assert LEDGER_HELD_STEP_2 in text
+    assert LEDGER_HELD_RESUME in text
+    assert LEDGER_HELD_RELAUNCH_BRIEF in text
+
+
 @pytest.mark.parametrize("case", ["engineer-deployed", "engineer-no-deployment", "engineer-spike"])
 def test_every_rendered_engineer_brief_carries_the_ledger_clause(case: str, tmp_path: Path) -> None:
     text = " ".join(rendered_brief(tmp_path, RENDER_CASES[case]).split())
