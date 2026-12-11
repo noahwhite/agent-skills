@@ -186,7 +186,9 @@ def test_engineering_workflow_states_the_caller_supplied_gate_report() -> None:
 # hands the gated head back as `gate-ready` without opening the PR; the coordinator classifies that
 # handback before the step 0 read-back and the blocked stop, launches each pre-PR gate phase and the
 # arbiter on the head the handback names, records the results in the ledger, and resumes the engineer
-# with the gate's report until the arbiter reports converged.
+# with the gate's report. The re-gate loop is the pipeline's own bound: one bounded re-verify, then
+# the `engineering-workflow` two-lens loop, capped at 2 rounds, when a condition in the pipeline's
+# "Escalation" section holds; a gate seat that cannot launch stops the run as blocked.
 GATE_HANDBACK_ITEM = (
     "- The gate handback: when you reach `engineering-workflow` step 4, stop there and hand back "
     "`gate-ready` with the full head SHA, the worktree path and the base ref; open no PR. When you are "
@@ -200,9 +202,42 @@ GATE_READY_GATE = (
     "the handback names, record each result in the `## Arbitration ledger` against that head, and launch "
     "the senior engineer again with the gate's report"
 )
-GATE_READY_CONVERGE = (
+# The bounded re-gate loop (SKL-499 gate finding 1): one bounded re-verify, then the capped two-lens
+# escalation loop when a pipeline escalation condition holds, recorded as escalation-verification rows.
+GATE_READY_REVERIFY = (
     "Valid findings in the report go back to the senior engineer as fixes, and each new head is gated "
-    "again, as a `--delta` re-gate, until the arbiter reports converged."
+    "again, as a `--delta` re-gate. The pipeline allows one bounded re-verify round after the fixes, and "
+    '"More than one is the escalation below, not more rounds of this gate" '
+    "(`skills/adversarial-review-pipeline/SKILL.md:355`)."
+)
+GATE_READY_ESCALATION = (
+    'When a condition in the pipeline\'s "Escalation: the two-lens loop" section holds - "the re-verify '
+    'round finds a new Critical or High" (`skills/adversarial-review-pipeline/SKILL.md:361`), "the diff '
+    'is security-, migration-, concurrency- or deploy-path-shaped" '
+    "(`skills/adversarial-review-pipeline/SKILL.md:362`), or \"this gate hit its bound with unresolved "
+    'Critical or High findings\" (`skills/adversarial-review-pipeline/SKILL.md:363`) - the coordinator '
+    "runs the `engineering-workflow` two-lens loop itself"
+)
+GATE_READY_LOOP_SEATS = (
+    'the loop is capped at 2 rounds ("Cap the loop at 2 rounds." at '
+    "`skills/engineering-workflow/SKILL.md:133`), and each of its roles runs on its own "
+    "`profile.review.pre_pr` seat (`skills/engineering-workflow/SKILL.md:139-142`): the correctness "
+    "lens on `profile.review.pre_pr.hunter`, the simplicity lens on "
+    "`profile.review.pre_pr.simplicity_reviewer`, the verifier on `profile.review.pre_pr.arbiter`, and "
+    "the fix stage either launched on `profile.review.pre_pr.fixer` or handed to the senior engineer as "
+    "fixes"
+)
+GATE_READY_ESCALATION_ROW = (
+    "the coordinator records each verifier pass as an `escalation-verification` entry in the "
+    "`## Arbitration ledger` against that head, its report cell the verifier's report"
+)
+GATE_READY_LOOP_CAP_STOP = (
+    "A loop that hits its cap with unresolved Critical or High findings ends in a blocked stop, reported "
+    "to the owner."
+)
+GATE_READY_SEAT_STOP = (
+    "When a gate seat cannot launch, stop and report blocked, and treat the missing arbitration as never "
+    "clean."
 )
 GATE_READY_NO_GATE = "the senior engineer runs no gate phase and no arbiter at any point"
 STEP_2_READ_BACK = "When it hands back, do the step 0 checklist read-back first"
@@ -225,11 +260,44 @@ def test_the_gate_ready_handback_is_classified_before_the_read_back_and_the_bloc
     assert body.index(GATE_READY_CLASS) < body.index(STEP_2_BLOCKED_STOP)
 
 
-def test_the_gate_ready_handback_launches_the_gate_on_the_named_head_and_converges_before_the_pr() -> None:
+def test_the_gate_ready_handback_launches_the_gate_on_the_named_head_and_runs_the_bounded_loop() -> None:
     body = section(SKILL.read_text(), STEP_2)
     assert GATE_READY_GATE in body
-    assert GATE_READY_CONVERGE in body
+    assert GATE_READY_SEAT_STOP in body
+    assert GATE_READY_REVERIFY in body
+    assert GATE_READY_ESCALATION in body
+    assert GATE_READY_LOOP_SEATS in body
+    assert GATE_READY_ESCALATION_ROW in body
+    assert GATE_READY_LOOP_CAP_STOP in body
     assert GATE_READY_NO_GATE in body
+    # The unbounded loop is gone: the pipeline's bound replaces "until the arbiter reports converged".
+    assert "until the arbiter reports converged" not in body
+
+
+# The gate-ready text quotes the two skills' escalation wording with path:line; each citation must
+# resolve to the quoted text on that line, so a move in either skill fails here.
+CITED_LINES = [
+    ("skills/adversarial-review-pipeline/SKILL.md", 355,
+     "More than one is the escalation below, not more rounds of this gate"),
+    ("skills/adversarial-review-pipeline/SKILL.md", 361, "the re-verify round finds a new Critical or High"),
+    ("skills/adversarial-review-pipeline/SKILL.md", 362,
+     "the diff is security-, migration-, concurrency- or deploy-path-shaped"),
+    ("skills/adversarial-review-pipeline/SKILL.md", 363,
+     "this gate hit its bound with unresolved Critical or High findings"),
+    ("skills/adversarial-review-pipeline/SKILL.md", 365, "Never run the loop and this gate over the same head"),
+    ("skills/engineering-workflow/SKILL.md", 133, "Cap the loop at 2 rounds."),
+    ("skills/engineering-workflow/SKILL.md", 135, "The loop converges on zero **verified blocking** findings"),
+    ("skills/engineering-workflow/SKILL.md", 139, "profile.review.pre_pr.hunter"),
+    ("skills/engineering-workflow/SKILL.md", 140, "profile.review.pre_pr.simplicity_reviewer"),
+    ("skills/engineering-workflow/SKILL.md", 141, "profile.review.pre_pr.arbiter"),
+    ("skills/engineering-workflow/SKILL.md", 142, "profile.review.pre_pr.fixer"),
+]
+
+
+@pytest.mark.parametrize("path,line_no,quote", CITED_LINES)
+def test_the_gate_ready_citations_resolve_to_their_lines(path: str, line_no: int, quote: str) -> None:
+    lines = (ROOT / path).read_text().splitlines()
+    assert quote in lines[line_no - 1], f"{path}:{line_no} does not carry {quote!r}"
 
 
 # AC4: a brief that tells its role to launch or coordinate another workflow seat fails.
