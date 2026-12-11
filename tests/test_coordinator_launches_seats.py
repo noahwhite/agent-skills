@@ -227,6 +227,13 @@ GATE_READY_GATE = (
     "the senior engineer again with the gate's report and the `## Arbitration ledger` you hold for the "
     "story branch, even before a PR exists"
 )
+# SKL-499 gate report smaller item: the pipeline gates the worktree's actual HEAD (no --head flag),
+# so before launching the gate the coordinator checks that the worktree HEAD equals the handback SHA.
+GATE_READY_HEAD_CHECK = (
+    "Before launching the gate, check that `git -C <worktree> rev-parse HEAD` equals the full head SHA "
+    "the handback names, where `<worktree>` is that handback's worktree path, since the pipeline gates "
+    "the worktree HEAD, and stop and report if they differ"
+)
 # The bounded re-gate loop (SKL-499 gate finding 1): one bounded re-verify, then the capped two-lens
 # escalation loop when a pipeline escalation condition holds, recorded as escalation-verification rows.
 GATE_READY_REVERIFY = (
@@ -293,6 +300,10 @@ def test_the_gate_ready_handback_is_classified_before_the_read_back_and_the_bloc
 
 def test_the_gate_ready_handback_launches_the_gate_on_the_named_head_and_runs_the_bounded_loop() -> None:
     body = section(SKILL.read_text(), STEP_2)
+    assert GATE_READY_HEAD_CHECK in body
+    assert body.index(GATE_READY_HEAD_CHECK) < body.index(GATE_READY_GATE), (
+        "the HEAD check must run before the gate is launched"
+    )
     assert GATE_READY_GATE in body
     assert GATE_READY_RELAUNCH in body
     assert GATE_READY_SEAT_STOP in body
