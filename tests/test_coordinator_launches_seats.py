@@ -124,10 +124,12 @@ ENGINEER_RUNS_NO_GATE = (
     "The senior engineer runs no pre-PR gate phase and no arbiter; the coordinator supplies the "
     "engineer with the gate's report for the head under review, as `engineering-workflow` step 4 states."
 )
-# The ledger recording and the return of valid findings, both on the coordinator.
+# The ledger recording and the return of valid findings, both on the coordinator. SKL-499 gate
+# finding 2: each gate records one `arbitration` entry per accepted arbitrate phase; the sweep and
+# hunt results are that round's inputs and get no rows of their own.
 COORDINATOR_RECORDS = (
-    "The coordinator records each pre-PR gate phase and arbiter result in the `## Arbitration ledger` "
-    "against the head under review"
+    "The coordinator records each gate's result in the `## Arbitration ledger` against the head under "
+    "review: one `arbitration` entry per accepted arbitrate phase"
 )
 FINDINGS_RETURN = (
     "returns valid gate findings to the senior engineer as fixes through the existing hand-back brief"

@@ -4916,8 +4916,11 @@ def test_step_2_has_the_coordinator_fill_the_identity_cells_from_the_seat_and_th
         "copying the `ARBITER-AGENT:` and `ARBITER-MODEL:` lines of the retained report",
         "the `VERIFIER:` line of the verifier's report",
         "never from the engineer's text",
-        "Record each pre-PR gate phase and arbiter result you launch in the same ledger against the head "
-        "under review",
+        # SKL-499 gate finding 2: one `arbitration` entry per accepted arbitrate phase; the sweep and
+        # hunt results are that round's inputs and get no rows of their own.
+        "For each gate you launch, record one `arbitration` entry per accepted arbitrate phase in the "
+        "same ledger against the head under review",
+        "the sweep and hunt results are that round's inputs and get no rows of their own",
     ):
         assert phrase in text, phrase
 
