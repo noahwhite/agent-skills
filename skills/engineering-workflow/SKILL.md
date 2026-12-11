@@ -119,6 +119,8 @@ Load the `adversarial-review-pipeline` skill and run it to completion on every r
 No fixes before its hunt phase.
 The re-gate base follows that skill's "Delta re-gate and reuse" section: the first gate of a story passes `--base origin/<integration branch> --story-base origin/<integration branch>`, a re-gate after a fix must pass `--delta --story-base origin/<integration branch>`, and when `--delta` exits 12 because no accepted run is an ancestor of HEAD (usually after a rebase onto a moved base) the re-gate must pass `--base origin/<integration branch> --story-base origin/<integration branch>`, a full review the script never falls back to by itself.
 
+When the caller supplies the gate's report for the head under review, that report is the gate's output and the engineer runs no gate phase.
+
 ### Escalation: the gated two-lens loop
 
 Escalate only when the pipeline cannot close the diff:
