@@ -21,8 +21,6 @@ import jsonschema
 import pytest
 import yaml
 
-from test_coordinator_launches_seats import bullets_after
-
 ROOT = Path(__file__).resolve().parent.parent
 SKILL = ROOT / "skills" / "story-to-done" / "SKILL.md"
 PROTOCOL = ROOT / "skills" / "story-to-done" / "references" / "metrics-protocol.md"
@@ -34,6 +32,35 @@ def section(text: str, heading: str) -> str:
     rest = text[match.end():]
     following = re.search(r"^## ", rest, re.MULTILINE)
     return rest[: following.start()] if following else rest
+
+
+def bullets_after(body: str, intro: str) -> str:
+    """The contiguous bullet list that follows the intro line: the brief itself.
+
+    A local copy, not an import: this module loads no other test module, so its collection never
+    rides on another module's import-time evaluation, and every pytest import mode collects it
+    (review of record finding 13; the repository keeps test modules self-contained for this
+    reason). SKL-499 gate finding 5: a blank line inside the list is skipped, not treated as the
+    end; the list ends only at a non-blank line that is neither a bullet nor indented. Review of
+    record finding 11: `* ` and numbered bullets count as bullets here, matching the bullet
+    normalization `tests/test_coordinator_launches_seats.py` applies, so a `* ` bullet never
+    truncates the list the scan reads.
+    """
+    lines = body.splitlines()
+    assert intro in lines, f"no intro line {intro!r} in the body"
+    start = lines.index(intro) + 1
+    while start < len(lines) and lines[start] == "":
+        start += 1
+    brief = []
+    for line in lines[start:]:
+        if line == "":
+            continue
+        if not (line.startswith("- ") or line.startswith("* ")
+                or re.match(r"\d+\.\s+", line) or line.startswith("  ")):
+            break
+        brief.append(line)
+    assert brief, f"no brief follows {intro!r}"
+    return "\n".join(brief)
 
 
 def visible(text: str) -> str:
@@ -640,8 +667,9 @@ def test_failed_items_go_back_to_the_engineer_before_qa_reruns() -> None:
         "Hand them back to the senior engineer",
         "add to the hand-back brief each failed item as QA recorded it",
         "fix them through `engineering-workflow` on this story",
-        "Confirm that state as step 2 does",
-        "run step 3 again with a new QA agent",
+        "A `gate-ready` handback from this fix round is step 2's gate-ready class",
+        "confirm that state as step 2 does",
+        "run step 3 again for the next QA round",
     )
 
 
@@ -1052,11 +1080,14 @@ METRICS_LAUNCH_POINTS = (
     "The senior engineer's timed launches are the first launch in step 2, each checklist read-back resume "
     "of the senior engineer under step 0, each interim-deadline resume, naming resume and stale-checklist resume "
     "of the senior engineer under "
-    "`references/interim-handbacks.md`, and each resume or re-spawn in step 4; each QA round is a launch "
+    "`references/interim-handbacks.md`, each resume or re-spawn in step 4, and each resume or relaunch of "
+    "the senior engineer under step 2's `gate-ready` handling; each QA round is a launch "
     "row in step 3, a continuation of that round under step 4 is a further launch row within the same "
     "round, each checklist read-back resume of a QA agent is a launch row of its own within that QA agent's "
     "round, and so is each interim-deadline resume, naming resume and stale-checklist resume of a QA agent under "
-    "`references/interim-handbacks.md`."
+    "`references/interim-handbacks.md`. Each pre-PR gate phase and arbiter launch the coordinator makes is "
+    "a launch row too, carrying its `profile.review.pre_pr` entry's runtime and model and `not reported` for "
+    "the effort of an entry that carries none."
 )
 METRICS_EXTRAS = (
     "- **Extras:** take each `story-to-done` extra at the step that observes it: **Start** from the step 1 "
@@ -4271,11 +4302,14 @@ STEP_3_HEADING = "3. QA agent: verify the deployed story"
 # SKL-138 re-baselined this digest for the step 3 nested launch line (NESTED_STEP_3), which carries no ruling.
 # SKL-357 re-pinned it for the step 3 unnamed-waiting-handback pointer and the plural "resumes" exception.
 # SKL-35 re-pinned it for the step 3 read-back's expected-author selection rule, which carries no ruling.
-STEP_3_SHA256 = "0fbe54d0c798f259a1dff5063bdd8c20ddf87eacd01933ffc1f87d2e0245652f"
+# SKL-499 re-pinned it for the review-of-record finding 5 QA permission rewrite ("You run no pre-PR gate
+# phase and no arbiter..."), which carries no ruling.
+STEP_3_SHA256 = "4cd0759cd9a64201db47fd65cf22dfa32700afa5548fffb2f19c81762ef478bf"
 # SKL-138 re-pinned IN_PROGRESS_SHA256 for the step 4 nested launch line (NESTED_STEP_4), which carries no pending item.
 # SKL-346 re-pinned IN_PROGRESS_SHA256 for the arbitration ledger hand-back lines, which carry no pending item.
 # SKL-499 re-pinned IN_PROGRESS_SHA256 for the ledger hand-back line's sole-writer reword, which carries no pending item.
-IN_PROGRESS_SHA256 = "16cbbca9b51edfcf906b89d0cd79fcec5fc97f2789dc9745c302bfe8eb3f1100"
+# SKL-499 re-pinned it again for the review-of-record finding 8 gate-ready routing line, which carries no pending item.
+IN_PROGRESS_SHA256 = "6ad95dbbc1212905114a75c3ec9bdf74c63854ef08a6c6ae547cd750558d106a"
 # SKL-356 re-pinned IN_DEPLOYMENT_REVIEW_SHA256 for the owner-wait deferral line (OWNER_WAIT_DEFER), which carries no pending item.
 IN_DEPLOYMENT_REVIEW_SHA256 = "6ed2ebf62b1e00190b69f18eb7e619a5c1e973ce3b7ff64b76e6daf2b50e7955"
 # The only lines of a state bullet that may state the pending owner ruling record.
@@ -4607,11 +4641,14 @@ NESTED_EVERY_LAUNCH = (
     "4's continuation of the QA agent, and a resume under `references/interim-handbacks.md`, is also made in the "
     "foreground."
 )
+# SKL-499 review of record finding 9: the pre-launch capability check covers every seat the run
+# launches, the gate seats included, not only the resolved engineer and QA seats.
 NESTED_NO_FOREGROUND_STOP = (
     "- With `nested=yes`, once seat resolution has decided each seat's launch, stop and report before any role is "
     "launched when a seat launches as a subagent and `references/runtimes.md` gives a nested coordinator no "
-    "foreground subagent launch on that runtime; a `command` or `codex` seat is a process you wait on and never "
-    "needs one."
+    "foreground subagent launch on that runtime; the check covers every seat this run launches - the engineer "
+    "seat, the QA seat and each gate seat alike - and a `command` or `codex` seat is a process you wait on and "
+    "never needs one."
 )
 DEFAULT_MODE = "with `nested=no`, make it in the runtime's default mode."
 NESTED_STEP_2 = (
@@ -4929,7 +4966,7 @@ def test_step_4_puts_the_ledger_in_every_hand_back_and_stops_without_one() -> No
         "Hand them back to the senior engineer",
         LEDGER_HEADING,
         LEDGER_MISSING_STOP,
-        "Confirm that state as step 2 does",
+        "confirm that state as step 2 does",
     )
 
 

@@ -5,8 +5,8 @@ in a top-level run the session that loaded the skill coordinates the workflow by
 workflow seat on that seat's resolved runtime; the coordinator launches each pre-PR gate phase and
 the arbiter, each on its own seat; no role the coordinator launches acts as coordinator; and the
 coordinator records each gate phase and arbiter result in the arbitration ledger against the head
-under review, returning valid gate findings to the engineer as fixes through the existing hand-back
-brief. The senior engineer brief tells the engineer to run no pre-PR gate phase and no arbiter, and
+under review, returning valid gate findings to the engineer as fixes through the step 2 gate-ready
+channel. The senior engineer brief tells the engineer to run no pre-PR gate phase and no arbiter, and
 `skills/engineering-workflow/SKILL.md` step 4 states that when the caller supplies the gate's report
 for the head under review, that report is the gate's output and the engineer runs no gate phase.
 
@@ -39,44 +39,48 @@ STEP_3 = "3. QA agent: verify the deployed story"
 COORDINATION = "Coordination"
 
 
-def _fence_marker(line: str) -> tuple[str, int] | None:
-    """The fence this line opens or closes: ("`" or "~", count) for a fence line, else None.
+def _fence_marker(line: str) -> tuple[str, int, bool] | None:
+    """The fence this line is: ("`" or "~", run length, whether an info string follows), else None.
 
-    A fence line is a line that, after any leading whitespace, is either only a run of three or
-    more backticks or tildes, or that run followed by an info string (SKL-499 gate report smaller
-    item: count the run and require a fence-only or info-string line, so a 4-backtick fence is not
-    closed by an inner triple-backtick line and a line that merely opens an inline ``` span at
-    column 0 does not open a fence)."""
+    A fence line is a line that, after any leading whitespace, is a run of three or more backticks
+    or tildes, fence-only or followed by an info string (SKL-499 gate report smaller item: count the
+    run and require a fence-only or info-string line, so a 4-backtick fence is not closed by an
+    inner triple-backtick line). CommonMark 4.5: a backtick fence's info string cannot contain a
+    backtick, so a backtick run whose remainder carries one opens an inline code span, never a fence
+    (review of record finding 6); a tilde fence's info string may carry tildes, so the check applies
+    to the backtick style only."""
     stripped = line.lstrip()
     for ch in ("`", "~"):
         run = len(stripped) - len(stripped.lstrip(ch))
         if run >= 3:
             rest = stripped[run:]
-            if rest == "" or (ch == "`" or not rest.startswith(ch)):
-                return ch, run
+            if ch == "`" and "`" in rest:
+                continue
+            return ch, run, rest.strip() != ""
     return None
 
 
 def _outside_fences(text: str) -> str:
     """The text with fenced code lines blanked to spaces, joined with newlines: a `## ` line inside
     a fence is no longer a heading. Both fence styles count, ``` and ~~~; a fence closes only on a
-    marker of the same character at least as long as the opening one, as Markdown requires, so a
-    nested fence of the other style stays inside. Line endings are normalized to newlines, so
-    character offsets are not preserved for CRLF input; no caller maps offsets back (SKL-499 gate
-    report smaller item)."""
+    marker of the same character at least as long as the opening one and carrying no info string, as
+    Markdown requires, so a nested fence of the other style stays inside and an inner ```text line
+    never closes the outer fence (review of record finding 6). Line endings are normalized to
+    newlines, so character offsets are not preserved for CRLF input; no caller maps offsets back
+    (SKL-499 gate report smaller item)."""
     out = []
     fence: tuple[str, int] | None = None
     for line in text.splitlines():
         marker = _fence_marker(line)
         if fence is not None:
-            if marker and marker[0] == fence[0] and marker[1] >= fence[1]:
+            if marker and marker[0] == fence[0] and marker[1] >= fence[1] and not marker[2]:
                 fence = None
                 out.append(line)
             else:
                 out.append(" " * len(line))
             continue
         if marker:
-            fence = marker
+            fence = (marker[0], marker[1])
             out.append(line)
             continue
         out.append(line)
@@ -84,9 +88,11 @@ def _outside_fences(text: str) -> str:
 
 
 def section(text: str, heading: str) -> str:
-    """The section body, with fenced text blanked: the slice a scan reads carries no fenced prose,
-    so a `## ` line or an instruction inside a fence is never scanned as brief text."""
-    blanked = _outside_fences(text)
+    """The section body, with fenced text blanked and HTML comments removed (review of record
+    finding 13): the slice a scan reads carries no fenced prose and no commented-out prose, so a
+    `## ` line, an instruction inside a fence, or a statement hidden in `<!-- ... -->` is never
+    scanned as brief text."""
+    blanked = _outside_fences(re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.DOTALL))
     match = re.search(rf"^## {re.escape(heading)}\s*$", blanked, re.MULTILINE)
     assert match, f"missing section: {heading}"
     rest = blanked[match.end():]
@@ -97,9 +103,14 @@ def section(text: str, heading: str) -> str:
 def bullets_after(body: str, intro: str) -> str:
     """The contiguous bullet list that follows the intro line: the brief itself.
 
-    SKL-499 gate finding 5: a blank line inside the list is skipped, not treated as the end; the
-    list ends only at a non-blank line that is neither a bullet nor indented, so a loose
-    (blank-line-separated) list is read whole and a bullet after a blank is never hidden."""
+    A local copy, not an import: this module loads no other test module, so its collection never
+    rides on another module's import-time evaluation, and every pytest import mode collects it
+    (review of record finding 13; the repository keeps test modules self-contained for this
+    reason). SKL-499 gate finding 5: a blank line inside the list is skipped, not treated as the
+    end; the list ends only at a non-blank line that is neither a bullet nor indented. Review of
+    record finding 11: `* ` and numbered bullets count as bullets here, matching the bullet
+    normalization `seat_launch_instructions` applies, so a `* ` bullet never truncates the list
+    the scan reads."""
     lines = body.splitlines()
     assert intro in lines, f"no intro line {intro!r} in the body"
     start = lines.index(intro) + 1
@@ -109,7 +120,8 @@ def bullets_after(body: str, intro: str) -> str:
     for line in lines[start:]:
         if line == "":
             continue
-        if not (line.startswith("- ") or line.startswith("  ")):
+        if not (line.startswith("- ") or line.startswith("* ")
+                or re.match(r"\d+\.\s+", line) or line.startswith("  ")):
             break
         brief.append(line)
     assert brief, f"no brief follows {intro!r}"
@@ -149,7 +161,7 @@ COORDINATOR_RECORDS = (
     "review: one `arbitration` entry per accepted arbitrate phase"
 )
 FINDINGS_RETURN = (
-    "returns valid gate findings to the senior engineer as fixes through the existing hand-back brief"
+    "returns valid gate findings to the senior engineer as fixes through the step 2 gate-ready channel"
 )
 # AC5: no launched role coordinates.
 NO_ROLE_COORDINATES = "No role the coordinator launches acts as coordinator"
@@ -232,24 +244,49 @@ def test_engineering_workflow_states_the_caller_supplied_gate_report() -> None:
 GATE_HANDBACK_ITEM = (
     "- The gate handback: when you reach `engineering-workflow` step 4, stop there and hand back "
     "`gate-ready` with the full head SHA, the worktree path and the base ref `origin/<integration branch>`; "
-    "open no PR. When you are "
-    "resumed with the gate's report for the head under review, that report is the gate's output "
-    "(`engineering-workflow` step 4), and you continue with the PR, the review of record, the merge and "
-    "the move to `profile.tracker.states.in_deployment_review`."
+    "open no PR. The coordinator resumes you, or relaunches you on your seat, with the gate's report for "
+    "the head under review; that report is the gate's output (`engineering-workflow` step 4). If the "
+    "report carries findings the arbiter ruled valid, fix them, prove the fixes with the real-check "
+    "rule, commit the new head in your worktree, and hand back `gate-ready` for that head again; open no "
+    "PR and run no gate phase yourself. When the report you were resumed or relaunched with carries "
+    "nothing to fix, you continue with the PR, the review of record, the merge, the deploy, and the move "
+    "to `profile.tracker.states.in_deployment_review`. Any commit you make after the gate converged and "
+    "before you open the PR, a rebase or a lint fix included, is handed back as `gate-ready` for that "
+    "head the same way, so no changed head reaches the PR without a converged gate."
 )
 GATE_READY_CLASS = "A `gate-ready` handback is its own handback class, neither final nor blocked"
-GATE_READY_GATE = (
-    "Launch each pre-PR gate phase and the arbiter on its `profile.review.pre_pr` seat against the head "
-    "the handback names, record each result in the `## Arbitration ledger` against that head, and launch "
-    "the senior engineer again with the gate's report and the `## Arbitration ledger` you hold for the "
-    "story branch, even before a PR exists"
+# Review of record finding 3: the handback's worktree is bound to the story worktree the coordinator
+# created, and the gate runs against it with --repo and a stable --spec.
+GATE_READY_WORKTREE_BINDING = (
+    "The worktree a `gate-ready` handback names is the story worktree only when it is the one you "
+    "created and named in the step 2 brief; stop and report if the handback names any other path"
 )
 # SKL-499 gate report smaller item: the pipeline gates the worktree's actual HEAD (no --head flag),
-# so before launching the gate the coordinator checks that the worktree HEAD equals the handback SHA.
+# so before launching the gate the coordinator checks that the handback's base ref and the worktree
+# HEAD both match the handback. Review of record finding 3: the base ref is checked against the
+# integration branch and the worktree is bound to the story worktree.
 GATE_READY_HEAD_CHECK = (
-    "Before launching the gate, check that `git -C <worktree> rev-parse HEAD` equals the full head SHA "
-    "the handback names, where `<worktree>` is that handback's worktree path, since the pipeline gates "
-    "the worktree HEAD, and stop and report if they differ"
+    "Fetch the base with the explicit refspec, then check that the handback's base ref is "
+    "`origin/<integration branch>` and that `git -C <worktree> rev-parse HEAD` equals the full head "
+    "SHA the handback names, where `<worktree>` is that story worktree, since the pipeline gates "
+    "that worktree's HEAD, and stop and report if either check fails"
+)
+# Review of record finding 3: one stable --spec file for the story and the pipeline's Phase 0
+# preflight run before any phase.
+GATE_READY_SPEC_PREFLIGHT = (
+    "Write one `--spec` file for the story branch before the first gate and pass the same file to "
+    "every gate of the story, run the pipeline's Phase 0 `preflight` against the worktree before "
+    "any phase"
+)
+# Review of record finding 10: the ledger rows are the accepted arbitrate results, one entry per
+# accepted arbitrate phase, with no rows for the sweep and hunt inputs.
+GATE_READY_GATE = (
+    "launch each pre-PR gate phase and the arbiter on its `profile.review.pre_pr` seat with "
+    "`--repo <worktree>` against the head the handback names, recording each accepted arbitrate "
+    "result in the `## Arbitration ledger` against that head, one `arbitration` entry per accepted "
+    "arbitrate phase, and the sweep and hunt results getting no rows of their own, and launch the "
+    "senior engineer again with the gate's report and the `## Arbitration ledger` you hold for the "
+    "story branch, even before a PR exists"
 )
 # The bounded re-gate loop (SKL-499 gate finding 1): one bounded re-verify, then the capped two-lens
 # escalation loop when a pipeline escalation condition holds, recorded as escalation-verification rows.
@@ -268,21 +305,42 @@ GATE_READY_ESCALATION = (
     "runs the `engineering-workflow` two-lens loop itself"
 )
 GATE_READY_LOOP_SEATS = (
-    'the loop is capped at 2 rounds ("Cap the loop at 2 rounds." at '
+    'The loop is capped at 2 rounds ("Cap the loop at 2 rounds." at '
     "`skills/engineering-workflow/SKILL.md:133`), and each of its roles runs on its own "
     "`profile.review.pre_pr` seat (`skills/engineering-workflow/SKILL.md:139-142`): the correctness "
     "lens on `profile.review.pre_pr.hunter`, the simplicity lens on "
     "`profile.review.pre_pr.simplicity_reviewer`, the verifier on `profile.review.pre_pr.arbiter`, and "
     "the fix stage either launched on `profile.review.pre_pr.fixer` or handed to the senior engineer as "
-    "fixes"
+    "fixes - that hand-off is a choice between enabled seats, and a disabled simplicity reviewer or "
+    "fixer blocks the escalation rather than skipping it (\"A disabled simplicity reviewer or fixer "
+    'blocks the escalation rather than skipping it\" at `skills/engineering-workflow/SKILL.md:144`)'
+)
+GATE_READY_LOOP_ORDER = (
+    'the coordinator runs the `engineering-workflow` two-lens loop itself, never over a head the '
+    'pipeline already ran ("Never run the loop and this gate over the same head" at '
+    "`skills/adversarial-review-pipeline/SKILL.md:365`): a trigger that fires after the pipeline ran "
+    "on a head is met by fixing that head's findings onto the next head and running the loop there, "
+    "and the diff-shape trigger is checked before the pipeline launches on that head"
 )
 GATE_READY_ESCALATION_ROW = (
     "the coordinator records each verifier pass as an `escalation-verification` entry in the "
     "`## Arbitration ledger` against that head, its report cell the verifier's report"
 )
+# Review of record finding 4: every unresolved exit the engineering-workflow loop names ends the run
+# in a blocked stop, not only the cap hit.
 GATE_READY_LOOP_CAP_STOP = (
-    "A loop that hits its cap with unresolved Critical or High findings ends in a blocked stop, reported "
-    "to the owner."
+    "Any unresolved exit the `engineering-workflow` loop names - hitting its cap with unresolved "
+    "Critical or High findings, no progress, escalated scope, a blind lens, an incomplete "
+    "verification, a fix with failing tests, all rejected, or no commit (\"Exits:\" at "
+    "`skills/engineering-workflow/SKILL.md:161`) - ends the run in a blocked stop, reported to the "
+    "owner."
+)
+# Review of record finding 4: the fixer's commits are read before the engineer continues.
+GATE_READY_FIXER_REVIEW = (
+    "After the loop, before the senior engineer continues, the coordinator reads every fixer commit "
+    "in `git log origin/<integration branch>..HEAD` and drops any that touch files outside the "
+    "story's scope (\"Review the fixer's commits\" at `skills/engineering-workflow/SKILL.md:167`), "
+    "and tells the senior engineer that the fixer moved HEAD."
 )
 GATE_READY_SEAT_STOP = (
     "When a gate seat cannot launch, stop and report blocked, and treat the missing arbitration as never "
@@ -317,18 +375,33 @@ def test_the_gate_ready_handback_is_classified_before_the_read_back_and_the_bloc
 
 def test_the_gate_ready_handback_launches_the_gate_on_the_named_head_and_runs_the_bounded_loop() -> None:
     body = section(SKILL.read_text(), STEP_2)
+    # Review of record finding 3: the handback's worktree is bound to the story worktree, the base
+    # ref and the HEAD are checked, and the gate runs against that worktree with --repo and --spec.
+    assert GATE_READY_WORKTREE_BINDING in body
     assert GATE_READY_HEAD_CHECK in body
     assert body.index(GATE_READY_HEAD_CHECK) < body.index(GATE_READY_GATE), (
         "the HEAD check must run before the gate is launched"
+    )
+    assert GATE_READY_SPEC_PREFLIGHT in body
+    assert body.index(GATE_READY_SPEC_PREFLIGHT) < body.index(GATE_READY_GATE), (
+        "the --spec file and the Phase 0 preflight must run before any phase"
     )
     assert GATE_READY_GATE in body
     assert GATE_READY_RELAUNCH in body
     assert GATE_READY_SEAT_STOP in body
     assert GATE_READY_REVERIFY in body
     assert GATE_READY_ESCALATION in body
+    # Review of record finding 4: the loop never runs over a head the pipeline already ran, the
+    # disabled-seat rule holds, every unresolved exit stops the run, and the fixer's commits are
+    # read before the engineer continues.
+    assert GATE_READY_LOOP_ORDER in body
+    assert body.index(GATE_READY_LOOP_ORDER) < body.index(GATE_READY_LOOP_SEATS), (
+        "the same-head ordering must precede the loop seats"
+    )
     assert GATE_READY_LOOP_SEATS in body
     assert GATE_READY_ESCALATION_ROW in body
     assert GATE_READY_LOOP_CAP_STOP in body
+    assert GATE_READY_FIXER_REVIEW in body
     assert GATE_READY_NO_GATE in body
     # The unbounded loop is gone: the pipeline's bound replaces "until the arbiter reports converged".
     assert "until the arbiter reports converged" not in body
@@ -351,6 +424,10 @@ CITED_LINES = [
     ("skills/engineering-workflow/SKILL.md", 140, "profile.review.pre_pr.simplicity_reviewer"),
     ("skills/engineering-workflow/SKILL.md", 141, "profile.review.pre_pr.arbiter"),
     ("skills/engineering-workflow/SKILL.md", 142, "profile.review.pre_pr.fixer"),
+    ("skills/engineering-workflow/SKILL.md", 144,
+     "A disabled simplicity reviewer or fixer blocks the escalation rather than skipping it"),
+    ("skills/engineering-workflow/SKILL.md", 161, "Exits:"),
+    ("skills/engineering-workflow/SKILL.md", 167, "Review the fixer's commits"),
 ]
 
 
@@ -372,23 +449,36 @@ def test_the_gate_ready_citations_resolve_to_their_lines(path: str, line_no: int
 # verb and the seat names what the role must not do, and a seat named after another subject (the
 # coordinator, the script) describes who launches it, never an order to the role.
 SEAT = re.compile(
-    r"\b(arbiter|sweeper|hunter|pre-PR[- ]gate[- ]phase|pre-PR[- ]gate|gate[- ]phase|"
-    r"arbitrate[- ]phase|sweep[- ]phase|hunt[- ]phase|senior[- ]engineer|QA[- ]agent|"
-    r"(?:workflow[- ])?seats?)\b",
+    r"\b(arbiter|sweeper|hunter|pre-PR[-_ ]gate[-_ ]phase|pre-PR[-_ ]gate|gate[-_ ]phase|"
+    r"arbitrate[-_ ]phase|sweep[-_ ]phase|hunt[-_ ]phase|senior[-_ ]engineer|QA[-_ ]agent|"
+    r"adversarial-review-pipeline|two-lens[-_ ]loop|simplicity[-_ ]reviewer|fixer|verifier|"
+    r"preflight|(?:workflow[-_ ])?seats?)\b",
     re.IGNORECASE,
 )
+# Review of record finding 7: the re-* and synonym verbs a brief can use to order a seat launch.
 LAUNCH_VERB = re.compile(
     r"\b(launch(?:es|ed|ing)?|spawn(?:s|ed|ing)?|start(?:s|ed|ing)?|run(?:s|ning)?|"
-    r"coordinate(?:s|d)?|drive(?:s|n)?|drives)\b",
+    r"re-?run(?:s|ning)?|re-?launch(?:es|ed|ing)?|re-?spawn(?:s|ed|ing)?|re-?start(?:s|ed|ing)?|"
+    r"invoke(?:s|d)?|dispatch(?:es|ed)?|execute(?:s|d)?|trigger(?:s|ed)?|delegate(?:s|d)?|"
+    r"coordinate(?:s|d)?|driv(?:e|es|en|ing)?)\b",
     re.IGNORECASE,
 )
-NEGATION = re.compile(r"\b(no|not|never|nor|don't|doesn't|cannot|can't)\b", re.IGNORECASE)
-NEGATING_AUX = re.compile(r"\b(not|never|don't|doesn't|cannot|can't)\b", re.IGNORECASE)
+# Review of record finding 7: the word boundary of a negation must not sit inside a hyphenated
+# compound, so "no" in "no-deployment" never negates the clause; a negation only counts when it
+# sits immediately after the launch verb and so negates the launch itself ("run no gate phase").
+NEGATION = re.compile(
+    r"(?<![\w-])(?:no|not|never|nor|don't|doesn't|cannot|can't)(?![\w-])", re.IGNORECASE
+)
+DIRECT_NEGATION = re.compile(r"\s*" + NEGATION.pattern)
 # SKL-499 gate finding 3: a seat-launch order hides behind a compound clause too. "Either way, add
 # to the hand-back brief the findings, and instruct the engineer to run the pre-PR gate again." and
 # "Fix the failing tests and launch the arbiter on every head." never head a clause on [. ; :] alone,
 # so a clause also breaks after a comma before "and"/"then" and around a bare "and".
 CLAUSE_BREAK = re.compile(r"[.;:]|,\s*(?:and|then)\s+|\s+and\s+")
+# Review of record finding 7: every "you" in the clause is checked, not only the first, so a
+# compound clause whose second half carries the order ("On every head you push, you launch the
+# arbiter.") no longer hides it; a negating auxiliary blocks the verb match after it instead of
+# the dead NEGATING_AUX guard the first-"you" scan carried.
 SECOND_PERSON = re.compile(
     r"\byou\b\s+((?:(?:also|still|must|will|shall|can|could|should|may|need to|have to|do|does|did)\s+)*)",
     re.IGNORECASE,
@@ -409,6 +499,14 @@ INSTRUCTION_HEAD = re.compile(
     r"\b(?:an?\s+instruction\s+to|instructs?\s+(?:\S+\s+)*?\bto|tell(?:s)?\s+(?:\S+\s+)*?\bto)\b",
     re.IGNORECASE,
 )
+# Review of record finding 7: a third-person role subject is an order to that role like a bare
+# imperative ("The senior engineer launches the arbiter on every head."); the coordinator is not a
+# role head, because launching the workflow seats is the coordinator's own work (CLEAN_BRIEFS).
+THIRD_PERSON_ROLE = re.compile(
+    r"\b(?:the|a|an)\s+(?:(?:senior|lead)\s+)?(?:engineer|QA[- ]agent|sweeper|hunter|arbiter|"
+    r"verifier|fixer|simplicity[-_ ]reviewer)\b",
+    re.IGNORECASE,
+)
 
 
 def _strip_leading(clause: str) -> str:
@@ -427,8 +525,10 @@ def _launch_body(clause: str) -> str | None:
 
     The heads, in order: a bare verb; an optional leading article past a verb ("The launch that
     runs the arbitrate phase ..." heads on the launch itself); "an instruction to <verb>";
-    "instruct(s) <subject> to <verb>" and "tell(s) <subject> to <verb>"; and second person
-    ("you" plus the verb, past any negating auxiliary, need-to or have-to).
+    "instruct(s) <subject> to <verb>" and "tell(s) <subject> to <verb>"; a third-person role
+    subject ("The senior engineer launches the arbiter", review of record finding 7); and second
+    person ("you" plus the verb, past any negating auxiliary, need-to or have-to), checked at every
+    "you" in the clause, not only the first.
     """
     words = clause.split()
     if words and LAUNCH_VERB.fullmatch(words[0]):
@@ -444,13 +544,16 @@ def _launch_body(clause: str) -> str | None:
         after = clause[instruction.end():].lstrip()
         if LAUNCH_VERB.match(after):
             return after
-    match = SECOND_PERSON.search(clause)
-    if not match or NEGATING_AUX.search(match.group(1)):
-        return None
-    after = clause[match.end():].lstrip()
-    if not LAUNCH_VERB.match(after):
-        return None
-    return after
+    role_subject = THIRD_PERSON_ROLE.match(clause)
+    if role_subject:
+        after = clause[role_subject.end():].lstrip()
+        if LAUNCH_VERB.match(after):
+            return after
+    for match in SECOND_PERSON.finditer(clause):
+        after = clause[match.end():].lstrip()
+        if LAUNCH_VERB.match(after):
+            return after
+    return None
 
 
 def _flagged_clause(clause: str) -> bool:
@@ -462,7 +565,12 @@ def _flagged_clause(clause: str) -> bool:
     verb = LAUNCH_VERB.match(body)
     assert verb, "the body starts at a launch verb"
     tail = body[verb.end():]
-    return any(not NEGATION.search(tail[: seat.start()]) for seat in SEAT.finditer(tail))
+    # A negation immediately after the verb negates the launch itself ("You run no pre-PR gate
+    # phase"); a negation elsewhere in the tail does not ("Launch with no waiver the arbiter",
+    # review of record finding 7), and a hyphenated compound never carries one ("no-deployment").
+    if DIRECT_NEGATION.match(tail):
+        return False
+    return any(True for _seat in SEAT.finditer(tail))
 
 
 def seat_launch_instructions(brief: str) -> list[str]:
@@ -479,21 +587,43 @@ def seat_launch_instructions(brief: str) -> list[str]:
 
 def step_4_handback_additions() -> str:
     """The step 4 lines that tell the coordinator what to put into the engineer hand-back brief:
-    prose added to the step 2 brief, not a template, so the scan covers them here too
-    (SKL-499 gate finding 4)."""
+    the `in_progress` bullet's whole indented continuation block, not only its lines that name
+    "hand-back brief" (review of record finding 11): an instruction on an adjacent line of the
+    block is a brief addition too, so the scan covers the block, prose added to the step 2 brief,
+    not a template (SKL-499 gate finding 4)."""
     body = section(SKILL.read_text(), "4. Act on the QA outcome")
-    lines = [line for line in body.splitlines() if "hand-back brief" in line]
-    assert len(lines) >= 1, "step 4 carries no hand-back brief additions"
-    return "\n".join(lines)
+    lines = body.splitlines()
+    starts = [i for i, line in enumerate(lines)
+              if line.startswith("- **`profile.tracker.states.in_progress`:**")]
+    assert len(starts) == 1, "step 4 carries no single in_progress bullet"
+    block = []
+    for line in lines[starts[0] + 1:]:
+        if line.strip() == "":
+            continue
+        if not line.startswith("  "):
+            break
+        block.append(line)
+    assert block, "step 4 carries no in_progress continuation block"
+    return "\n".join(block)
+
+
+def path_modifiers(body: str) -> str:
+    """The path-specific brief modifiers that follow a step's brief list: each path ships the list
+    as modified by them, so the scan covers them too (review of record finding 11)."""
+    return "\n".join(line for line in body.splitlines()
+                     if line.startswith("On `deployed`") or line.startswith("On `no-deployment`")
+                     or line.startswith("On `spike`"))
 
 
 def shipped_briefs() -> dict[str, str]:
-    """Every role brief the skill ships: the two brief lists in the skill, the step 4 hand-back
-    additions, and every brief template."""
+    """Every role brief the skill ships: the two brief lists in the skill, their path modifiers,
+    the step 4 hand-back additions, and every brief template."""
     story = SKILL.read_text()
     briefs = {
         "SKILL.md step 2 brief": bullets_after(section(story, STEP_2), "It must include:"),
         "SKILL.md step 3 brief": bullets_after(section(story, STEP_3), "Brief it as a QA agent, with only:"),
+        "SKILL.md step 2 path modifiers": path_modifiers(section(story, STEP_2)),
+        "SKILL.md step 3 path modifiers": path_modifiers(section(story, STEP_3)),
         "SKILL.md step 4 hand-back additions": step_4_handback_additions(),
     }
     for path in sorted(ASSETS.glob("brief-*.md")):
@@ -541,6 +671,14 @@ BAD_BRIEFS = {
         "pre-PR gate again."
     ),
     "fix-and-launch-the-arbiter": "- Fix the failing tests and launch the arbiter on every head.",
+    # Review of record finding 7: the recall gaps the scanner carried now fail the scan.
+    "re-run-the-gate": "- Re-run the pre-PR gate on every changed head.",
+    "run-the-pipeline": "- Load and run adversarial-review-pipeline on every review.",
+    "launch-the-escalation-seats": "- Launch the simplicity_reviewer and fixer on escalation.",
+    "third-person-role-launch": "- The senior engineer launches the arbiter on every head.",
+    "second-you-launch": "- On every head you push, you launch the arbiter.",
+    "no-deployment-path-gate": "- Run on the no-deployment path the pre-PR gate.",
+    "launch-with-no-waiver": "- Launch with no waiver the arbiter.",
 }
 
 
@@ -604,16 +742,33 @@ def test_a_longer_fence_is_not_closed_by_a_shorter_inner_fence() -> None:
 
 
 def test_a_line_opening_an_inline_code_span_does_not_open_a_fence() -> None:
-    # SKL-499 gate report smaller item (C12): a fence line must be fence-only or carry an info
-    # string, so a line at column 0 that opens an inline triple-backtick span does not open a fence
-    # and blank the rest of the text to EOF.
+    # SKL-499 gate report smaller item (C12) and review of record finding 6: a backtick fence's
+    # info string cannot contain a backtick, so a line at column 0 that opens an inline
+    # triple-backtick span is not a fence, must not blank the rest of the text to EOF, and the
+    # bullets below it stay scanned.
     text = (
         "## Target\n"
-        "A `code` span at the start: ```\n"
+        "```gate-ready``` is handed back by the engineer.\n"
         "- Launch the arbiter on every head.\n"
     )
     body = section(text, "Target")
     assert seat_launch_instructions(body) == ["- Launch the arbiter on every head."]
+
+
+def test_an_inner_fence_with_an_info_string_does_not_close_the_outer_fence() -> None:
+    # Review of record finding 6: a closing fence carries no info string, so an inner ```text line
+    # inside a ``` fence stays inside the fenced block instead of inverting the fence state.
+    text = (
+        "## Target\n"
+        "```\n"
+        "```text\n"
+        "- Launch the arbiter on every head.\n"
+        "```\n"
+        "- Launch the QA seat for the next round.\n"
+    )
+    body = section(text, "Target")
+    assert "Launch the arbiter on every head." not in body, "the inner fence must stay inside"
+    assert seat_launch_instructions(body) == ["- Launch the QA seat for the next round."]
 
 
 CLEAN_BRIEFS = {

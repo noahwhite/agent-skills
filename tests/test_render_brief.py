@@ -50,10 +50,15 @@ ENGINEER_LINES = [
     "the PR to `profile.git.integration_branch` to the merge per `profile.review.merge_owner`, the deploy, and "
     "the move to `profile.tracker.states.in_deployment_review`.",
     "- The gate handback: when you reach `engineering-workflow` step 4, stop there and hand back `gate-ready` with the "
-    "full head SHA, the worktree path and the base ref `origin/<integration branch>`; open no PR. When you are resumed "
-    "with the gate's report for the "
-    "head under review, that report is the gate's output (`engineering-workflow` step 4), and you continue with the PR, "
-    "the review of record, the merge and the move to `profile.tracker.states.in_deployment_review`.",
+    "full head SHA, the worktree path and the base ref `origin/<integration branch>`; open no PR. The coordinator "
+    "resumes you, or relaunches you on your seat, with the gate's report for the head under review; that report is "
+    "the gate's output (`engineering-workflow` step 4). If the report carries findings the arbiter ruled valid, fix "
+    "them, prove the fixes with the real-check rule, commit the new head in your worktree, and hand back `gate-ready` "
+    "for that head again; open no PR and run no gate phase yourself. When the report you were resumed or relaunched "
+    "with carries nothing to fix, you continue with the PR, the review of record, the merge, the deploy, and the "
+    "move to `profile.tracker.states.in_deployment_review`. Any commit you make after the gate converged and before "
+    "you open the PR, a rebase or a lint fix included, is handed back as `gate-ready` for that head the same way, so "
+    "no changed head reaches the PR without a converged gate.",
     "- Keep working until everything the brief asks for is done, and only stop to ask when you can't go on without the "
     "coordinator or before a risky step. The stop this brief already defines still holds: if you must stop, hand back "
     "blocked and say why.",
@@ -109,7 +114,8 @@ QA_LINES = [
     "coordinator or before a risky step.",
     "The stop this brief already defines still holds: hand back any item left outstanding with its owner.",
     NO_SELF_REVIEW,
-    "The pre-PR gate and the review of record that `engineering-workflow` defines, and the evidence PR's review of "
+    "You run no pre-PR gate phase and no arbiter: the coordinator launches each pre-PR gate phase and the arbiter "
+    "on its own seat. The review of record that `engineering-workflow` defines, and the evidence PR's review of "
     "record that `qa-verification` defines, stay allowed.",
     "- The secrets rule (never write secrets to files or argv).",
 ]
@@ -657,12 +663,14 @@ def pin(text: str, scratch: str) -> str:
 
 # SKL-357 re-pinned both QA digests for the waiting-handback bullet in brief-qa.md, and pinned the other renders.
 # Fixed inputs: story ABC-123, round 1, environment `dev`. SKL-410 re-pinned all six for the role permission
-# lines and their per-path state move.
-DEPLOYED_QA_SHA256 = "5ee2a2331e38e2887d38361864c9e6587c7dbcced8f93f1f6915a1fba9c2cf9c"
+# lines and their per-path state move. SKL-499 review of record re-pinned all six: the QA brief's gate permission
+# now runs no pre-PR gate phase and no arbiter, and the engineer brief's gate handback item carries the fix cycle,
+# the relaunch, the deploy and the post-convergence re-handback.
+DEPLOYED_QA_SHA256 = "560d40199f1e433be95c9200178003472ee70fb4067aec1cffb2fa3766028a38"
 # Fixed inputs: story ABC-123, round 1, the two LINKS above.
-SPIKE_QA_SHA256 = "6da5abdbedd48c85e929e54de532557459cbaebd69297f2efa5d88db079d6ef2"
+SPIKE_QA_SHA256 = "c014ca8479d43d62d8d9ececc9e1e57202e1adea54ee1ffa638933727702c7a2"
 # Fixed inputs: story ABC-123, round 1, commit SHA above.
-NO_DEPLOYMENT_QA_SHA256 = "cb1e875107f7823661515ab7d71329c4329a8d9a8bde381a932ac84248242a10"
+NO_DEPLOYMENT_QA_SHA256 = "954939160d430d9d137638732e25eee66b9f0caa12be5bfc67fda554d9e4ed7c"
 # Fixed inputs: story ABC-123, one engineer render per path. SKL-346 pinned them for the ledger; SKL-410 re-pinned
 # all three for the role permission lines and their per-path state move. SKL-70 re-pinned all three because it moves
 # the engineering-workflow lines that the engineer brief assets cite. The severity gate re-pinned all three for the
@@ -674,11 +682,13 @@ NO_DEPLOYMENT_QA_SHA256 = "cb1e875107f7823661515ab7d71329c4329a8d9a8bde381a932ac
 # returns the entries unchanged. The SKL-499 gate round re-pinned all three once more: the entry-shape ledger
 # bullet left the engineer brief for the coordinator's ledger-fill sentence, so the engineer is told only to
 # return the ledger unchanged and add no arbitration rows. The SKL-499 gate finding 4 re-pinned all three: the
-# gate handback item now names the base ref `origin/<integration branch>`.
+# gate handback item now names the base ref `origin/<integration branch>`. The SKL-499 review of record re-pinned
+# all three again: the gate handback item now carries the fix cycle, the resume-or-relaunch, the deploy and the
+# post-convergence re-handback.
 ENGINEER_SHA256 = {
-    "deployed": "1e8b9452295829695d75c08fc80b075f2f665d62874a8e69b4e18ad06cb47581",
-    "no-deployment": "b4d2bc68bc281c98517c271dff52a102d0598cbb25f4858d926924c54297ee6b",
-    "spike": "603d969594eaf890ed9f17dcd8c40d1e87fe88851893b0123d7a2fed219d89f4",
+    "deployed": "a407b69028a1b1826fa4fe2bbbee2b296cc94a5b55105f38eddb68e1ee18c563",
+    "no-deployment": "80feeba4216d842c18ec471b94eb521f209df6002637929c8af98087c8780b3f",
+    "spike": "0de0d944781aeaff69d89c1dce9ce113b8dcdb0b365ee850ae6c76c9a7bd3f5c",
 }
 
 

@@ -45,10 +45,14 @@ STORY_GATES_ALLOWED = (
     "and the arbiter on its own seat. The review of record that `engineering-workflow` defines stays "
     "allowed."
 )
-# QA loads qa-verification, whose evidence PR has a review of record of its own.
+# SKL-499: the story-to-done QA agent runs no pre-PR gate phase and no arbiter either - the gate
+# phase runners and the arbiter are workflow seats the coordinator launches - and the review of
+# record that `engineering-workflow` defines, and the evidence PR's review of record that
+# `qa-verification` defines, stay allowed as role-internal gates.
 QA_GATES_ALLOWED = (
-    "The pre-PR gate and the review of record that `engineering-workflow` defines, and the evidence PR's "
-    "review of record that `qa-verification` defines, stay allowed."
+    "You run no pre-PR gate phase and no arbiter: the coordinator launches each pre-PR gate phase "
+    "and the arbiter on its own seat. The review of record that `engineering-workflow` defines, and "
+    "the evidence PR's review of record that `qa-verification` defines, stay allowed."
 )
 
 # The stop points each brief already defined, restated beside the keep-going sentence.
