@@ -63,7 +63,8 @@ def _fence_marker(line: str) -> tuple[str, int, bool] | None:
 # Consume a whole code span with matching backtick runs before looking for a comment opener.
 INLINE_CODE_OR_COMMENT = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--", re.DOTALL)
 HEADING = re.compile(r"^\s*#{1,6}(?:\s|$)")
-LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+# Only an ordered list starting at 1 can interrupt a paragraph.
+LIST_INTERRUPT = re.compile(r"^\s*(?:[-*+]|1[.)])\s+")
 
 
 def _join_around_comment(prefix: str, rest: str, *, multiline: bool) -> str:
@@ -117,7 +118,7 @@ def _outside_fences(text: str) -> str:
         block = [line]
         if "`" in line[cursor:] and not HEADING.match(line):
             while i < len(lines) and lines[i].strip():
-                if _fence_marker(lines[i]) or HEADING.match(lines[i]) or LIST_ITEM.match(lines[i]):
+                if _fence_marker(lines[i]) or HEADING.match(lines[i]) or LIST_INTERRUPT.match(lines[i]):
                     break
                 block.append(lines[i])
                 i += 1
@@ -985,6 +986,12 @@ def test_a_multiline_code_span_keeps_comment_openers_literal(span: str) -> None:
     body = section(f"## Target\nUse {span} here.\n{instruction}", "Target")
     assert body == f"\nUse {span} here.\n{instruction}"
     assert seat_launch_instructions(body) == [instruction]
+
+
+@pytest.mark.parametrize("marker", ["2.", "2)"])
+def test_an_ordered_marker_above_one_does_not_interrupt_a_code_span(marker: str) -> None:
+    text = f"## Target\nUse `step\n{marker} <!--` here.\n- Launch the arbiter.\n"
+    assert seat_launch_instructions(section(text, "Target")) == ["- Launch the arbiter."]
 
 
 @pytest.mark.parametrize(
