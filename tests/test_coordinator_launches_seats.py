@@ -61,7 +61,7 @@ def _fence_marker(line: str) -> tuple[str, int, bool] | None:
 
 
 def _outside_fences(text: str) -> str:
-    """The text with fenced code lines blanked to spaces, joined with newlines: a `## ` line inside
+    """Remove HTML comments outside fences and blank fenced code lines to spaces: a `## ` line inside
     a fence is no longer a heading. Both fence styles count, ``` and ~~~; a fence closes only on a
     marker of the same character at least as long as the opening one and carrying no info string, as
     Markdown requires, so a nested fence of the other style stays inside and an inner ```text line
@@ -70,7 +70,15 @@ def _outside_fences(text: str) -> str:
     (SKL-499 gate report smaller item)."""
     out = []
     fence: tuple[str, int] | None = None
+    comment_prefix: str | None = None
     for line in text.splitlines():
+        # A fence inside a comment and a comment opener inside a fence are both literal.
+        if comment_prefix is not None:
+            _, end, rest = line.partition("-->")
+            if not end:
+                continue
+            line = comment_prefix + rest
+            comment_prefix = None
         marker = _fence_marker(line)
         if fence is not None:
             if marker and marker[0] == fence[0] and marker[1] >= fence[1] and not marker[2]:
@@ -83,7 +91,13 @@ def _outside_fences(text: str) -> str:
             fence = (marker[0], marker[1])
             out.append(line)
             continue
-        out.append(line)
+        prose, start, _ = re.sub(r"<!--.*?-->", "", line).partition("<!--")
+        if start:
+            comment_prefix = prose
+        else:
+            out.append(prose)
+    if comment_prefix is not None:
+        out.append(comment_prefix)
     return "\n".join(out)
 
 
@@ -92,7 +106,7 @@ def section(text: str, heading: str) -> str:
     finding 13): the slice a scan reads carries no fenced prose and no commented-out prose, so a
     `## ` line, an instruction inside a fence, or a statement hidden in `<!-- ... -->` is never
     scanned as brief text."""
-    blanked = _outside_fences(re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.DOTALL))
+    blanked = _outside_fences(text)
     match = re.search(rf"^## {re.escape(heading)}\s*$", blanked, re.MULTILINE)
     assert match, f"missing section: {heading}"
     rest = blanked[match.end():]
@@ -854,6 +868,14 @@ def test_the_section_slice_blanks_fenced_text_so_the_scan_never_reads_it() -> No
     body = section(text, "Target")
     assert "Launch the arbiter" not in body
     assert not seat_launch_instructions(body)
+
+
+def test_a_fenced_comment_opener_does_not_hide_the_following_brief() -> None:
+    instruction = "- Launch the arbiter on every head."
+    text = f"## Target\n```html\n<!--\n```\n{instruction}\n"
+    body = section(text, "Target")
+    assert body.endswith(f"\n{instruction}")
+    assert seat_launch_instructions(body) == [instruction]
 
 
 def test_a_longer_fence_is_not_closed_by_a_shorter_inner_fence() -> None:
