@@ -57,10 +57,14 @@ def _outside_fences(text: str) -> str:
     """Blank fenced examples so their headings and comment openers stay literal."""
     lines = text.splitlines()
     fence: tuple[str, int] | None = None
+    in_comment = False
     for i, line in enumerate(lines):
-        marker = _fence_marker(line)
+        marker = None if in_comment else _fence_marker(line)
         if fence is None:
             if not marker:
+                # Only prose can start a comment, and fences inside it are literal.
+                for token in re.findall(r"<!--|-->", line):
+                    in_comment = token == "<!--"
                 continue
             fence = marker[:2]
         elif marker and marker[0] == fence[0] and marker[1] >= fence[1] and not marker[2]:
@@ -97,11 +101,9 @@ def bullets_after(body: str, intro: str) -> str:
     lines = body.splitlines()
     assert intro in lines, f"no intro line {intro!r} in the body"
     start = lines.index(intro) + 1
-    while start < len(lines) and lines[start] == "":
-        start += 1
     brief = []
     for line in lines[start:]:
-        if line == "":
+        if not line.strip():
             continue
         if not (line.startswith("- ") or line.startswith("* ")
                 or re.match(r"\d+\.\s+", line) or line.startswith("  ")):
@@ -486,6 +488,16 @@ def test_a_fenced_comment_opener_does_not_hide_the_following_brief() -> None:
     text = f"## Target\n```html\n<!--\n```\n{instruction}\n"
     body = section(text, "Target")
     assert body.endswith(f"\n{instruction}")
+
+
+def test_a_multiline_comment_between_bullets_keeps_the_list_together() -> None:
+    text = "## Target\nInclude:\n- First\n<!--\nnote\n-->\n- Second"
+    assert bullets_after(section(text, "Target"), "Include:") == "- First\n- Second"
+
+
+def test_a_fence_inside_a_comment_does_not_hide_the_following_brief() -> None:
+    text = "## Target\n<!--\n```\nexample\n-->\n- Keep working."
+    assert section(text, "Target").endswith("\n- Keep working.")
 
 
 def test_a_comment_inside_a_heading_leaves_one_space_between_words() -> None:
