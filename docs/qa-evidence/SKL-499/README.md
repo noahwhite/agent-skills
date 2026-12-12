@@ -34,7 +34,9 @@ The raw output is attached to the story as "SKL-499 QA re-verification raw outpu
 | Item | Verdict | Evidence |
 |---|---|---|
 | AC4 (amended): no test required; the statements of AC1 to AC3 and AC5 stand | Verified | The seat-launch scanner is gone from `tests/test_coordinator_launches_seats.py`, and no scanner symbol remains under `tests/` or `skills/`. The AC1, AC2, AC3 and AC5 statements are unchanged at `SKILL.md:92`, `:96`, `:102`, `:245` and `assets/brief-engineer.md:13`, and their statement tests pass. |
-| Delta: the reopened ledger defect | Verified | `SKILL.md:275` now lets a delta-covered head follow a PR that "opened on the restored head described above with its verifier entry and all verified findings from the dropped commits filed". `tests/test_merge_guard.py:497` pins it, and removing that sentence fails the pin (1 failed at `:490`). |
+| Delta: the reopened ledger defect | Verified | `SKILL.md:275` now lets a delta-covered head follow a PR that "opened on the restored head described above with its verifier entry and all verified findings from the dropped commits filed". `tests/test_merge_guard.py:490` pins it verbatim through `LEDGER_READ_BACK` (lines 466-485), and removing that sentence fails the pin (1 failed at `:490`). |
+| DoD all acceptance criteria met | Verified | The round 1 rows for AC1 to AC3 and AC5, and the amended AC4 row above. |
+| DoD docs updated | Verified | `skills/story-to-done/SKILL.md:275` is the revised skill text. |
 | DoD unit/integration tests written and passing | Verified | The `ci` pull-request run on the reviewed head ([49034129822](https://github.com/noahwhite/agent-skills/actions/runs/49034129822)) concluded success with "4560 passed in 946.97s". A local full run at the target reports "4521 passed in 1122.63s". |
 | DoD independently reviewed | Verified | PR #441 review of record at `a77dd6fb0df5f04c71eebc526ea1f7c095ab8f11`, the merged PR head, with a matching `commit_id` and no findings. |
 | DoD verified in a deployed environment (if needed) | Correct by design | Not needed on the `no-deployment` path. |
