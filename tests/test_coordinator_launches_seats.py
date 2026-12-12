@@ -547,13 +547,15 @@ PREPOSITIONAL_LEAD = re.compile(
 # Review of record round 3 finding 2: the shipped path modifiers lead with a preposition and a
 # backtick-quoted path token and carry no comma ("On `deployed` the brief is the list above."), and a
 # bare "and" inside a compound path ("On `no-deployment` and `spike`, ...") splits the clause before
-# the comma-based PREPOSITIONAL_LEAD above can strip it. The scan strips a leading "On `path`" (and
-# "On `path` and `path`") from the line, before the clause split, so the order after the phrase is
-# scanned; a phrase with no backtick-quoted token is left to PREPOSITIONAL_LEAD.
+# the comma-based PREPOSITIONAL_LEAD above can strip it. Match at every clause boundary before
+# splitting. Include qualifiers like "step 4," but never swallow a launch verb before a later comma
+# in a comma-less path instruction.
 PREPOSITIONAL_PATH = re.compile(
+    rf"(^|{CLAUSE_BREAK.pattern})\s*"
     r"\b(?:on|in|for|with|under|at|by|from|via|per|during|into|onto|over|about|across|among|"
     r"through|toward|towards|within|without|against)\b\s+"
-    r"`[^`]+`(?:\s+and\s+`[^`]+`)*\s*,?\s*",
+    r"`[^`]+`(?:(?:\s+(?:and|or)\s+|,\s*(?:(?:and|or)\s+)?)`[^`]+`)*"
+    rf"(?:(?:(?!{LAUNCH_VERB.pattern})[^,.;:])*,)?\s*",
     re.IGNORECASE,
 )
 # SKL-499 gate finding 3: the coordinator-voice heads. A brief list or hand-back addition written
@@ -690,12 +692,8 @@ def seat_launch_instructions(brief: str) -> list[str]:
     hits = []
     for line in brief.splitlines():
         body = re.sub(r"^\s*(?:[-*]\s+|\d+\.\s+)", "", line)
-        # Review of record round 3 finding 2: strip a leading path modifier ("On `deployed` ...",
-        # "On `no-deployment` and `spike`, ...") before the clause split, so a bare "and" inside the
-        # phrase cannot hide the order that follows it.
-        lead = PREPOSITIONAL_PATH.match(body)
-        if lead:
-            body = body[lead.end():].lstrip()
+        # Keep the boundary so the following order still heads its own clause.
+        body = PREPOSITIONAL_PATH.sub(r"\1", body)
         for clause in CLAUSE_BREAK.split(body):
             if _flagged_clause(clause):
                 hits.append(line.strip())
@@ -821,6 +819,9 @@ BAD_BRIEFS = {
     # a negated third-person head beside a later "you" all fail the scan.
     "path-modifier-comma-less": "On `deployed` the senior engineer launches the arbiter on every head.",
     "path-modifier-compound": "On `no-deployment` and `spike`, launch the arbiter before opening the PR.",
+    "path-modifier-step": "In `engineering-workflow` step 4, launch the arbiter.",
+    "path-modifier-or": "On `no-deployment` or `spike`, launch the arbiter.",
+    "path-modifier-after-semicolon": "Keep the commit; on `no-deployment` and `spike`, launch the arbiter.",
     "third-person-has-to": "The senior engineer has to launch the arbiter on every head.",
     "third-person-needs-to": "The QA agent needs to run the pre-PR gate.",
     "second-instruction-head": "Instruct the engineer to fix the bugs, tell the engineer to launch the arbiter.",
