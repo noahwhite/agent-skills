@@ -564,18 +564,15 @@ PREPOSITIONAL_PATH = re.compile(
 # head matches both "instruct" and the third-person "instructs", not the non-word "instructes".
 ARTICLE_HEAD = re.compile(r"\b(?:the|a|an)\b[\s]+", re.IGNORECASE)
 INSTRUCTION_HEAD = re.compile(
-    r"\b(?:an?\s+instruction\s+to|instructs?\s+(?:\S+\s+)*?\bto|tell(?:s)?\s+(?:\S+\s+)*?\bto)\b",
+    r"\b(?:(?:add\s+)?an?\s+instruction\s+|(?:instructs?|tells?)\s+(?:\S+\s+)*?)(?P<to>to)\b",
     re.IGNORECASE,
 )
 # Review of record round 3 finding 2: a negation immediately before an instruction head negates the
 # instruction, so "Never instruct the engineer to run the pre-PR gate." and "Do not tell the engineer
 # to launch the arbiter." are coordinator prohibitions, not orders to launch; the scan skips such a
-# head instead of flagging it. The negation must sit right before the head, so a negation elsewhere
-# in the clause does not vouch for it.
-NEGATION_BEFORE_INSTRUCTION = re.compile(
-    r"(?<![\w-])(?:no|not|never|nor|don't|doesn't|cannot|can't)(?![\w-])[\s]*$",
-    re.IGNORECASE,
-)
+# head instead of flagging it. A prohibition can also sit immediately before the infinitive
+# ("tell the engineer never to launch"). A negation elsewhere in the clause does not count.
+NEGATION_BEFORE_INSTRUCTION = re.compile(NEGATION.pattern + r"\s*$", re.IGNORECASE)
 # Review of record finding 7: a third-person role subject is an order to that role like a bare
 # imperative ("The senior engineer launches the arbiter on every head."); the coordinator is not a
 # role head, because launching the workflow seats is the coordinator's own work (CLEAN_BRIEFS).
@@ -647,7 +644,8 @@ def _launch_body(clause: str) -> str | None:
         if rest_words and LAUNCH_VERB.fullmatch(rest_words[0]) and not _negated(rest):
             return rest
     for instruction in INSTRUCTION_HEAD.finditer(clause):
-        if NEGATION_BEFORE_INSTRUCTION.search(clause[: instruction.start()]):
+        if (NEGATION_BEFORE_INSTRUCTION.search(clause[: instruction.start()])
+                or NEGATION_BEFORE_INSTRUCTION.search(clause[: instruction.start("to")])):
             continue
         after = clause[instruction.end():].lstrip()
         if LAUNCH_VERB.match(after) and not _negated(after):
@@ -945,6 +943,9 @@ CLEAN_BRIEFS = {
     # coordinator prohibition, not an order to launch, so the scan does not flag it.
     "negated-instruction-never": "- Never instruct the engineer to run the pre-PR gate.",
     "negated-instruction-do-not": "- Do not tell the engineer to launch the arbiter.",
+    "instruct-not-to-run": "Instruct the engineer not to run the pre-PR gate.",
+    "tell-never-to-launch": "Tell the engineer never to launch the arbiter.",
+    "do-not-add-instruction": "Do not add an instruction to launch the arbiter.",
 }
 
 
