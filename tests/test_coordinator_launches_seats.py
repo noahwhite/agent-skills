@@ -60,6 +60,17 @@ def _fence_marker(line: str) -> tuple[str, int, bool] | None:
     return None
 
 
+# Consume a whole code span with matching backtick runs before looking for a comment opener.
+INLINE_CODE_OR_COMMENT = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--")
+
+
+def _join_around_comment(prefix: str, rest: str) -> str:
+    """Separate words across a comment while preserving list indentation."""
+    if not prefix.strip():
+        return prefix + rest
+    return (prefix.rstrip() + " " + rest.lstrip()).rstrip()
+
+
 def _outside_fences(text: str) -> str:
     """Remove HTML comments outside fences and blank fenced code lines to spaces: a `## ` line inside
     a fence is no longer a heading. Both fence styles count, ``` and ~~~; a fence closes only on a
@@ -77,7 +88,7 @@ def _outside_fences(text: str) -> str:
             _, end, rest = line.partition("-->")
             if not end:
                 continue
-            line = comment_prefix + rest
+            line = _join_around_comment(comment_prefix, rest)
             comment_prefix = None
         marker = _fence_marker(line)
         if fence is not None:
@@ -91,11 +102,23 @@ def _outside_fences(text: str) -> str:
             fence = (marker[0], marker[1])
             out.append(line)
             continue
-        prose, start, _ = re.sub(r"<!--.*?-->", "", line).partition("<!--")
-        if start:
-            comment_prefix = prose
+        if "<!--" not in line:
+            out.append(line)
+            continue
+        cursor = 0
+        while match := INLINE_CODE_OR_COMMENT.search(line, cursor):
+            if match.group(1):
+                cursor = match.end()
+                continue
+            prefix = line[:match.start()]
+            _, end, rest = line[match.end():].partition("-->")
+            if not end:
+                comment_prefix = prefix
+                break
+            line = _join_around_comment(prefix, rest)
+            cursor = len(prefix.rstrip())
         else:
-            out.append(prose)
+            out.append(line)
     if comment_prefix is not None:
         out.append(comment_prefix)
     return "\n".join(out)
@@ -555,8 +578,10 @@ PREPOSITIONAL_PATH = re.compile(
     rf"(^|{CLAUSE_BREAK.pattern})\s*"
     r"\b(?:on|in|for|with|under|at|by|from|via|per|during|into|onto|over|about|across|among|"
     r"through|toward|towards|within|without|against)\b\s+"
-    r"`[^`]+`(?:(?:\s+(?:and|or)\s+|,\s*(?:(?:and|or)\s+)?)`[^`]+`)*"
-    rf"(?:(?:(?!{PATH_TAIL_STOP})[^,.;:])*,)?\s*",
+    # A comma alone can introduce a quoted subject. Only extend the list if it continues.
+    r"`[^`]+`(?:(?:\s+|,\s*)(?:and|or)\s+`[^`]+`|,\s*`[^`]+`(?=\s*,|\s+(?:and|or)\s+`))*"
+    # A dot between digits belongs to the step number, not the next clause.
+    rf"(?:(?:(?!{PATH_TAIL_STOP})(?:[^,.;:]|(?<=\d)\.(?=\d)))*,)?\s*",
     re.IGNORECASE,
 )
 # SKL-499 gate finding 3: the coordinator-voice heads. A brief list or hand-back addition written
@@ -565,7 +590,8 @@ PREPOSITIONAL_PATH = re.compile(
 # head matches both "instruct" and the third-person "instructs", not the non-word "instructes".
 ARTICLE_HEAD = re.compile(r"\b(?:the|a|an)\b[\s]+", re.IGNORECASE)
 INSTRUCTION_HEAD = re.compile(
-    r"\b(?:(?:add\s+)?an?\s+instruction\s+|(?:instructs?|tells?)\s+(?:\S+\s+)*?)(?P<to>to)\b",
+    r"\b(?:(?:(?:ever\s+)?(?:add|create)\s+)?an?\s+instruction\s+"
+    r"|(?:instructs?|tells?)\s+(?:\S+\s+)*?)(?P<to>to)\b",
     re.IGNORECASE,
 )
 # Review of record round 3 finding 2: a negation immediately before an instruction head negates the
@@ -819,6 +845,7 @@ BAD_BRIEFS = {
     "path-modifier-comma-less": "On `deployed` the senior engineer launches the arbiter on every head.",
     "path-modifier-compound": "On `no-deployment` and `spike`, launch the arbiter before opening the PR.",
     "path-modifier-step": "In `engineering-workflow` step 4, launch the arbiter.",
+    "path-modifier-dotted-step": "In `repo` step 4.1, launch the arbiter.",
     "path-modifier-or": "On `no-deployment` or `spike`, launch the arbiter.",
     "path-modifier-after-semicolon": "Keep the commit; on `no-deployment` and `spike`, launch the arbiter.",
     "path-before-instruct": "On `deployed` instruct the engineer, when ready, to launch the arbiter.",
@@ -877,6 +904,23 @@ def test_a_fenced_comment_opener_does_not_hide_the_following_brief() -> None:
     text = f"## Target\n```html\n<!--\n```\n{instruction}\n"
     body = section(text, "Target")
     assert body.endswith(f"\n{instruction}")
+    assert seat_launch_instructions(body) == [instruction]
+
+
+def test_a_comment_inside_a_heading_leaves_one_space_between_words() -> None:
+    assert section("## Target <!-- note --> section\nbody", "Target section") == "\nbody"
+
+
+def test_a_multiline_comment_does_not_join_instruction_words() -> None:
+    body = section("## Target\n- Launch<!--\n-->the arbiter.", "Target")
+    assert seat_launch_instructions(body) == ["- Launch the arbiter."]
+
+
+def test_an_inline_code_comment_opener_does_not_hide_the_following_brief() -> None:
+    instruction = "- Launch the arbiter."
+    text = f"## Target\nUse <!-- comment --> `<!--` here.\n{instruction}"
+    body = section(text, "Target")
+    assert body == f"\nUse `<!--` here.\n{instruction}"
     assert seat_launch_instructions(body) == [instruction]
 
 
@@ -942,6 +986,7 @@ CLEAN_BRIEFS = {
     # entry: it pinned "including when no arbiter can launch" wording no shipped brief carries.
     "coordinator-as-subject": "- The coordinator launches each pre-PR gate phase and the arbiter on its own seat.",
     "path-before-coordinator": "On `deployed` the coordinator, when needed, launches the arbiter.",
+    "path-then-quoted-coordinator": "On `a`, `coordinator` launches the arbiter.",
     "path-before-never": "On `deployed` never, under any circumstance, launch the arbiter.",
     "path-before-you-do-not": "On `deployed` you do not, then, launch the arbiter.",
     "prohibition-auxiliary": "- You must not launch the arbiter or run any gate phase yourself.",
@@ -952,6 +997,8 @@ CLEAN_BRIEFS = {
     "instruct-not-to-run": "Instruct the engineer not to run the pre-PR gate.",
     "tell-never-to-launch": "Tell the engineer never to launch the arbiter.",
     "do-not-add-instruction": "Do not add an instruction to launch the arbiter.",
+    "do-not-create-instruction": "Do not create an instruction to launch the arbiter.",
+    "do-not-ever-add-instruction": "Do not ever add an instruction to launch the arbiter.",
 }
 
 
