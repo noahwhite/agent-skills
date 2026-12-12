@@ -573,15 +573,21 @@ PREPOSITIONAL_LEAD = re.compile(
 # the comma-based PREPOSITIONAL_LEAD above can strip it. Match at every clause boundary before
 # splitting. A comma may end a qualifier like "step 4," or come later in the clause. Keep the
 # clause's instruction head, subject and negation intact in the latter case.
-PATH_TAIL_STOP = rf"(?:{LAUNCH_VERB.pattern}|\b(?:instructs?|tells?|you|the|a|an)\b|{NEGATION.pattern})"
+# Only a leading subject ends the path. Articles inside "step 4 of the guide" are modifiers.
+PATH_LEAD_STOP = r"\b(?:you|the|a|an)\b"
+PATH_TAIL_STOP = rf"(?:{LAUNCH_VERB.pattern}|\b(?:instructs?|tells?)\b|{NEGATION.pattern})"
 PREPOSITIONAL_PATH = re.compile(
     rf"(^|{CLAUSE_BREAK.pattern})\s*"
     r"\b(?:on|in|for|with|under|at|by|from|via|per|during|into|onto|over|about|across|among|"
     r"through|toward|towards|within|without|against)\b\s+"
     # A comma alone can introduce a quoted subject. Only extend the list if it continues.
     r"`[^`]+`(?:(?:\s+|,\s*)(?:and|or)\s+`[^`]+`|,\s*`[^`]+`(?=\s*,|\s+(?:and|or)\s+`))*"
+    # A numbered run is a noun only when the comma follows the number.
+    r"(?:(?:\s+run\s+\d+\s*|"
     # A dot between digits belongs to the step number, not the next clause.
-    rf"(?:(?:(?!{PATH_TAIL_STOP})(?:[^,.;:]|(?<=\d)\.(?=\d)))*,)?\s*",
+    rf"(?!\s*{PATH_LEAD_STOP})(?:(?!{PATH_TAIL_STOP})(?:[^,.;:]|(?<=\d)\.(?=\d)))*)"
+    # Stripping the comma also removes the clause break before "and also, ...".
+    r",\s*(?:and\s+)?(?:note\s*,)?)?\s*",
     re.IGNORECASE,
 )
 # SKL-499 gate finding 3: the coordinator-voice heads. A brief list or hand-back addition written
@@ -845,6 +851,12 @@ BAD_BRIEFS = {
     "path-modifier-comma-less": "On `deployed` the senior engineer launches the arbiter on every head.",
     "path-modifier-compound": "On `no-deployment` and `spike`, launch the arbiter before opening the PR.",
     "path-modifier-step": "In `engineering-workflow` step 4, launch the arbiter.",
+    "path-step-of-guide": "In `engineering-workflow` step 4 of the guide, launch the arbiter.",
+    "path-stories-with-ui": "For `deployed` stories with a UI, launch the arbiter.",
+    "path-parenthetical-step": "In `engineering-workflow` step 4 (the gate step), launch the arbiter.",
+    "path-special-case": "On `no-deployment` (a special case), launch the arbiter.",
+    "path-and-also": "In `engineering-workflow` step 4, and also, launch the arbiter.",
+    "path-note": "In `engineering-workflow` step 4, note, launch the arbiter.",
     "path-modifier-dotted-step": "In `repo` step 4.1, launch the arbiter.",
     "path-modifier-or": "On `no-deployment` or `spike`, launch the arbiter.",
     "path-modifier-after-semicolon": "Keep the commit; on `no-deployment` and `spike`, launch the arbiter.",
@@ -986,6 +998,7 @@ CLEAN_BRIEFS = {
     # entry: it pinned "including when no arbiter can launch" wording no shipped brief carries.
     "coordinator-as-subject": "- The coordinator launches each pre-PR gate phase and the arbiter on its own seat.",
     "path-before-coordinator": "On `deployed` the coordinator, when needed, launches the arbiter.",
+    "path-numbered-run": "On `no-deployment` run 2, check the arbiter report.",
     "path-then-quoted-coordinator": "On `a`, `coordinator` launches the arbiter.",
     "path-before-never": "On `deployed` never, under any circumstance, launch the arbiter.",
     "path-before-you-do-not": "On `deployed` you do not, then, launch the arbiter.",
