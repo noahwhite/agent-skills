@@ -548,14 +548,15 @@ PREPOSITIONAL_LEAD = re.compile(
 # backtick-quoted path token and carry no comma ("On `deployed` the brief is the list above."), and a
 # bare "and" inside a compound path ("On `no-deployment` and `spike`, ...") splits the clause before
 # the comma-based PREPOSITIONAL_LEAD above can strip it. Match at every clause boundary before
-# splitting. Include qualifiers like "step 4," but never swallow a launch verb before a later comma
-# in a comma-less path instruction.
+# splitting. A comma may end a qualifier like "step 4," or come later in the clause. Keep the
+# clause's instruction head, subject and negation intact in the latter case.
+PATH_TAIL_STOP = rf"(?:{LAUNCH_VERB.pattern}|\b(?:instructs?|tells?|you|the|a|an)\b|{NEGATION.pattern})"
 PREPOSITIONAL_PATH = re.compile(
     rf"(^|{CLAUSE_BREAK.pattern})\s*"
     r"\b(?:on|in|for|with|under|at|by|from|via|per|during|into|onto|over|about|across|among|"
     r"through|toward|towards|within|without|against)\b\s+"
     r"`[^`]+`(?:(?:\s+(?:and|or)\s+|,\s*(?:(?:and|or)\s+)?)`[^`]+`)*"
-    rf"(?:(?:(?!{LAUNCH_VERB.pattern})[^,.;:])*,)?\s*",
+    rf"(?:(?:(?!{PATH_TAIL_STOP})[^,.;:])*,)?\s*",
     re.IGNORECASE,
 )
 # SKL-499 gate finding 3: the coordinator-voice heads. A brief list or hand-back addition written
@@ -820,6 +821,8 @@ BAD_BRIEFS = {
     "path-modifier-step": "In `engineering-workflow` step 4, launch the arbiter.",
     "path-modifier-or": "On `no-deployment` or `spike`, launch the arbiter.",
     "path-modifier-after-semicolon": "Keep the commit; on `no-deployment` and `spike`, launch the arbiter.",
+    "path-before-instruct": "On `deployed` instruct the engineer, when ready, to launch the arbiter.",
+    "path-before-tell": "On `deployed` tell the engineer, before opening the PR, to launch the arbiter.",
     "third-person-has-to": "The senior engineer has to launch the arbiter on every head.",
     "third-person-needs-to": "The QA agent needs to run the pre-PR gate.",
     "second-instruction-head": "Instruct the engineer to fix the bugs, tell the engineer to launch the arbiter.",
@@ -938,6 +941,9 @@ CLEAN_BRIEFS = {
     # no longer has to tolerate it inside a brief. Finding 4 removed the stale `no-arbiter-can-launch`
     # entry: it pinned "including when no arbiter can launch" wording no shipped brief carries.
     "coordinator-as-subject": "- The coordinator launches each pre-PR gate phase and the arbiter on its own seat.",
+    "path-before-coordinator": "On `deployed` the coordinator, when needed, launches the arbiter.",
+    "path-before-never": "On `deployed` never, under any circumstance, launch the arbiter.",
+    "path-before-you-do-not": "On `deployed` you do not, then, launch the arbiter.",
     "prohibition-auxiliary": "- You must not launch the arbiter or run any gate phase yourself.",
     # Review of record round 3 finding 2: a negation right before an instruction head makes it a
     # coordinator prohibition, not an order to launch, so the scan does not flag it.
