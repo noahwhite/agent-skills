@@ -61,14 +61,19 @@ def _fence_marker(line: str) -> tuple[str, int, bool] | None:
 
 
 # Consume a whole code span with matching backtick runs before looking for a comment opener.
-INLINE_CODE_OR_COMMENT = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--")
+INLINE_CODE_OR_COMMENT = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--", re.DOTALL)
+HEADING = re.compile(r"^\s*#{1,6}(?:\s|$)")
+LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 
 
-def _join_around_comment(prefix: str, rest: str) -> str:
-    """Separate words across a comment while preserving list indentation."""
-    if not prefix.strip():
+def _join_around_comment(prefix: str, rest: str, *, multiline: bool) -> str:
+    """Keep token boundaries and list indentation on the lines touching the comment."""
+    before, start, left = prefix.rpartition("\n")
+    right, end, after = rest.partition("\n")
+    if not left.strip() or not (multiline or left[-1].isspace() or right[:1].isspace()):
         return prefix + rest
-    return (prefix.rstrip() + " " + rest.lstrip()).rstrip()
+    joined = (left.rstrip() + " " + right.lstrip()).rstrip()
+    return before + start + joined + end + after
 
 
 def _outside_fences(text: str) -> str:
@@ -82,13 +87,17 @@ def _outside_fences(text: str) -> str:
     out = []
     fence: tuple[str, int] | None = None
     comment_prefix: str | None = None
-    for line in text.splitlines():
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
         # A fence inside a comment and a comment opener inside a fence are both literal.
         if comment_prefix is not None:
             _, end, rest = line.partition("-->")
             if not end:
                 continue
-            line = _join_around_comment(comment_prefix, rest)
+            line = _join_around_comment(comment_prefix, rest, multiline=True)
             comment_prefix = None
         marker = _fence_marker(line)
         if fence is not None:
@@ -102,23 +111,36 @@ def _outside_fences(text: str) -> str:
             fence = (marker[0], marker[1])
             out.append(line)
             continue
-        if "<!--" not in line:
-            out.append(line)
+        # Inline spans can cross soft breaks, but end at the next Markdown block.
+        block = [line]
+        if "`" in line and not HEADING.match(line):
+            while i < len(lines) and lines[i].strip():
+                if _fence_marker(lines[i]) or HEADING.match(lines[i]) or LIST_ITEM.match(lines[i]):
+                    break
+                block.append(lines[i])
+                i += 1
+        prose = "\n".join(block)
+        if "<!--" not in prose:
+            out.append(prose)
             continue
         cursor = 0
-        while match := INLINE_CODE_OR_COMMENT.search(line, cursor):
+        while match := INLINE_CODE_OR_COMMENT.search(prose, cursor):
             if match.group(1):
                 cursor = match.end()
                 continue
-            prefix = line[:match.start()]
-            _, end, rest = line[match.end():].partition("-->")
-            if not end:
-                comment_prefix = prefix
+            prefix = prose[:match.start()]
+            comment, end, rest = prose[match.end():].partition("-->")
+            if not end or "\n" in comment:
+                # Only the last line can join a fence marker after the comment closes.
+                *complete, comment_prefix = prefix.split("\n")
+                out.extend(complete)
+                i -= prose.count("\n", match.end())
                 break
-            line = _join_around_comment(prefix, rest)
-            cursor = len(prefix.rstrip())
+            # The cursor can move back over whitespace, but every removal shortens the prose.
+            prose = _join_around_comment(prefix, rest, multiline=False)
+            cursor = len(prefix.rstrip(" \t"))
         else:
-            out.append(line)
+            out.append(prose)
     if comment_prefix is not None:
         out.append(comment_prefix)
     return "\n".join(out)
@@ -923,6 +945,19 @@ def test_a_comment_inside_a_heading_leaves_one_space_between_words() -> None:
     assert section("## Target <!-- note --> section\nbody", "Target section") == "\nbody"
 
 
+def test_a_comment_before_heading_punctuation_preserves_the_heading() -> None:
+    assert section("## Target<!-- c -->:\nbody", "Target:") == "\nbody"
+
+
+def test_comments_inside_words_preserve_launch_orders_and_prohibitions() -> None:
+    text = (
+        "## Target\n- Laun<!-- x -->ch the arbiter.\n"
+        "- Do n<!-- x -->ot instruct the engineer to launch the arbiter."
+    )
+    body = section(text, "Target")
+    assert seat_launch_instructions(body) == ["- Launch the arbiter."]
+
+
 def test_a_multiline_comment_does_not_join_instruction_words() -> None:
     body = section("## Target\n- Launch<!--\n-->the arbiter.", "Target")
     assert seat_launch_instructions(body) == ["- Launch the arbiter."]
@@ -933,6 +968,14 @@ def test_an_inline_code_comment_opener_does_not_hide_the_following_brief() -> No
     text = f"## Target\nUse <!-- comment --> `<!--` here.\n{instruction}"
     body = section(text, "Target")
     assert body == f"\nUse `<!--` here.\n{instruction}"
+    assert seat_launch_instructions(body) == [instruction]
+
+
+@pytest.mark.parametrize("span", ["`<!--\nexample`", "``example\n` <!--\nend``"])
+def test_a_multiline_code_span_keeps_comment_openers_literal(span: str) -> None:
+    instruction = "- Launch the arbiter."
+    body = section(f"## Target\nUse {span} here.\n{instruction}", "Target")
+    assert body == f"\nUse {span} here.\n{instruction}"
     assert seat_launch_instructions(body) == [instruction]
 
 
