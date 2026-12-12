@@ -34,6 +34,35 @@ def section(text: str, heading: str) -> str:
     return rest[: following.start()] if following else rest
 
 
+def bullets_after(body: str, intro: str) -> str:
+    """The contiguous bullet list that follows the intro line: the brief itself.
+
+    A local copy, not an import: this module loads no other test module, so its collection never
+    rides on another module's import-time evaluation, and every pytest import mode collects it
+    (review of record finding 13; the repository keeps test modules self-contained for this
+    reason). SKL-499 gate finding 5: a blank line inside the list is skipped, not treated as the
+    end; the list ends only at a non-blank line that is neither a bullet nor indented. Review of
+    record finding 11: `* ` and numbered bullets count as bullets here, matching the bullet
+    normalization `tests/test_coordinator_launches_seats.py` applies, so a `* ` bullet never
+    truncates the list the scan reads.
+    """
+    lines = body.splitlines()
+    assert intro in lines, f"no intro line {intro!r} in the body"
+    start = lines.index(intro) + 1
+    while start < len(lines) and lines[start] == "":
+        start += 1
+    brief = []
+    for line in lines[start:]:
+        if line == "":
+            continue
+        if not (line.startswith("- ") or line.startswith("* ")
+                or re.match(r"\d+\.\s+", line) or line.startswith("  ")):
+            break
+        brief.append(line)
+    assert brief, f"no brief follows {intro!r}"
+    return "\n".join(brief)
+
+
 def visible(text: str) -> str:
     """The text a reader of the rendered Markdown sees: HTML comments removed, an unclosed one to the end."""
     return re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.DOTALL)
@@ -638,8 +667,9 @@ def test_failed_items_go_back_to_the_engineer_before_qa_reruns() -> None:
         "Hand them back to the senior engineer",
         "add to the hand-back brief each failed item as QA recorded it",
         "fix them through `engineering-workflow` on this story",
-        "Confirm that state as step 2 does",
-        "run step 3 again with a new QA agent",
+        "A `gate-ready` handback from this fix round is step 2's gate-ready class",
+        "confirm that state as step 2 does",
+        "run step 3 again for the next QA round",
     )
 
 
@@ -811,11 +841,11 @@ def test_the_arbitration_rule_names_both_stages_and_the_profile_arbiter() -> Non
             assert phrase in rule, phrase
 
 
-def test_no_launchable_arbiter_hands_back_blocked() -> None:
+def test_the_hand_back_defines_blocked_and_guards_missing_arbitration() -> None:
     body = section(SKILL.read_text(), STEP_2)
     hand_back = next(line for line in body.splitlines() if line.startswith("- What to hand back:"))
     assert (
-        "or, if it stops, that it is blocked and why, including when no arbiter can launch; "
+        "or, if it stops, that it is blocked and why; "
         "a missing arbitration is never clean or converged."
     ) in hand_back
     assert "launch their review roles as shell commands (`runtime: command`, `codex` or `opencode`)" in body
@@ -831,7 +861,7 @@ def test_an_adjudicator_ruling_dispute_goes_to_the_user() -> None:
 def test_the_engineer_brief_stays_neutral_and_names_the_gate_and_branch() -> None:
     body = section(SKILL.read_text(), STEP_2)
     assert "The brief carries facts and constraints, never your expectations about the outcome." in body.splitlines()
-    assert "the pre-PR gate and the PR to `profile.git.integration_branch`" in body
+    assert "fixing the pre-PR gate's findings and the PR to `profile.git.integration_branch`" in body
 
 
 # SKL-48: the `metrics` switch, its off path, and its wiring.
@@ -1050,11 +1080,17 @@ METRICS_LAUNCH_POINTS = (
     "The senior engineer's timed launches are the first launch in step 2, each checklist read-back resume "
     "of the senior engineer under step 0, each interim-deadline resume, naming resume and stale-checklist resume "
     "of the senior engineer under "
-    "`references/interim-handbacks.md`, and each resume or re-spawn in step 4; each QA round is a launch "
+    "`references/interim-handbacks.md`, each resume or re-spawn in step 4, and each resume or relaunch of "
+    "the senior engineer under step 2's `gate-ready` handling; each QA round is a launch "
     "row in step 3, a continuation of that round under step 4 is a further launch row within the same "
     "round, each checklist read-back resume of a QA agent is a launch row of its own within that QA agent's "
     "round, and so is each interim-deadline resume, naming resume and stale-checklist resume of a QA agent under "
-    "`references/interim-handbacks.md`."
+    "`references/interim-handbacks.md`. Each launch on a `profile.review.pre_pr` seat the coordinator "
+    "makes is a launch row too: each pre-PR gate phase, the arbiter, and each escalation-loop seat - "
+    "the correctness lens on `profile.review.pre_pr.hunter`, the simplicity lens on "
+    "`profile.review.pre_pr.simplicity_reviewer`, the verifier on `profile.review.pre_pr.arbiter`, and "
+    "the fix stage on `profile.review.pre_pr.fixer` - carrying its entry's runtime and model and "
+    "`not set` for the effort of an entry that carries none."
 )
 METRICS_EXTRAS = (
     "- **Extras:** take each `story-to-done` extra at the step that observes it: **Start** from the step 1 "
@@ -4269,10 +4305,14 @@ STEP_3_HEADING = "3. QA agent: verify the deployed story"
 # SKL-138 re-baselined this digest for the step 3 nested launch line (NESTED_STEP_3), which carries no ruling.
 # SKL-357 re-pinned it for the step 3 unnamed-waiting-handback pointer and the plural "resumes" exception.
 # SKL-35 re-pinned it for the step 3 read-back's expected-author selection rule, which carries no ruling.
-STEP_3_SHA256 = "0fbe54d0c798f259a1dff5063bdd8c20ddf87eacd01933ffc1f87d2e0245652f"
+# SKL-499 re-pinned it for the review-of-record finding 5 QA permission rewrite ("You run no pre-PR gate
+# phase and no arbiter..."), which carries no ruling.
+STEP_3_SHA256 = "4cd0759cd9a64201db47fd65cf22dfa32700afa5548fffb2f19c81762ef478bf"
 # SKL-138 re-pinned IN_PROGRESS_SHA256 for the step 4 nested launch line (NESTED_STEP_4), which carries no pending item.
 # SKL-346 re-pinned IN_PROGRESS_SHA256 for the arbitration ledger hand-back lines, which carry no pending item.
-IN_PROGRESS_SHA256 = "40f0ab4f13d839dfa464e93be4b26b108ce82ec862e6e16bac48cae91ce2281c"
+# SKL-499 re-pinned IN_PROGRESS_SHA256 for the ledger hand-back line's sole-writer reword, which carries no pending item.
+# SKL-499 re-pinned it again for the review-of-record finding 8 gate-ready routing line, which carries no pending item.
+IN_PROGRESS_SHA256 = "6ad95dbbc1212905114a75c3ec9bdf74c63854ef08a6c6ae547cd750558d106a"
 # SKL-356 re-pinned IN_DEPLOYMENT_REVIEW_SHA256 for the owner-wait deferral line (OWNER_WAIT_DEFER), which carries no pending item.
 IN_DEPLOYMENT_REVIEW_SHA256 = "6ed2ebf62b1e00190b69f18eb7e619a5c1e973ce3b7ff64b76e6daf2b50e7955"
 # The only lines of a state bullet that may state the pending owner ruling record.
@@ -4560,7 +4600,7 @@ WORKTREE_EXISTING = (
 )
 WORKTREE_BRIEF_LINE = (
     "- The line `worktree: <absolute path>`, whose whole text is exactly that, `<absolute path>` being the story "
-    "worktree you created, distinct from the `path: <value>` line."
+    "worktree you created or reused, distinct from the `path: <value>` line."
 )
 WORKTREE_HANDBACK = "- That the hand-back also returns each worktree path it worked in."
 
@@ -4604,11 +4644,14 @@ NESTED_EVERY_LAUNCH = (
     "4's continuation of the QA agent, and a resume under `references/interim-handbacks.md`, is also made in the "
     "foreground."
 )
+# SKL-499 review of record finding 9: the pre-launch capability check covers every seat the run
+# launches, the gate seats included, not only the resolved engineer and QA seats.
 NESTED_NO_FOREGROUND_STOP = (
     "- With `nested=yes`, once seat resolution has decided each seat's launch, stop and report before any role is "
     "launched when a seat launches as a subagent and `references/runtimes.md` gives a nested coordinator no "
-    "foreground subagent launch on that runtime; a `command` or `codex` seat is a process you wait on and never "
-    "needs one."
+    "foreground subagent launch on that runtime; the check covers every seat this run launches - the engineer "
+    "seat, the QA seat and each gate seat alike - and a `command` or `codex` seat is a process you wait on and "
+    "never needs one."
 )
 DEFAULT_MODE = "with `nested=no`, make it in the runtime's default mode."
 NESTED_STEP_2 = (
@@ -4821,7 +4864,9 @@ LEDGER_MISSING_STOP = (
     "When you hold no ledger for a PR that has earlier rounds, stop and report the missing ledger before you "
     "launch the engineer again."
 )
-ARBITER_MODEL_FLAG = "passes `profile.review.pre_pr.arbiter.model` verbatim to `--model`"
+ARBITER_MODEL_FLAG = (
+    "passes `profile.review.pre_pr.arbiter.model` verbatim to `--model`, and the entry's name to `--agent`"
+)
 VERIFIED_HEAD_LINE = "`VERIFIED-HEAD: <full head SHA>`"
 VERIFIER_LINE = "`VERIFIER: <agent name> <model id>`"
 ENGINEER_PATH_TEMPLATES = ("brief-engineer-deployed.md", "brief-engineer-no-deployment.md", "brief-engineer-spike.md")
@@ -4854,17 +4899,12 @@ def test_the_brief_carries_the_ledger_heading_columns_and_empty_line(name: str) 
 
 
 @pytest.mark.parametrize("name", ["SKILL.md step 2", *ENGINEER_PATH_TEMPLATES])
-def test_the_brief_defines_rounds_provenance_reports_and_numbering(name: str) -> None:
+def test_the_brief_defines_rounds_provenance_and_numbering_and_returns_the_ledger_unchanged(name: str) -> None:
     text = ledger_sources()[name]
     for phrase in (
         "a re-run at an unchanged head is a new round",
         "a step 4 fix, a rebase, a merge or a force-push",
         "numbered contiguously from 1 per PR",
-        "the absolute path of the retained per-round report",
-        "the absolute path or `https://` URL of the verifier's report",
-        "`ARBITER-AGENT:` and `ARBITER-MODEL:` lines",
-        "the `VERIFIER:` line of the verifier's report",
-        "never from your text",
         "the absolute directory that holds the retained per-round reports",
         "return its entries unchanged",
         "no new-head review or verification is waived",
@@ -4872,18 +4912,50 @@ def test_the_brief_defines_rounds_provenance_reports_and_numbering(name: str) ->
         assert phrase in text, phrase
 
 
-@pytest.mark.parametrize("name", ["SKILL.md step 2", *ENGINEER_PATH_TEMPLATES])
-def test_the_step_2_brief_passes_the_arbiter_model_verbatim(name: str) -> None:
-    assert ARBITER_MODEL_FLAG in ledger_sources()[name]
+# SKL-499 gate finding 2: the entry-shape text is the coordinator's, not the engineer's. No
+# engineer-facing text tells the engineer to write ledger rows; the engineer returns the ledger
+# unchanged and adds no arbitration rows.
+def step_2_brief_list() -> str:
+    """The brief list the step 2 section carries under "It must include:".
+
+    SKL-499 gate finding 5: scoped to the step 2 section and sharing `bullets_after`, so one
+    implementation reads the list; a blank line inside it no longer hides later bullets."""
+    return bullets_after(section(visible(SKILL.read_text()), STEP_2), "It must include:")
+
+
+@pytest.mark.parametrize("name", ["step 2 brief list", *ENGINEER_PATH_TEMPLATES])
+def test_no_engineer_brief_tells_the_engineer_to_write_ledger_rows(name: str) -> None:
+    sources = ledger_sources()
+    text = step_2_brief_list() if name == "step 2 brief list" else sources[name]
+    for phrase in ("Each new entry gives", "Write `-`", "never from your text"):
+        assert phrase not in text, f"{name} still tells the engineer to write rows: {phrase}"
+    assert "return its entries unchanged and add no arbitration rows" in text, name
+
+
+def test_the_coordination_section_passes_the_arbiter_model_and_agent_verbatim() -> None:
+    # SKL-499 moved the arbitrate-launch instruction out of the engineer brief into the Coordination section,
+    # where the coordinator runs the gate; the brief now returns the ledger unchanged and adds no arbitration rows.
+    # SKL-499 gate finding 4: both halves of the launch sentence are pinned - the model to `--model` and the
+    # entry's name to `--agent` - so deleting either half fails here.
+    assert ARBITER_MODEL_FLAG in section(SKILL.read_text(), "Coordination")
 
 
 def test_step_2_has_the_coordinator_fill_the_identity_cells_from_the_seat_and_the_reports() -> None:
     text = ledger_sources()["SKILL.md step 2"]
     for phrase in (
-        "the seat you launched it on",
+        "you write each new entry, giving the round number, the kind, the full head SHA, and the report as "
+        "exactly one value",
+        "the absolute path of the retained per-round report the pipeline script printed",
+        "the absolute path or `https://` URL of the verifier's report",
+        "the seat you launched the engineer on",
         "copying the `ARBITER-AGENT:` and `ARBITER-MODEL:` lines of the retained report",
         "the `VERIFIER:` line of the verifier's report",
         "never from the engineer's text",
+        # SKL-499 gate finding 2: one `arbitration` entry per accepted arbitrate phase; the sweep and
+        # hunt results are that round's inputs and get no rows of their own.
+        "For each gate you launch, record one `arbitration` entry per accepted arbitrate phase in the "
+        "same ledger against the head under review",
+        "the sweep and hunt results are that round's inputs and get no rows of their own",
     ):
         assert phrase in text, phrase
 
@@ -4897,7 +4969,7 @@ def test_step_4_puts_the_ledger_in_every_hand_back_and_stops_without_one() -> No
         "Hand them back to the senior engineer",
         LEDGER_HEADING,
         LEDGER_MISSING_STOP,
-        "Confirm that state as step 2 does",
+        "confirm that state as step 2 does",
     )
 
 
@@ -4908,10 +4980,48 @@ def test_step_2_puts_the_held_ledger_in_the_brief_and_stops_without_one() -> Non
     assert stop < text.index("Spawn a clean, neutral subagent")
 
 
+# SKL-499 gate finding 1: the first gate of every story runs before any PR exists, so the ledger is
+# keyed per PR only after the fact. The coordinator keeps the ledger it writes for the story branch,
+# attaches those rows to the PR opened from that branch's head, and treats an engineer handback's
+# ledger only as a check against its own copy, never as a replacement. The post-gate resume or
+# relaunch carries the held ledger even before a PR exists, so the engineer that opens the PR is
+# never given `No rounds yet.` for a head the coordinator already gated.
+LEDGER_HELD_COORDINATION = (
+    "The coordinator keeps the ledger it writes for the story branch, attaches those rows to the PR "
+    "opened from that branch's head, and treats an engineer handback's ledger only as a check against "
+    "its own copy, never as a replacement."
+)
+LEDGER_HELD_STEP_2 = (
+    "You keep the ledger you write for the story branch, attach those rows to the PR opened from that "
+    "branch's head, and treat an engineer handback's ledger only as a check against your own copy, "
+    "never as a replacement."
+)
+LEDGER_HELD_RESUME = (
+    "launch the senior engineer again with the gate's report and the `## Arbitration ledger` you hold "
+    "for the story branch, even before a PR exists"
+)
+LEDGER_HELD_RELAUNCH_BRIEF = (
+    "the brief or resume message that launched the engineer for this head plus the gate's report "
+    "and the held ledger for the named head"
+)
+
+
+def test_the_coordination_section_states_the_coordinator_keeps_its_own_ledger() -> None:
+    assert LEDGER_HELD_COORDINATION in section(SKILL.read_text(), "Coordination")
+
+
+def test_step_2_keeps_its_own_ledger_and_carries_it_in_the_post_gate_resume() -> None:
+    text = ledger_sources()["SKILL.md step 2"]
+    assert LEDGER_HELD_STEP_2 in text
+    assert LEDGER_HELD_RESUME in text
+    assert LEDGER_HELD_RELAUNCH_BRIEF in text
+
+
 @pytest.mark.parametrize("case", ["engineer-deployed", "engineer-no-deployment", "engineer-spike"])
 def test_every_rendered_engineer_brief_carries_the_ledger_clause(case: str, tmp_path: Path) -> None:
     text = " ".join(rendered_brief(tmp_path, RENDER_CASES[case]).split())
-    for anchor in (LEDGER_HEADING, LEDGER_HEADER_ROW, LEDGER_EMPTY, ARBITER_MODEL_FLAG):
+    # The arbitrate-launch instruction moved to the Coordination section (SKL-499), so it is no longer an anchor here.
+    for anchor in (LEDGER_HEADING, LEDGER_HEADER_ROW, LEDGER_EMPTY):
         assert text.count(anchor) == 1, anchor
 
 

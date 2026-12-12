@@ -38,10 +38,21 @@ REAL_CHECK = (
 )
 SCOPE_TESTS = "The tests the real-check rule needs are called for by this brief."
 GATES_ALLOWED = "The pre-PR gate and the review of record that `engineering-workflow` defines stay allowed."
-# QA loads qa-verification, whose evidence PR has a review of record of its own.
+# SKL-499: the story-to-done engineer brief runs no pre-PR gate phase and no arbiter; the coordinator
+# launches each gate phase and the arbiter on its own seat, and only the review of record stays allowed.
+STORY_GATES_ALLOWED = (
+    "You run no pre-PR gate phase and no arbiter: the coordinator launches each pre-PR gate phase "
+    "and the arbiter on its own seat. The review of record that `engineering-workflow` defines stays "
+    "allowed."
+)
+# SKL-499: the story-to-done QA agent runs no pre-PR gate phase and no arbiter either - the gate
+# phase runners and the arbiter are workflow seats the coordinator launches - and the review of
+# record that `engineering-workflow` defines, and the evidence PR's review of record that
+# `qa-verification` defines, stay allowed as role-internal gates.
 QA_GATES_ALLOWED = (
-    "The pre-PR gate and the review of record that `engineering-workflow` defines, and the evidence PR's "
-    "review of record that `qa-verification` defines, stay allowed."
+    "You run no pre-PR gate phase and no arbiter: the coordinator launches each pre-PR gate phase "
+    "and the arbiter on its own seat. The review of record that `engineering-workflow` defines, and "
+    "the evidence PR's review of record that `qa-verification` defines, stay allowed."
 )
 
 # The stop points each brief already defined, restated beside the keep-going sentence.
@@ -158,7 +169,12 @@ def test_keep_going_sentence_appears_once_with_the_brief_stop_point_beside_it(na
 def test_no_self_started_review_sentence_appears_once_and_keeps_the_workflow_gates(name: str) -> None:
     brief = briefs()[name]
     assert brief.count(NO_SELF_REVIEW) == 1, f"{name}: the review sentence must appear exactly once"
-    allowed = QA_GATES_ALLOWED if name.startswith("qa-agent") else GATES_ALLOWED
+    if name.startswith("qa-agent"):
+        allowed = QA_GATES_ALLOWED
+    elif name == "senior-engineer (story-to-done)":
+        allowed = STORY_GATES_ALLOWED
+    else:
+        allowed = GATES_ALLOWED
     assert f"- {NO_SELF_REVIEW} {allowed}" in brief.splitlines(), name
 
 
@@ -187,8 +203,8 @@ def test_the_qa_brief_is_out_of_the_real_check_and_scope_rules() -> None:
 def test_each_sentence_lives_only_in_the_briefs(path: Path) -> None:
     text = path.read_text()
     named = [brief for name, brief in briefs().items() if brief in text]
-    for sentence in (KEEP_GOING, NO_SELF_REVIEW, SCOPE, SCOPE_TESTS, GATES_ALLOWED, QA_GATES_ALLOWED, *REAL_CHECK,
-                     *STOP_POINTS.values()):
+    for sentence in (KEEP_GOING, NO_SELF_REVIEW, SCOPE, SCOPE_TESTS, GATES_ALLOWED, STORY_GATES_ALLOWED,
+                     QA_GATES_ALLOWED, *REAL_CHECK, *STOP_POINTS.values()):
         in_briefs = sum(brief.count(sentence) for brief in named)
         assert text.count(sentence) == in_briefs, f"{path.parent.name}: {sentence!r} appears outside a brief"
 
@@ -198,7 +214,8 @@ def test_none_of_it_reaches_the_shadow_adjudicator_spawn_text(path: Path) -> Non
     text = path.read_text()
     gate = next(heading for heading in re.findall(r"^## (4\..*)$", text, re.MULTILINE))
     shadow = section(text, gate)
-    for phrase in (KEEP_GOING, NO_SELF_REVIEW, SCOPE, SCOPE_TESTS, GATES_ALLOWED, QA_GATES_ALLOWED, *REAL_CHECK,
+    for phrase in (KEEP_GOING, NO_SELF_REVIEW, SCOPE, SCOPE_TESTS, GATES_ALLOWED, STORY_GATES_ALLOWED,
+                   QA_GATES_ALLOWED, *REAL_CHECK,
                    *READ_BACK,
                    RESUME_MESSAGE, *STOP_POINTS.values()):
         assert phrase not in shadow, f"{path.parent.name}: {phrase!r} is in the shadow adjudicator text"
