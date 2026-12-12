@@ -462,17 +462,29 @@ def test_story_to_done_read_backs_check_a_waived_pr_against_the_recorded_sha() -
 # ran on an earlier head of the PR converged before it, or the loop on the head itself converged at
 # its review stage; any other no-entry merged head - an empty ledger, or a branch whose last gate
 # returned findings no later head re-gated to convergence - stops the loop, so skipping `gate-ready`
-# no longer merges an ungated or unconverged head.
+# no longer merges an ungated or unconverged head. Review of record round 4 finding 1: the
+# convergence check is not scoped to no-entry heads - a merged head whose last gate round or loop
+# verifier pass returned findings stops the loop unless every verified finding was filed through the
+# dropped-fixer handling, and a no-entry head gets a third fact for the loop that converged before
+# its fixer commit was dropped and whose findings were all filed, so an unconverged entry-present
+# head no longer merges and a legitimate dropped-fixer merge is not aborted.
 LEDGER_READ_BACK = (
     "The same `headRefOid` must also carry, in the `## Arbitration ledger` you hold for that PR, an "
     "entry for every gate round and every loop verifier pass you ran on it: a round you ran with no "
     "entry is reported with the PR and stops the loop, because the review of record alone never shows "
-    "that the head went through the pre-PR gate. A merged head you ran no gate round and no loop "
-    "verifier pass on carries no entry by design only when one of two facts holds: a gate or a loop "
-    "you ran on an earlier head of the same PR converged before this head, so this head is a delta "
-    "head the review of record covered by delta alone after the PR opened; or the two-lens loop you "
-    "ran on this head itself converged at its review stage before any verifier pass. The read-back "
-    "records which of the two facts covers the head and continues. Any other no-entry merged head is "
+    "that the head went through the pre-PR gate. A merged head whose last gate round or last loop "
+    "verifier pass returned findings rather than convergence is reported with the PR, the ledger's "
+    "head coverage and the last gate result, and stops the loop unless every verified finding that "
+    "pass carried was filed through the gate-ready handling above: the review of record alone never "
+    "shows that the merged head went through a converged pre-PR gate or that its findings were filed. "
+    "A merged head you ran no gate round and no loop verifier pass on carries no entry by design only "
+    "when one of three facts holds: a gate or a loop you ran on an earlier head of the same PR "
+    "converged before this head, so this head is a delta head the review of record covered by delta "
+    "alone after the PR opened; the two-lens loop you ran on this head itself converged at its review "
+    "stage before any verifier pass; or a loop you ran converged and the coordinator then dropped the "
+    "fixer commit that carried the convergence, filing every verified finding the dropped commit "
+    "carried through the gate-ready handling above, so no new head was produced. The read-back records "
+    "which of the three facts covers the head and continues. Any other no-entry merged head is "
     "reported with the PR, the ledger's head coverage and the last gate result, and stops the loop: a "
     "branch whose every head carries no entry, or whose last gate returned findings no later head "
     "re-gated to convergence, merged without a converged pre-PR gate, and the review of record alone "
@@ -487,6 +499,11 @@ def test_story_to_done_read_back_scopes_the_ledger_check_to_the_rounds_it_ran() 
     # Review of record round 3 finding 1: the read-back no longer continues on any no-entry head.
     assert "the read-back records that the head never went through a gate and continues" not in body
     assert "Any other no-entry merged head" in body
+    # Review of record round 4 finding 1: the convergence check covers entry-present heads, not just
+    # no-entry heads, and a dropped-fixer merge whose findings were all filed is not aborted.
+    assert "returned findings rather than convergence" in body
+    assert "one of three facts holds" in body
+    assert "so no new head was produced" in body
 
 
 def test_skills_name_the_comment_pr_review() -> None:
