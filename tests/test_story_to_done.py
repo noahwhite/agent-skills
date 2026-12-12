@@ -61,6 +61,11 @@ def bullets_after(body: str, intro: str) -> str:
     return "\n".join(brief)
 
 
+def test_a_star_bullet_continues_the_list() -> None:
+    body = "Include:\n- First\n* Second\nEnd"
+    assert bullets_after(body, "Include:") == "- First\n* Second"
+
+
 def visible(text: str) -> str:
     """The text a reader of the rendered Markdown sees: HTML comments removed, an unclosed one to the end."""
     return re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.DOTALL)
