@@ -86,20 +86,22 @@ def _outside_fences(text: str) -> str:
     (SKL-499 gate report smaller item)."""
     out = []
     fence: tuple[str, int] | None = None
-    comment_prefix: str | None = None
+    open_comment: tuple[str, int] | None = None  # visible prefix and inline scan position
     lines = text.splitlines()
     i = 0
     while i < len(lines):
         line = lines[i]
         i += 1
+        cursor = 0
         # A fence inside a comment and a comment opener inside a fence are both literal.
-        if comment_prefix is not None:
+        if open_comment is not None:
             _, end, rest = line.partition("-->")
             if not end:
                 continue
-            line = _join_around_comment(comment_prefix, rest, multiline=True)
-            comment_prefix = None
-        marker = _fence_marker(line)
+            prefix, cursor = open_comment
+            line = _join_around_comment(prefix, rest, multiline=True)
+            open_comment = None
+        marker = _fence_marker(line) if cursor == 0 else None
         if fence is not None:
             if marker and marker[0] == fence[0] and marker[1] >= fence[1] and not marker[2]:
                 fence = None
@@ -113,17 +115,16 @@ def _outside_fences(text: str) -> str:
             continue
         # Inline spans can cross soft breaks, but end at the next Markdown block.
         block = [line]
-        if "`" in line and not HEADING.match(line):
+        if "`" in line[cursor:] and not HEADING.match(line):
             while i < len(lines) and lines[i].strip():
                 if _fence_marker(lines[i]) or HEADING.match(lines[i]) or LIST_ITEM.match(lines[i]):
                     break
                 block.append(lines[i])
                 i += 1
         prose = "\n".join(block)
-        if "<!--" not in prose:
+        if prose.find("<!--", cursor) == -1:
             out.append(prose)
             continue
-        cursor = 0
         while match := INLINE_CODE_OR_COMMENT.search(prose, cursor):
             if match.group(1):
                 cursor = match.end()
@@ -131,9 +132,12 @@ def _outside_fences(text: str) -> str:
             prefix = prose[:match.start()]
             comment, end, rest = prose[match.end():].partition("-->")
             if not end or "\n" in comment:
-                # Only the last line can join a fence marker after the comment closes.
-                *complete, comment_prefix = prefix.split("\n")
+                # A real comment is outside any span. Resume past the scanned text on
+                # the last line, even if its backticks closed a span from an earlier line.
+                *complete, last = prefix.split("\n")
                 out.extend(complete)
+                open_comment = (last, len(last.rstrip()))
+                # Return the paragraph lookahead to the comment and fence scanner.
                 i -= prose.count("\n", match.end())
                 break
             # The cursor can move back over whitespace, but every removal shortens the prose.
@@ -141,8 +145,8 @@ def _outside_fences(text: str) -> str:
             cursor = len(prefix.rstrip(" \t"))
         else:
             out.append(prose)
-    if comment_prefix is not None:
-        out.append(comment_prefix)
+    if open_comment is not None:
+        out.append(open_comment[0])
     return "\n".join(out)
 
 
@@ -977,6 +981,20 @@ def test_a_multiline_code_span_keeps_comment_openers_literal(span: str) -> None:
     body = section(f"## Target\nUse {span} here.\n{instruction}", "Target")
     assert body == f"\nUse {span} here.\n{instruction}"
     assert seat_launch_instructions(body) == [instruction]
+
+
+@pytest.mark.parametrize(
+    "following,expected",
+    [
+        ("`<!--`\n- Launch the arbiter.\n", ["- Launch the arbiter."]),
+        ("<!--\nLaunch the arbiter.\n--> and `baz`\n", []),
+    ],
+)
+def test_a_multiline_comment_preserves_the_preceding_span_close(
+    following: str, expected: list[str],
+) -> None:
+    text = "## Target\nUse `foo\nbar` <!-- comment\n--> text\n" + following
+    assert seat_launch_instructions(section(text, "Target")) == expected
 
 
 def test_a_longer_fence_is_not_closed_by_a_shorter_inner_fence() -> None:
