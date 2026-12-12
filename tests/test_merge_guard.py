@@ -473,8 +473,8 @@ LEDGER_READ_BACK = (
     "or loop verifier pass on that head returned findings rather than convergence, report the PR, the "
     "ledger's head coverage and the last gate result and stop the loop unless the senior engineer "
     "filed every verified finding from that pass through the gate-ready handling above. When the "
-    "coordinator drops a fixer commit and the senior engineer files every verified finding from "
-    "that pass without changing code, the restored head already has the "
+    "coordinator drops one or more fixer commits and the senior engineer files every verified "
+    "finding the dropped commits carried without changing code, the restored head already has the "
     "`escalation-verification` entry from the pass before the fix. A merged head on which you ran no "
     "gate round or loop verifier pass can lack an entry in only two cases. Either a gate or loop you "
     "ran converged on an earlier head of the same PR and the review of record covered this head by "
@@ -497,7 +497,10 @@ def test_story_to_done_read_back_scopes_the_ledger_check_to_the_rounds_it_ran() 
     # no-entry heads, and a dropped-fixer merge whose findings were all filed is not aborted.
     assert "returned findings rather than convergence" in body
     assert "one of three facts holds" not in body
-    assert "the senior engineer files every verified finding from that pass" in body
+    assert "the senior engineer files every verified finding the dropped commits carried" in body
+    assert "files every verified finding from that pass" not in body
+    assert "filing every verified finding the dropped commit carried" not in body
+    assert "dropped the fixer commit that carried the convergence" not in body
 
 
 def test_skills_name_the_comment_pr_review() -> None:
