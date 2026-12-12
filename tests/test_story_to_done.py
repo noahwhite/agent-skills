@@ -42,9 +42,7 @@ def bullets_after(body: str, intro: str) -> str:
     (review of record finding 13; the repository keeps test modules self-contained for this
     reason). SKL-499 gate finding 5: a blank line inside the list is skipped, not treated as the
     end; the list ends only at a non-blank line that is neither a bullet nor indented. Review of
-    record finding 11: `* ` and numbered bullets count as bullets here, matching the bullet
-    normalization `tests/test_coordinator_launches_seats.py` applies, so a `* ` bullet never
-    truncates the list the scan reads.
+    record finding 11: `* ` and numbered bullets also continue the list.
     """
     lines = body.splitlines()
     assert intro in lines, f"no intro line {intro!r} in the body"
