@@ -22,3 +22,19 @@ Outcome: two acceptance criteria and four Definition of Done items are verified,
 | DoD docs updated | Verified | `skills/story-to-done/SKILL.md:275` is the revised skill text. |
 | DoD verified in a deployed environment (if needed) | Correct by design | Not needed on the `no-deployment` path. |
 | DoD no critical bugs/regressions | Verified | The focused modules (470 passed) and the full suite are green, and the review of record has no findings. |
+
+## Round 2, after the AC3 amendment, 2026-12-13
+
+On 2026-12-13 the owner amended AC3's second clause to "a delta-reviewed head after a restored head does not stop the loop", replacing "a coordinator reading fact 1 stops only on a head it ran a gate on".
+Under the owner's standing rule for a round after an AC amendment, this round verifies only the amended AC3 and the delta since round 1, from existing evidence and CI.
+The target is unchanged: the merged commit `53034f985e15e596e6937e5c47e033fb385697a4`, an ancestor of `origin/main`, whose tree equals the tree of the reviewed head `a77dd6fb0df5f04c71eebc526ea1f7c095ab8f11`.
+Since round 1, `main` gained only `c9d77ba`, which changes files under `docs/qa-evidence/` alone, so the round 1 rows for AC1, AC2 and the other Definition of Done items stand.
+The raw output is attached to the story as "SKL-504 QA round 2 raw output".
+
+Outcome: AC3 and the Definition of Done item that depends on it are verified, and no item is pending.
+
+| Item | Verdict | Evidence |
+|---|---|---|
+| AC3 first clause: the verbatim pin matches the revised text | Verified | `LEDGER_READ_BACK` (`tests/test_merge_guard.py:466-485`) appears verbatim in `skills/story-to-done/SKILL.md:275` at the target, and the round 1 mutations fail its assert at `:490`. The `ci` pull-request run on the reviewed head ([49034129822](https://github.com/noahwhite/agent-skills/actions/runs/49034129822)) concluded success. |
+| AC3 second clause (amended): a delta-reviewed head after a restored head does not stop the loop | Verified | The first no-entry case at `SKILL.md:275` covers a head the review of record "covered by delta alone after the PR opened" when "the PR opened on the restored head described above with its verifier entry and all verified findings from the dropped commits filed", and ends "Record which case applies and continue". `tests/test_merge_guard.py:499` pins that clause. |
+| DoD all acceptance criteria met | Verified | The round 1 rows for AC1 and AC2, and the AC3 rows above. |
