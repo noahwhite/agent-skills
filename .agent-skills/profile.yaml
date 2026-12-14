@@ -127,6 +127,8 @@ review:
 environments: []
 qa:
   evidence_dir: docs/qa-evidence
+decisions:
+  dir: docs/decisions
 refinement:
   # Roster pinned in the repository profile (SKL-81): the container's baked profile is not
   # the only place these values live. Facilitator is the orchestrating session; its entry is
