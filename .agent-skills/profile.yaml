@@ -73,7 +73,7 @@ review:
     command: >-
       set -o pipefail; out="{output_file}"; case "$out" in /*) ;; *) out="$PWD/$out" ;; esac; mkdir -p "$(dirname "$out")" || exit 1; rm -f -- "$out" || exit 1; d="$(mktemp -d)" || exit 1; agy --model gemini-4-neon-high --dangerously-skip-permissions --settings '{"permissions":{"deny":["command(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}' --output-format json 2> "$d/err" < "{prompt_file}" | jq -rs 'if length == 1 and .[0].status == "SUCCESS" and ((.[0].response // "") | test("\\S")) then .[0].response else error("no successful agy result") end' > "$d/report"; rc=$?; if [ $rc -eq 0 ]; then mv "$d/report" "$out" || rc=1; else cat "$d/err" >&2; fi; rm -rf "$d"; exit $rc
   adjudicator:
-    name: DeepSeek V4.1 Flash
+    name: DeepSeek V4.1 Flash 1214
     runtime: opencode
     model: deepseek/deepseek-flash
   shadow_adjudicators: []
@@ -90,7 +90,7 @@ review:
     # the home profile. Only the hunter is on OpenRouter; the arbiter calls OpenAI directly, so an
     # OpenRouter key limit event takes down the hunt seat alone.
     sweeper:
-      name: DeepSeek V4.1 Flash
+      name: DeepSeek V4.1 Flash 1214
       runtime: opencode
       model: deepseek/deepseek-flash
     # Owner directive 2026-11-21: the hunter runs MiniMax M3.1 Flash on OpenRouter, replacing Kimi
@@ -148,11 +148,11 @@ refinement:
   # three reviewers on three distinct model families, each carrying the repository's
   # --title "{session_title}" placeholder so every launch resolves its own usage.
   reviewers:
-    - name: DeepSeek V4.1 Flash 1017
+    - name: DeepSeek V4.1 Flash 1214
       runtime: command
-      model: openrouter/deepseek/deepseek-v4.1-flash-1017
+      model: deepseek/deepseek-flash
       command: >-
-        opencode run --model openrouter/deepseek/deepseek-v4.1-flash-1017 "Follow the instructions in the attached file exactly. Do not modify any file."
+        opencode run --model deepseek/deepseek-flash "Follow the instructions in the attached file exactly. Do not modify any file."
         --title "{session_title}"
         --file "{prompt_file}" > "{output_file}"
       family: deepseek
@@ -178,7 +178,7 @@ refinement:
 # Both labs verified 2026-10-25; a command seat runs from any orchestrator with a shell.
 story_to_done:
   engineer:
-    name: DeepSeek V4.1 Flash
+    name: DeepSeek V4.1 Flash 1214
     runtime: command
     model: deepseek/deepseek-flash
     effort: high

@@ -82,7 +82,7 @@ review:
     command: >-
       set -o pipefail; out="{output_file}"; case "$out" in /*) ;; *) out="$PWD/$out" ;; esac; mkdir -p "$(dirname "$out")" || exit 1; rm -f -- "$out" || exit 1; d="$(mktemp -d)" || exit 1; agy --model gemini-4-neon-high --dangerously-skip-permissions --settings '{"permissions":{"deny":["command(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}' --output-format json 2> "$d/err" < "{prompt_file}" | jq -rs 'if length == 1 and .[0].status == "SUCCESS" and ((.[0].response // "") | test("\\S")) then .[0].response else error("no successful agy result") end' > "$d/report"; rc=$?; if [ $rc -eq 0 ]; then mv "$d/report" "$out" || rc=1; else cat "$d/err" >&2; fi; rm -rf "$d"; exit $rc
   adjudicator:
-    name: DeepSeek V4.1 Flash
+    name: DeepSeek V4.1 Flash 1214
     runtime: opencode
     model: deepseek/deepseek-flash
   shadow_adjudicators:
@@ -185,7 +185,7 @@ refinement:
 # A command seat runs from any orchestrator with a shell: the skill fills {model} and {effort}.
 story_to_done:
   engineer:
-    name: DeepSeek V4.1 Flash
+    name: DeepSeek V4.1 Flash 1214
     runtime: command
     model: deepseek/deepseek-flash
     effort: high
