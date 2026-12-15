@@ -85,15 +85,20 @@ def _outside_fences(text: str) -> str:
     return "\n".join(lines)
 
 
-def section(text: str, heading: str) -> str:
-    """Return the section body with fenced text blanked and HTML comments removed."""
+def _prose(text: str) -> str:
+    """Return text with fenced code blocks blanked and HTML comments removed."""
     # Keep a word break across spaces or multiline comments, but join split words.
-    blanked = re.sub(
+    return re.sub(
         r" ?<!--.*?(?:-->|\Z) ?",
         lambda m: " " if "\n" in m[0] or m[0] != m[0].strip() else "",
         _outside_fences(text),
         flags=re.DOTALL,
     )
+
+
+def section(text: str, heading: str) -> str:
+    """Return the section body with fenced text blanked and HTML comments removed."""
+    blanked = _prose(text)
     match = re.search(rf"^## {re.escape(heading)}\s*$", blanked, re.MULTILINE)
     assert match, f"missing section: {heading}"
     rest = blanked[match.end():]
@@ -250,6 +255,14 @@ CALLER_SUPPLIES_EVERY_REPORT = (
     "Under story-to-done the caller supplies every reviewer, adjudicator and phase report, and the "
     "role launches none"
 )
+WORKFLOW_OPTIONAL_REVIEWERS_OVERRIDE = (
+    "Under story-to-done the caller launches each enabled `profile.review.optional_reviewers` "
+    "entry and returns the report, and the role launches none."
+)
+WORKFLOW_SHADOW_ADJUDICATORS_OVERRIDE = (
+    "Under story-to-done the caller launches each enabled `profile.review.shadow_adjudicators` "
+    "entry and returns the report, and the role launches none."
+)
 
 
 def test_each_skill_a_role_loads_states_the_caller_supplies_every_report() -> None:
@@ -258,18 +271,84 @@ def test_each_skill_a_role_loads_states_the_caller_supplies_every_report() -> No
         assert text.count(CALLER_SUPPLIES_EVERY_REPORT) == 1, path
 
 
+def test_engineering_workflow_overrides_optional_reviewers_and_shadow_adjudicators_under_story_to_done() -> None:
+    text = WORKFLOW.read_text()
+    assert WORKFLOW_OPTIONAL_REVIEWERS_OVERRIDE in section(text, "6. Optional reviewers (never blocking)")
+    assert WORKFLOW_SHADOW_ADJUDICATORS_OVERRIDE in section(text, "7. Review of record (required)")
+
+
 # SKL-516 AC5: no role brief or role-facing skill text under story-to-done tells a role to launch,
-# resume or coordinate another agent, reviewers included. The guard scans the role-facing texts
-# (Coordination, both step brief lists, both brief assets); every sentence carrying a launch verb
+# resume, coordinate or orchestrate another agent, reviewers included. The guard scans the
+# role-facing texts (Coordination, both step brief lists, both brief assets, and the
+# story-to-done-scoped text of the three skills roles load); every sentence carrying a launch verb
 # must be on the allowlist, and a sentence telling a role to launch is not on it.
 # The launch verbs the guard scans for; `coordinator` and `coordination` are the noun forms the
 # skill's own rules are written in, so only the verb forms match.
-LAUNCH_VERB = re.compile(r"\b(launch\w*|spawn\w*|resum\w*|coordinat(?:e|es|ed|ing))\b", re.IGNORECASE)
+LAUNCH_VERB = re.compile(
+    r"\b(launch\w*|spawn\w*|resum\w*|coordinat(?:e|es|ed|ing)|orchestrat\w*)\b",
+    re.IGNORECASE,
+)
+STORY_TO_DONE_MENTION = re.compile(r"\bstory-to-done\b", re.IGNORECASE)
+OUTSIDE_STORY_TO_DONE = re.compile(
+    r"^(?:[-*+]\s+|\d+\.\s+)?outside\s+story-to-done\b",
+    re.IGNORECASE,
+)
+SENTENCE_SPLIT = re.compile(r"(?<=[.!?])[*_`\"'\u201d)\]]*\s+")
+
+
+def _prose_sentences(text: str) -> list[str]:
+    """Split prose into normalized sentences across paragraphs, headings, bullets and punctuation."""
+    result: list[str] = []
+    for block in re.split(r"\n\s*\n+|\n(?=\s*(?:[-*+]|\d+\.)\s)|\n(?=#{1,6}\s)", _prose(text)):
+        lines = [ln for ln in block.splitlines() if not re.match(r"^\s*#{1,6}\s", ln)]
+        joined = " ".join(ln.strip() for ln in lines if ln.strip())
+        if not joined:
+            continue
+        for sent in SENTENCE_SPLIT.split(joined):
+            cleaned = sent.strip()
+            if cleaned:
+                result.append(cleaned)
+    return result
+
+
+def story_to_done_scoped(text: str) -> str:
+    """Return the story-to-done-scoped sentences of a loaded skill.
+
+    Includes every sentence that mentions `story-to-done` except sentences strictly qualified as
+    `Outside story-to-done` (with no second `story-to-done` mention), plus any sentence appended
+    on the same physical line after an in-scope `story-to-done` sentence.
+    """
+    scoped: list[str] = []
+    seen: set[str] = set()
+
+    def _is_outside_only(sent: str) -> bool:
+        return bool(OUTSIDE_STORY_TO_DONE.match(sent)) and len(STORY_TO_DONE_MENTION.findall(sent)) == 1
+
+    for sent in _prose_sentences(text):
+        if STORY_TO_DONE_MENTION.search(sent) and not _is_outside_only(sent):
+            scoped.append(sent)
+            seen.add(sent)
+
+    for line in _prose(text).splitlines():
+        if not STORY_TO_DONE_MENTION.search(line):
+            continue
+        in_scope = False
+        for sent in SENTENCE_SPLIT.split(line.strip()):
+            cleaned = sent.strip()
+            if not cleaned:
+                continue
+            if STORY_TO_DONE_MENTION.search(cleaned):
+                in_scope = not _is_outside_only(cleaned)
+            elif in_scope and cleaned not in seen:
+                scoped.append(cleaned)
+                seen.add(cleaned)
+
+    return "\n".join(scoped)
 
 
 def launch_sentences(text: str) -> list[str]:
     """The sentences of the role-facing text that carry a launch verb."""
-    return [s for s in re.split(r"(?<=[.!?])\s+", text) if LAUNCH_VERB.search(s)]
+    return [s for s in SENTENCE_SPLIT.split(text) if LAUNCH_VERB.search(s)]
 
 
 def role_facing() -> dict[str, str]:
@@ -281,12 +360,17 @@ def role_facing() -> dict[str, str]:
                                       "Brief it as a QA agent, with only:"),
         "engineer asset": (ASSETS / "brief-engineer.md").read_text(),
         "qa asset": (ASSETS / "brief-qa.md").read_text(),
+        "engineering-workflow": story_to_done_scoped(WORKFLOW.read_text()),
+        "qa-verification": story_to_done_scoped(QA_SKILL.read_text()),
+        "adversarial-review-pipeline": story_to_done_scoped(PIPELINE.read_text()),
     }
 
 
 # The role-facing sentences that carry a launch verb and launch nothing a role runs: the
-# coordinator's own launches, the coordinator's resume-or-relaunch of a role, and the prohibitions
-# the briefs keep. A sentence telling a role to launch, resume or coordinate is not on this list.
+# coordinator's own launches, the coordinator's resume-or-relaunch of a role, the prohibitions
+# the briefs keep, and the caller-supplies / story-to-done override sentences in the three loaded
+# skills. A sentence telling a role to launch, resume, coordinate or orchestrate is not on this
+# list.
 LAUNCH_ALLOWLIST = frozenset({
     "In a top-level run, the session that loaded this skill is the coordinator: it coordinates the "
     "workflow by launching each workflow seat on that seat's resolved runtime, and moves the workflow "
@@ -323,6 +407,17 @@ LAUNCH_ALLOWLIST = frozenset({
     "and orchestrate none: the coordinator launches each pre-PR gate phase and the arbiter on its own "
     "seat, and the evidence PR's review of record's reviewer and adjudicator on their `profile.review` "
     "seats.",
+    "Under story-to-done the caller supplies every reviewer, adjudicator and phase report, and the "
+    "role launches none: the caller launches the review of record's reviewer and adjudicator on their "
+    "`profile.review` seats and returns both reports to the role, which posts the review of record.",
+    "Under story-to-done the caller supplies every reviewer, adjudicator and phase report, and the "
+    "role launches none: the caller launches the evidence PR's reviewer and adjudicator on their "
+    "`profile.review` seats and returns both reports to the role, which posts the review of record.",
+    "Under story-to-done the caller supplies every reviewer, adjudicator and phase report, and the "
+    "role launches none: the caller launches each phase on its seat and supplies the role with its "
+    "report.",
+    WORKFLOW_OPTIONAL_REVIEWERS_OVERRIDE,
+    WORKFLOW_SHADOW_ADJUDICATORS_OVERRIDE,
 })
 
 

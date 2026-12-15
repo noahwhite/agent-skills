@@ -781,13 +781,27 @@ def test_resumed_story_names_the_qa_environment() -> None:
 
 # SKL-516: the roles launch no agent and orchestrate none, so the nesting rule binds only the
 # coordinator's own launches, and the nested stop in Arguments already covers every seat the run
-# launches.
+# launches, with no exemption or narrowing of seat coverage.
+NESTED_EXEMPTION_WORDS = re.compile(r"\b(?:except\w*|exempt\w*)\b", re.IGNORECASE)
+STEP_2_ROLES_LAUNCH_NONE = (
+    "The engineer and the QA agent launch no agent and orchestrate none, so the nesting rule binds "
+    "only the launches you make; the stop in Arguments above already covers every seat this run "
+    "launches."
+)
+
+
 def test_the_roles_launch_no_agent_and_the_nesting_rule_binds_the_coordinator_only() -> None:
     body = section(SKILL.read_text(), "2. Senior engineer: implement to deployment review")
-    assert "The engineer and the QA agent launch no agent and orchestrate none" in body
-    assert "so the nesting rule binds only the launches you make" in body
+    lines = body.splitlines()
+    assert STEP_2_ROLES_LAUNCH_NONE in lines
     assert "spawns reviewers of its own" not in body
     assert "launch their review roles" not in body
+    start = next(i for i, line in enumerate(lines) if line.startswith("Spawn a clean, neutral subagent"))
+    end = lines.index("It must include:")
+    for line in lines[start:end]:
+        assert not NESTED_EXEMPTION_WORDS.search(line), (
+            f"step 2 nesting prose carries an exemption next to the nesting rule: {line!r}"
+        )
 
 
 def test_nesting_guidance_stays_runtime_neutral() -> None:
@@ -1095,9 +1109,10 @@ METRICS_LAUNCH_POINTS = (
     "`profile.review.pre_pr.simplicity_reviewer`, the verifier on `profile.review.pre_pr.arbiter`, and "
     "the fix stage on `profile.review.pre_pr.fixer` - carrying its entry's runtime and model and "
     "`not set` for the effort of an entry that carries none. Each launch on a `profile.review` seat "
-    "the coordinator makes for the review of record is a launch row too: the reviewer and the "
-    "adjudicator, carrying their entries' runtime and model and `not set` for the effort of an entry "
-    "that carries none."
+    "the coordinator makes for the review of record is a launch row too: the reviewer, the "
+    "adjudicator, and each enabled `profile.review.optional_reviewers` and "
+    "`profile.review.shadow_adjudicators` entry, carrying their entries' runtime and model and "
+    "`not set` for the effort of an entry that carries none."
 )
 METRICS_EXTRAS = (
     "- **Extras:** take each `story-to-done` extra at the step that observes it: **Start** from the step 1 "
@@ -2630,25 +2645,36 @@ BRIEF_PERMISSION_LINES = (
     "review\" at `skills/engineering-workflow/SKILL.md:NN`; the QA agent's reads \"post the review of "
     "record on the PR\" at `skills/qa-verification/SKILL.md:NN`.",
 )
-# SKL-516: the review-ready handling returns the review of record's reports to the role, which
-# posts the review of record on its own PR; the post subject is the role, never the coordinator.
+# SKL-516: the review-ready handling returns the review of record's reports (plus any enabled
+# optional reviewers and shadow adjudicators) to the role, which posts the review of record on its
+# own PR; the post subject is the role, never the coordinator.
 REVIEW_READY_STEP_2 = (
     "A `review-ready` handback is its own handback class, neither final nor blocked, like `gate-ready`: "
     "it is handled here and does not go to the step 0 checklist read-back or the checks below. The "
     "engineer reached a review of record step at a head its review of record does not cover yet. The "
     "coordinator launches the review of record's reviewer and adjudicator on their `profile.review` "
-    "seats against the full head SHA the handback names, records both reports, and returns them to the "
-    "senior engineer, which acts on the adjudication, posts the review of record, and continues; any "
-    "head a fix produces is handed back as `review-ready` for that head again."
+    "seats against the full head SHA the handback names, and launches each enabled "
+    "`profile.review.optional_reviewers` and `profile.review.shadow_adjudicators` entry against that "
+    'head, recording "<name>: disabled" for any disabled entry, records the reports, and returns them '
+    "to the senior engineer, which acts on the adjudication, posts the review of record, and "
+    "continues; any head a fix produces is handed back as `review-ready` for that head again."
 )
 REVIEW_READY_STEP_3 = (
     "A `review-ready` handback is its own handback class, neither final nor blocked: it is handled here "
     "and does not go to the step 0 checklist read-back or the checks below. The QA agent reached the "
     "evidence PR's review of record at a head its review of record does not cover yet. The coordinator "
     "launches the evidence PR's review of record's reviewer and adjudicator on their `profile.review` "
-    "seats against the full head SHA the handback names, records both reports, and returns them to the "
-    "QA agent, which posts the review of record, merges the evidence PR, and continues."
+    "seats against the full head SHA the handback names, and launches each enabled "
+    "`profile.review.optional_reviewers` and `profile.review.shadow_adjudicators` entry against that "
+    'head, recording "<name>: disabled" for any disabled entry, records the reports, and returns them '
+    "to the QA agent, which posts the review of record, merges the evidence PR, and continues."
 )
+
+
+def test_step_2_and_step_3_carry_the_review_ready_handling() -> None:
+    text = SKILL.read_text()
+    assert REVIEW_READY_STEP_2 in section(text, STEP_2).splitlines()
+    assert REVIEW_READY_STEP_3 in section(text, STEP_3_HEADING).splitlines()
 
 
 def test_only_the_on_path_lines_tell_the_coordinator_to_post_or_comment() -> None:
@@ -2672,7 +2698,10 @@ def test_only_the_on_path_lines_tell_the_coordinator_to_post_or_comment() -> Non
         assert line in home.splitlines(), f"an on-path post line left its section: {line}"
     # The owner-wait rule reads the story's comments and names a comment as owner input; it posts none.
     # SKL-516: the review-ready handling returns the review of record's reports to the role, which
-    # posts the review of record on its own PR; the coordinator posts nothing.
+    # posts the review of record on its own PR; the coordinator posts nothing. Both coordinator steps
+    # are pinned as present in their own sections as well as permitted here.
+    assert REVIEW_READY_STEP_2 in section(text, STEP_2).splitlines()
+    assert REVIEW_READY_STEP_3 in section(text, STEP_3_HEADING).splitlines()
     allowed = {"- " + OFF_PATH, METRICS_POINTER, *on_path, *OWNER_WAIT_RULE, *brief_lines,
                REVIEW_READY_STEP_2, REVIEW_READY_STEP_3}
     merge_rule = "needs a delta review posted before merging"
@@ -4344,9 +4373,9 @@ STEP_3_HEADING = "3. QA agent: verify the deployed story"
 # SKL-499 re-pinned it for the review-of-record finding 5 QA permission rewrite ("You run no pre-PR gate
 # phase and no arbiter..."), which carries no ruling. SKL-516 re-pinned it for the QA brief's launch
 # rule (the role launches no agent, model or reviewer process, and the coordinator launches the
-# evidence PR's review of record's seats) and the step 3 `review-ready` handling, which carry no
-# ruling.
-STEP_3_SHA256 = "95ff682c8c3c63e5af11f81fb96077e71e58ba730c433a2b159e5b3a7337963a"
+# evidence PR's review of record's seats) and the step 3 `review-ready` handling (including enabled
+# optional reviewers and shadow adjudicators), which carry no ruling.
+STEP_3_SHA256 = "3b47c3cd93d683b0f3ee2f7dfaa19e3e7a55c70a50ca9d569b83b509d5ce03b2"
 # SKL-138 re-pinned IN_PROGRESS_SHA256 for the step 4 nested launch line (NESTED_STEP_4), which carries no pending item.
 # SKL-346 re-pinned IN_PROGRESS_SHA256 for the arbitration ledger hand-back lines, which carry no pending item.
 # SKL-499 re-pinned IN_PROGRESS_SHA256 for the ledger hand-back line's sole-writer reword, which carries no pending item.
@@ -4810,8 +4839,19 @@ def test_steps_2_3_and_4_launch_in_the_foreground_when_nested() -> None:
 
 
 def test_every_other_role_launch_is_foreground_and_a_runtime_without_one_stops() -> None:
-    assert NESTED_EVERY_LAUNCH in arguments_lines()
-    assert NESTED_NO_FOREGROUND_STOP in arguments_lines()
+    lines = arguments_lines()
+    assert NESTED_EVERY_LAUNCH in lines
+    assert NESTED_NO_FOREGROUND_STOP in lines
+    stop_idx = lines.index(NESTED_NO_FOREGROUND_STOP)
+    assert lines[stop_idx + 1] == NESTED_IDENTICAL, (
+        "no bullet may be inserted right after the nested foreground stop to narrow or exempt a seat"
+    )
+    for line in lines:
+        if line == NESTED_UNRESOLVED:
+            continue
+        assert not NESTED_EXEMPTION_WORDS.search(line), (
+            f"Arguments carries an unexpected exemption near the nested stop: {line!r}"
+        )
 
 
 def test_every_nested_line_is_visible_when_rendered() -> None:
