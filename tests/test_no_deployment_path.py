@@ -724,7 +724,7 @@ def test_qa_added_blocks_appear_once_in_order() -> None:
 # SKL-516 re-baselined it for its change outside the blocks: the "Await the gate" bullet carries
 # the story-to-done caller-supplies statement and scopes the role's own launch mechanics (lines
 # 148-152) to outside story-to-done; tests/test_qa_await_gate.py pins the bullet whole.
-QA_BASE_SHA256 = "a6a045bf79d6f562709256c42fdbbfec266c8ca76513858e07cf9f975117bd4a"
+QA_BASE_SHA256 = "d9a92c144b703285c6caf9c97e71eaea05fa714c2f23cd17d2df9609d8e180c6"
 
 
 def test_qa_text_outside_the_added_blocks_is_unchanged() -> None:

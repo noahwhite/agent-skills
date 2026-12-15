@@ -23,7 +23,7 @@ FOREGROUND = (
     "returns both reports to the role, which posts the review of record."
 )
 GATE_COMMANDS = (
-    "  Outside story-to-done, these two launches are the gate commands; shadow adjudicators and "
+    "  Outside story-to-done, these two launches are the gate commands. Shadow adjudicators and "
     "optional reviewers stay non-blocking, as `references/code-review.md` defines."
 )
 BACKGROUNDED = (

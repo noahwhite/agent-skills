@@ -781,12 +781,22 @@ def test_resumed_story_names_the_qa_environment() -> None:
 
 # SKL-516: the roles launch no agent and orchestrate none, so the nesting rule binds only the
 # coordinator's own launches, and the nested stop in Arguments already covers every seat the run
-# launches, with no exemption or narrowing of seat coverage.
+# launches, with no exemption or narrowing of seat coverage. Pinning the whole step 2 span catches
+# any added line or wording tweak (such as an `unless` exemption) without depending on a word list.
 NESTED_EXEMPTION_WORDS = re.compile(r"\b(?:except\w*|exempt\w*)\b", re.IGNORECASE)
 STEP_2_ROLES_LAUNCH_NONE = (
     "The engineer and the QA agent launch no agent and orchestrate none, so the nesting rule binds "
     "only the launches you make; the stop in Arguments above already covers every seat this run "
     "launches."
+)
+STEP_2_NESTING_SPAN = (
+    "Spawn a clean, neutral subagent on `engineer-model` at `engineer-effort`, and brief it as a "
+    "senior engineer working this story.",
+    "With `nested=yes`, make this launch in the foreground, so the call returns the engineer's "
+    "handback to you; with `nested=no`, make it in the runtime's default mode.",
+    STEP_2_ROLES_LAUNCH_NONE,
+    "If a seat cannot launch, stop and say so.",
+    "The brief carries facts and constraints, never your expectations about the outcome.",
 )
 
 
@@ -796,12 +806,16 @@ def test_the_roles_launch_no_agent_and_the_nesting_rule_binds_the_coordinator_on
     assert STEP_2_ROLES_LAUNCH_NONE in lines
     assert "spawns reviewers of its own" not in body
     assert "launch their review roles" not in body
-    start = next(i for i, line in enumerate(lines) if line.startswith("Spawn a clean, neutral subagent"))
+    start = next(
+        (i for i, line in enumerate(lines) if line.startswith("Spawn a clean, neutral subagent")),
+        None,
+    )
+    assert start is not None, "step 2 is missing the senior-engineer spawn line"
+    assert "It must include:" in lines, "step 2 is missing the 'It must include:' brief intro line"
     end = lines.index("It must include:")
-    for line in lines[start:end]:
-        assert not NESTED_EXEMPTION_WORDS.search(line), (
-            f"step 2 nesting prose carries an exemption next to the nesting rule: {line!r}"
-        )
+    assert tuple(lines[start:end]) == STEP_2_NESTING_SPAN, (
+        f"step 2 nesting span changed or carries an added line: {lines[start:end]!r}"
+    )
 
 
 def test_nesting_guidance_stays_runtime_neutral() -> None:
