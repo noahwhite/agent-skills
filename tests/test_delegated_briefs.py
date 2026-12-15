@@ -39,20 +39,26 @@ REAL_CHECK = (
 SCOPE_TESTS = "The tests the real-check rule needs are called for by this brief."
 GATES_ALLOWED = "The pre-PR gate and the review of record that `engineering-workflow` defines stay allowed."
 # SKL-499: the story-to-done engineer brief runs no pre-PR gate phase and no arbiter; the coordinator
-# launches each gate phase and the arbiter on its own seat, and only the review of record stays allowed.
+# launches each gate phase and the arbiter on its own seat. SKL-516: the role launches no agent,
+# model or reviewer process and orchestrates none, and hands back `review-ready` with the full head
+# SHA whenever a step needs a review the coordinator runs.
 STORY_GATES_ALLOWED = (
-    "You run no pre-PR gate phase and no arbiter: the coordinator launches each pre-PR gate phase "
-    "and the arbiter on its own seat. The review of record that `engineering-workflow` defines stays "
-    "allowed."
+    "You run no pre-PR gate phase and no arbiter, and you launch no agent, model or reviewer "
+    "process and orchestrate none: the coordinator launches each pre-PR gate phase and the arbiter "
+    "on its own seat, and the review of record's reviewer and adjudicator on their `profile.review` "
+    "seats. When a step needs a review the coordinator runs, hand back `review-ready` with the full "
+    "head SHA; the coordinator supplies the report."
 )
-# SKL-499: the story-to-done QA agent runs no pre-PR gate phase and no arbiter either - the gate
-# phase runners and the arbiter are workflow seats the coordinator launches - and the review of
-# record that `engineering-workflow` defines, and the evidence PR's review of record that
-# `qa-verification` defines, stay allowed as role-internal gates.
+# SKL-516: the story-to-done QA agent launches no agent, model or reviewer process and orchestrates
+# none either; the coordinator launches the gate phase runners, the arbiter, and the evidence PR's
+# review of record's reviewer and adjudicator, and the role hands back `review-ready` with the full
+# head SHA whenever a step needs a review the coordinator runs.
 QA_GATES_ALLOWED = (
-    "You run no pre-PR gate phase and no arbiter: the coordinator launches each pre-PR gate phase "
-    "and the arbiter on its own seat. The review of record that `engineering-workflow` defines, and "
-    "the evidence PR's review of record that `qa-verification` defines, stay allowed."
+    "You run no pre-PR gate phase and no arbiter, and you launch no agent, model or reviewer "
+    "process and orchestrate none: the coordinator launches each pre-PR gate phase and the arbiter "
+    "on its own seat, and the evidence PR's review of record's reviewer and adjudicator on their "
+    "`profile.review` seats. When a step needs a review the coordinator runs, hand back `review-ready` "
+    "with the full head SHA; the coordinator supplies the report."
 )
 
 # The stop points each brief already defined, restated beside the keep-going sentence.

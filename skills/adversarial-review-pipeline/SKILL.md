@@ -55,7 +55,7 @@ Sweep, verify, arbitrate, then fix.
 
 ## The helper script
 
-[scripts/run-adversarial-pipeline.sh](scripts/run-adversarial-pipeline.sh) runs the preflight and launches each model phase generically.
+[scripts/run-adversarial-pipeline.sh](scripts/run-adversarial-pipeline.sh) runs the preflight and launches each model phase generically. Under story-to-done the caller supplies every reviewer, adjudicator and phase report, and the role launches none: the caller launches each phase on its seat and supplies the role with its report.
 Its header documents every option and exit code.
 
 Invoke it by its installed absolute path, with the current directory in the repository under review.

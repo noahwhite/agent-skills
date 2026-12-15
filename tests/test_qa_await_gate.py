@@ -11,9 +11,15 @@ COPIES = sorted((ROOT / "skills").glob("*/references/todo-tracking.md"))
 STEP_5 = "5. Check the evidence into the repository"
 
 AWAIT_HEAD = "- **Await the gate.**"
+# SKL-516 re-pinned FOREGROUND: the await bullet's first line carries the story-to-done
+# caller-supplies statement in place (the role launches none; the caller launches the evidence
+# PR's reviewer and adjudicator and returns both reports).
 FOREGROUND = (
     "  Launch the reviewer and the adjudicator in the foreground where the runtime supports it, "
-    "so each stays awaitable until it exits."
+    "so each stays awaitable until it exits. Under story-to-done the caller supplies every reviewer, "
+    "adjudicator and phase report, and the role launches none: the caller launches the evidence "
+    "PR's reviewer and adjudicator on their `profile.review` seats and returns both reports to the "
+    "role, which posts the review of record."
 )
 GATE_COMMANDS = (
     "  These two launches are the gate commands; shadow adjudicators and optional reviewers stay "

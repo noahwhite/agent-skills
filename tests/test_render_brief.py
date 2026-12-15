@@ -72,8 +72,11 @@ ENGINEER_LINES = [
     "The tests the real-check rule needs are called for by this brief.",
     NO_SELF_REVIEW,
     "Don't add features, tests, files, docs or refactors the brief or the story's acceptance criteria don't call for.",
-    "You run no pre-PR gate phase and no arbiter: the coordinator launches each pre-PR gate phase and the "
-    "arbiter on its own seat. The review of record that `engineering-workflow` defines stays allowed.",
+    "You run no pre-PR gate phase and no arbiter, and you launch no agent, model or reviewer process and "
+    "orchestrate none: the coordinator launches each pre-PR gate phase and the arbiter on its own seat, and "
+    "the review of record's reviewer and adjudicator on their `profile.review` seats. When a step needs a "
+    "review the coordinator runs, hand back `review-ready` with the full head SHA; the coordinator "
+    "supplies the report.",
     "- The engineer never does pre-PR arbitration (`adversarial-review-pipeline` Phase 3, `engineering-workflow` step 4 "
     "Verify stage) or rules a finding valid, invalid or accepted risk or the gate converged (applying the gate's scope "
     "guard is not arbitration), and fixes what QA ruled not met or the adjudicator ruled valid, except what "
@@ -114,9 +117,11 @@ QA_LINES = [
     "coordinator or before a risky step.",
     "The stop this brief already defines still holds: hand back any item left outstanding with its owner.",
     NO_SELF_REVIEW,
-    "You run no pre-PR gate phase and no arbiter: the coordinator launches each pre-PR gate phase and the arbiter "
-    "on its own seat. The review of record that `engineering-workflow` defines, and the evidence PR's review of "
-    "record that `qa-verification` defines, stay allowed.",
+    "You run no pre-PR gate phase and no arbiter, and you launch no agent, model or reviewer process and "
+    "orchestrate none: the coordinator launches each pre-PR gate phase and the arbiter on its own seat, and "
+    "the evidence PR's review of record's reviewer and adjudicator on their `profile.review` seats. When a "
+    "step needs a review the coordinator runs, hand back `review-ready` with the full head SHA; the "
+    "coordinator supplies the report.",
     "- The secrets rule (never write secrets to files or argv).",
 ]
 
@@ -666,11 +671,14 @@ def pin(text: str, scratch: str) -> str:
 # lines and their per-path state move. SKL-499 review of record re-pinned all six: the QA brief's gate permission
 # now runs no pre-PR gate phase and no arbiter, and the engineer brief's gate handback item carries the fix cycle,
 # the relaunch, the deploy and the post-convergence re-handback.
-DEPLOYED_QA_SHA256 = "560d40199f1e433be95c9200178003472ee70fb4067aec1cffb2fa3766028a38"
+# SKL-516 re-pinned all three for the QA brief's launch rule: the role launches no agent, model or
+# reviewer process and orchestrates none, and hands back `review-ready` with the full head SHA
+# whenever a step needs a review the coordinator runs.
+DEPLOYED_QA_SHA256 = "9a865740f93cd2685bc1edf2821ad2d854d5297f183b6924ef97bfc8028d2495"
 # Fixed inputs: story ABC-123, round 1, the two LINKS above.
-SPIKE_QA_SHA256 = "c014ca8479d43d62d8d9ececc9e1e57202e1adea54ee1ffa638933727702c7a2"
+SPIKE_QA_SHA256 = "f3e5b1a2916743dbd096eb15823f2d166600753fc52c51d0f39190c3ec84f903"
 # Fixed inputs: story ABC-123, round 1, commit SHA above.
-NO_DEPLOYMENT_QA_SHA256 = "954939160d430d9d137638732e25eee66b9f0caa12be5bfc67fda554d9e4ed7c"
+NO_DEPLOYMENT_QA_SHA256 = "2a3692384d793505a58e77fe943f313159271855f49e8eb42b6780bc53cf3694"
 # Fixed inputs: story ABC-123, one engineer render per path. SKL-346 pinned them for the ledger; SKL-410 re-pinned
 # all three for the role permission lines and their per-path state move. SKL-70 re-pinned all three because it moves
 # the engineering-workflow lines that the engineer brief assets cite. The severity gate re-pinned all three for the
@@ -684,11 +692,13 @@ NO_DEPLOYMENT_QA_SHA256 = "954939160d430d9d137638732e25eee66b9f0caa12be5bfc67fda
 # return the ledger unchanged and add no arbitration rows. The SKL-499 gate finding 4 re-pinned all three: the
 # gate handback item now names the base ref `origin/<integration branch>`. The SKL-499 review of record re-pinned
 # all three again: the gate handback item now carries the fix cycle, the resume-or-relaunch, the deploy and the
-# post-convergence re-handback.
+# post-convergence re-handback. SKL-516 re-pinned all three for the engineer brief's launch rule:
+# the role launches no agent, model or reviewer process and orchestrates none, and hands back
+# `review-ready` with the full head SHA whenever a step needs a review the coordinator runs.
 ENGINEER_SHA256 = {
-    "deployed": "a407b69028a1b1826fa4fe2bbbee2b296cc94a5b55105f38eddb68e1ee18c563",
-    "no-deployment": "80feeba4216d842c18ec471b94eb521f209df6002637929c8af98087c8780b3f",
-    "spike": "0de0d944781aeaff69d89c1dce9ce113b8dcdb0b365ee850ae6c76c9a7bd3f5c",
+    "deployed": "d7a300197909fa00b8f1e18bb21c8a6dda5598d44d2c133079f7763890f1811b",
+    "no-deployment": "64839cdd97f246da1972878b18d3e0d692d6e09f45287104e407848aa259a380",
+    "spike": "02cd98e471e391dc102f4990a287246386c3093095b71aa73bf2f3f7dd8aed4c",
 }
 
 

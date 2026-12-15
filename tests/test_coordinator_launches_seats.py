@@ -10,6 +10,18 @@ channel. The senior engineer brief tells the engineer to run no pre-PR gate phas
 `skills/engineering-workflow/SKILL.md` step 4 states that when the caller supplies the gate's report
 for the head under review, that report is the gate's output and the engineer runs no gate phase.
 
+SKL-516 narrows the last rule to every launch: only the root session launches agents and
+orchestrates them - the workflow seats, each pre-PR gate phase, the arbiter, the review of record's
+reviewer and adjudicator, and the QA evidence PR's reviewers - no launched role launches, resumes or
+orchestrates any agent, model or reviewer process, and no "stays allowed" carve-out remains. Each
+role brief tells the role to launch none and to hand back `review-ready` with the full head SHA
+whenever a step needs a review the coordinator runs; the coordinator steps launch the review of
+record's reviewer and adjudicator on their `profile.review` seats, record their reports and return
+them to the role that posts the review of record. Each skill a role loads
+(`engineering-workflow`, `qa-verification`, `adversarial-review-pipeline`) states that under
+story-to-done the caller supplies every reviewer, adjudicator and phase report and the role launches
+none.
+
 The engineer brief carries the gate exchange: at `engineering-workflow` step 4 the engineer hands the
 gated head back as `gate-ready` without opening the PR, and step 2's coordinator logic classifies that
 handback before the step 0 read-back and the blocked stop, launches each pre-PR gate phase and the
@@ -148,15 +160,25 @@ COORDINATOR_RECORDS = (
 FINDINGS_RETURN = (
     "returns valid gate findings to the senior engineer as fixes through the step 2 gate-ready channel"
 )
-# AC5: no launched role coordinates.
+# AC5 (SKL-499): no launched role coordinates. SKL-516: only the root session launches agents and
+# orchestrates them, and no launched role launches, resumes or orchestrates any agent.
 NO_ROLE_COORDINATES = "No role the coordinator launches acts as coordinator"
-ROLE_INTERNAL_REVIEWERS = "are not workflow seats and stay allowed"
+ROOT_SESSION_ONLY = (
+    "Only the root session launches agents and orchestrates them, and passes each report to the role "
+    "that needs it: the workflow seats, each pre-PR gate phase, the arbiter, the review of record's "
+    "reviewer and adjudicator, and the QA evidence PR's reviewers are all launches of the root session"
+)
+NO_ROLE_LAUNCHES = "No launched role launches, resumes or orchestrates any agent, model or reviewer process"
 
 # AC2's brief side: the engineer brief bullet, as one line in the step 2 brief list and in the asset.
+# SKL-516: the role launches no agent, model or reviewer process and orchestrates none, and hands
+# back `review-ready` with the full head SHA whenever a step needs a review the coordinator runs.
 ENGINEER_BRIEF_GATE_RULE = (
-    "You run no pre-PR gate phase and no arbiter: the coordinator launches each pre-PR gate phase "
-    "and the arbiter on its own seat. The review of record that `engineering-workflow` defines stays "
-    "allowed."
+    "You run no pre-PR gate phase and no arbiter, and you launch no agent, model or reviewer "
+    "process and orchestrate none: the coordinator launches each pre-PR gate phase and the arbiter "
+    "on its own seat, and the review of record's reviewer and adjudicator on their `profile.review` "
+    "seats. When a step needs a review the coordinator runs, hand back `review-ready` with the full "
+    "head SHA; the coordinator supplies the report."
 )
 
 # The engineering-workflow statement that resolves the narrowed brief against that skill.
@@ -196,10 +218,11 @@ def test_the_section_states_the_coordinator_records_gate_results_and_returns_fin
     assert FINDINGS_RETURN in text
 
 
-def test_the_section_states_no_launched_role_actas_coordinator_and_scopes_role_internal_reviewers() -> None:
+def test_the_section_states_only_the_root_session_launches_and_no_launched_role_launches() -> None:
     text = coordination()
     assert NO_ROLE_COORDINATES in text
-    assert ROLE_INTERNAL_REVIEWERS in text
+    assert ROOT_SESSION_ONLY in text
+    assert NO_ROLE_LAUNCHES in text
 
 
 def test_the_engineer_brief_list_tells_the_engineer_to_run_no_gate_phase_and_no_arbiter() -> None:
@@ -217,6 +240,114 @@ def test_engineering_workflow_states_the_caller_supplied_gate_report() -> None:
     text = WORKFLOW.read_text()
     assert text.count(CALLER_SUPPLIED_REPORT) == 1
     assert CALLER_SUPPLIED_REPORT in section(text, "4. Pre-PR adversarial gate (required)")
+
+
+# SKL-516 AC3: each skill a story-to-done role is told to load states that under story-to-done the
+# caller supplies every reviewer, adjudicator and phase report and the role launches none.
+QA_SKILL = ROOT / "skills" / "qa-verification" / "SKILL.md"
+PIPELINE = ROOT / "skills" / "adversarial-review-pipeline" / "SKILL.md"
+CALLER_SUPPLIES_EVERY_REPORT = (
+    "Under story-to-done the caller supplies every reviewer, adjudicator and phase report, and the "
+    "role launches none"
+)
+
+
+def test_each_skill_a_role_loads_states_the_caller_supplies_every_report() -> None:
+    for path in (WORKFLOW, QA_SKILL, PIPELINE):
+        text = path.read_text()
+        assert text.count(CALLER_SUPPLIES_EVERY_REPORT) == 1, path
+
+
+# SKL-516 AC5: no role brief or role-facing skill text under story-to-done tells a role to launch,
+# resume or coordinate another agent, reviewers included. The guard scans the role-facing texts
+# (Coordination, both step brief lists, both brief assets); every sentence carrying a launch verb
+# must be on the allowlist, and a sentence telling a role to launch is not on it.
+# The launch verbs the guard scans for; `coordinator` and `coordination` are the noun forms the
+# skill's own rules are written in, so only the verb forms match.
+LAUNCH_VERB = re.compile(r"\b(launch\w*|spawn\w*|resum\w*|coordinat(?:e|es|ed|ing))\b", re.IGNORECASE)
+
+
+def launch_sentences(text: str) -> list[str]:
+    """The sentences of the role-facing text that carry a launch verb."""
+    return [s for s in re.split(r"(?<=[.!?])\s+", text) if LAUNCH_VERB.search(s)]
+
+
+def role_facing() -> dict[str, str]:
+    story = SKILL.read_text()
+    return {
+        "coordination": coordination(),
+        "step 2 brief": bullets_after(section(story, STEP_2), "It must include:"),
+        "step 3 brief": bullets_after(section(story, "3. QA agent: verify the deployed story"),
+                                      "Brief it as a QA agent, with only:"),
+        "engineer asset": (ASSETS / "brief-engineer.md").read_text(),
+        "qa asset": (ASSETS / "brief-qa.md").read_text(),
+    }
+
+
+# The role-facing sentences that carry a launch verb and launch nothing a role runs: the
+# coordinator's own launches, the coordinator's resume-or-relaunch of a role, and the prohibitions
+# the briefs keep. A sentence telling a role to launch, resume or coordinate is not on this list.
+LAUNCH_ALLOWLIST = frozenset({
+    "In a top-level run, the session that loaded this skill is the coordinator: it coordinates the "
+    "workflow by launching each workflow seat on that seat's resolved runtime, and moves the workflow "
+    "between the roles.",
+    "A workflow seat is a role this workflow launches: the senior engineer, the QA agent, each "
+    "pre-PR gate phase runner, and the arbiter.",
+    "The senior engineer and the QA agent run as a subagent or as a shell-launched process on their "
+    "resolved runtime, under the seat resolution rules above.",
+    "Each gate phase runner and the arbiter launches under the rules the skill owning its phase sets, "
+    "on the entry's own runtime, model and command; the trust confirmation, the codex sandbox flag and "
+    "the placeholder set of the seat resolution rules above govern the two role seats only, and a gate "
+    "seat's launch never takes its sandbox, trust or placeholder rules from them.",
+    "The coordinator launches each pre-PR gate phase and the arbiter, each on its own seat, using "
+    "capabilities available today; the pipeline script's existing single-phase invocation is one option.",
+    "The launch that runs the arbitrate phase passes `profile.review.pre_pr.arbiter.model` verbatim to "
+    "`--model`, and the entry's name to `--agent`.",
+    "No role the coordinator launches acts as coordinator: each role does only its own work under the "
+    "brief this skill gives it.",
+    "Only the root session launches agents and orchestrates them, and passes each report to the role "
+    "that needs it: the workflow seats, each pre-PR gate phase, the arbiter, the review of record's "
+    "reviewer and adjudicator, and the QA evidence PR's reviewers are all launches of the root session.",
+    "No launched role launches, resumes or orchestrates any agent, model or reviewer process.",
+    "The coordinator resumes you, or relaunches you on your seat, with the gate's report for the head "
+    "under review; that report is the gate's output (`engineering-workflow` step 4).",
+    "When the report you were resumed or relaunched with carries nothing to fix, you continue with the "
+    "PR, the review of record, the merge, the deploy, and the move to "
+    "`profile.tracker.states.in_deployment_review`.",
+    "- Don't start review or hardening rounds, or launch reviewer subagents, beyond the review gates "
+    "this brief and the skills it tells you to load define.",
+    "You run no pre-PR gate phase and no arbiter, and you launch no agent, model or reviewer process "
+    "and orchestrate none: the coordinator launches each pre-PR gate phase and the arbiter on its own "
+    "seat, and the review of record's reviewer and adjudicator on their `profile.review` seats.",
+    "You run no pre-PR gate phase and no arbiter, and you launch no agent, model or reviewer process "
+    "and orchestrate none: the coordinator launches each pre-PR gate phase and the arbiter on its own "
+    "seat, and the evidence PR's review of record's reviewer and adjudicator on their `profile.review` "
+    "seats.",
+})
+
+
+def test_no_role_facing_text_tells_a_role_to_launch_resume_or_coordinate_agents() -> None:
+    for name, text in role_facing().items():
+        for sentence in launch_sentences(text):
+            assert sentence.strip() in LAUNCH_ALLOWLIST, (
+                f"{name}: role-facing text carries a launch instruction: {sentence!r}"
+            )
+
+
+# The historical carve-out phrasings and the role-launch nesting text; none remains anywhere in the
+# story-to-done skill text once SKL-516 lands.
+CARVE_OUT_PHRASES = (
+    "stay allowed",
+    "stays allowed",
+    "spawns reviewers of its own",
+    "launch their review roles",
+)
+
+
+def test_no_carve_out_phrase_remains_in_story_to_done() -> None:
+    text = SKILL.read_text()
+    for phrase in CARVE_OUT_PHRASES:
+        assert phrase not in text, phrase
 
 
 # The gate exchange (SKL-499 gate finding 1): the engineer stops at `engineering-workflow` step 4 and

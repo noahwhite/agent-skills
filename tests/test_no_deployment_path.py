@@ -370,6 +370,15 @@ CALLER_SUPPLIED_GATE_LINE = (
     "When the caller supplies the gate's report for the head under review, that report is the gate's output "
     "and the engineer runs no gate phase."
 )
+# SKL-516 appends the caller-supplies sentence to the step 7 review of record line. The digest above is
+# kept the same way: the sentence is pinned here and cut out before hashing, which restores the line
+# byte for byte, so every other byte still has to match, and
+# tests/test_coordinator_launches_seats.py pins the sentence's core in all three skills.
+STORY_TO_DONE_CALLER_SUPPLIES_SENTENCE = (
+    " Under story-to-done the caller supplies every reviewer, adjudicator and phase report, and the "
+    "role launches none: the caller launches the review of record's reviewer and adjudicator on their "
+    "`profile.review` seats and returns both reports to the role, which posts the review of record."
+)
 
 
 def steps_two_to_twelve() -> str:
@@ -417,6 +426,10 @@ def test_steps_two_to_twelve_outside_the_handoff_blocks_are_unchanged() -> None:
         "steps 2 to 12 must carry the SKL-499 caller-supplied report line once; its step 4 placement " \
         "is pinned by tests/test_coordinator_launches_seats.py"
     text = text.replace(f"\n{CALLER_SUPPLIED_GATE_LINE}\n", "", 1)
+    assert section(SKILL.read_text(encoding="utf-8"), "7. Review of record (required)") \
+        .count(STORY_TO_DONE_CALLER_SUPPLIES_SENTENCE) == 1, \
+        "step 7 must carry the SKL-516 caller-supplies sentence once"
+    text = text.replace(STORY_TO_DONE_CALLER_SUPPLIES_SENTENCE, "", 1)
     assert hashlib.sha256(text.encode()).hexdigest() == STEPS_TWO_TO_TWELVE_SHA256
 
 
@@ -691,7 +704,10 @@ def test_qa_added_blocks_appear_once_in_order() -> None:
 # pins the first two, and the index line is pinned only by this hash.
 # The severity gate re-baselined it for the two section 5 lines on acting on the adjudication, which
 # tests/test_qa_await_gate.py and tests/test_merge_guard.py pin.
-QA_BASE_SHA256 = "787650c222c786d549ed9220b0c5d3ac4496647e2f6e024122d4a253e962e8f5"
+# SKL-516 re-baselined it for its one change outside the blocks: the "Await the gate" bullet's first
+# line carries the story-to-done caller-supplies statement in place; tests/test_qa_await_gate.py pins
+# the line whole.
+QA_BASE_SHA256 = "4fd5c7412f010499e6e208fcfd3db635e971e8637a272212f2e7327b54912d23"
 
 
 def test_qa_text_outside_the_added_blocks_is_unchanged() -> None:

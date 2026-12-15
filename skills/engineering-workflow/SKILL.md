@@ -215,7 +215,7 @@ The batch prompt reaches the agent on stdin (for codex, end the command with `-`
 
 ## 7. Review of record (required)
 
-Run the gate in `references/code-review.md` once the PR is open: `profile.review.reviewer` reviews the head in a throwaway worktree, then `profile.review.adjudicator`, a clean, neutral agent, verifies each finding against the code.
+Run the gate in `references/code-review.md` once the PR is open: `profile.review.reviewer` reviews the head in a throwaway worktree, then `profile.review.adjudicator`, a clean, neutral agent, verifies each finding against the code. Under story-to-done the caller supplies every reviewer, adjudicator and phase report, and the role launches none: the caller launches the review of record's reviewer and adjudicator on their `profile.review` seats and returns both reports to the role, which posts the review of record.
 Both agents are clean, neutral, and independent of the author; one agent reviewing and adjudicating its own findings does not pass.
 If `profile.review.shadow_adjudicators` is set, run each one as `references/code-review.md` describes; it records agreement only and never gates the merge.
 An entry there whose `enabled` is `false` is skipped the same way as an optional reviewer: no subagent, no report, and the evidence records "<name>: disabled" instead of an agreement.
