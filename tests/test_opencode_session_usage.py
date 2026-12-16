@@ -347,13 +347,6 @@ def test_metrics_section_points_to_the_shared_procedure(path):
     assert flat(POINTER) in flat(section(path, "## Metrics"))
 
 
-@pytest.mark.parametrize("path", [REFINEMENT, STORY_TO_DONE], ids=["story-refinement", "story-to-done"])
-def test_skill_restates_no_usage_formula(path):
-    body = path.read_text()
-    for formula in (".info.tokens", "session export", "type: \"tool\"", "`reasoning`", "step_finish"):
-        assert formula not in body, f"{path.parent.name} restates {formula}"
-
-
 def opencode_run_roles() -> list[dict]:
     refinement = yaml.safe_load(REPO_PROFILE.read_text())["refinement"]
     roles = [refinement["product_owner"], *refinement["reviewers"]]

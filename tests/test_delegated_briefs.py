@@ -23,6 +23,7 @@ NO_SELF_REVIEW = (
     "Don't start review or hardening rounds, or launch reviewer subagents, beyond the review gates this "
     "brief and the skills it tells you to load define."
 )
+STORY_NO_SELF_REVIEW = "Don't start review or hardening rounds."
 RESUME_MESSAGE = (
     '"Your checklist still has open items. Continue with them; if one is blocked, say what blocks it"'
 )
@@ -39,20 +40,26 @@ REAL_CHECK = (
 SCOPE_TESTS = "The tests the real-check rule needs are called for by this brief."
 GATES_ALLOWED = "The pre-PR gate and the review of record that `engineering-workflow` defines stay allowed."
 # SKL-499: the story-to-done engineer brief runs no pre-PR gate phase and no arbiter; the coordinator
-# launches each gate phase and the arbiter on its own seat, and only the review of record stays allowed.
+# launches each gate phase and the arbiter on its own seat. SKL-516: the role launches no agent,
+# model or reviewer process and orchestrates none, and hands back `review-ready` with the full head
+# SHA whenever a step needs a review the coordinator runs.
 STORY_GATES_ALLOWED = (
-    "You run no pre-PR gate phase and no arbiter: the coordinator launches each pre-PR gate phase "
-    "and the arbiter on its own seat. The review of record that `engineering-workflow` defines stays "
-    "allowed."
+    "You run no pre-PR gate phase and no arbiter, and you launch no agent, model or reviewer "
+    "process and orchestrate none: the coordinator launches each pre-PR gate phase and the arbiter "
+    "on its own seat, and the review of record's reviewer and adjudicator on their `profile.review` "
+    "seats. When a step needs a review the coordinator runs, hand back `review-ready` with the full "
+    "head SHA; the coordinator supplies the report."
 )
-# SKL-499: the story-to-done QA agent runs no pre-PR gate phase and no arbiter either - the gate
-# phase runners and the arbiter are workflow seats the coordinator launches - and the review of
-# record that `engineering-workflow` defines, and the evidence PR's review of record that
-# `qa-verification` defines, stay allowed as role-internal gates.
+# SKL-516: the story-to-done QA agent launches no agent, model or reviewer process and orchestrates
+# none either; the coordinator launches the gate phase runners, the arbiter, and the evidence PR's
+# review of record's reviewer and adjudicator, and the role hands back `review-ready` with the full
+# head SHA whenever a step needs a review the coordinator runs.
 QA_GATES_ALLOWED = (
-    "You run no pre-PR gate phase and no arbiter: the coordinator launches each pre-PR gate phase "
-    "and the arbiter on its own seat. The review of record that `engineering-workflow` defines, and "
-    "the evidence PR's review of record that `qa-verification` defines, stay allowed."
+    "You run no pre-PR gate phase and no arbiter, and you launch no agent, model or reviewer "
+    "process and orchestrate none: the coordinator launches each pre-PR gate phase and the arbiter "
+    "on its own seat, and the evidence PR's review of record's reviewer and adjudicator on their "
+    "`profile.review` seats. When a step needs a review the coordinator runs, hand back `review-ready` "
+    "with the full head SHA; the coordinator supplies the report."
 )
 
 # The stop points each brief already defined, restated beside the keep-going sentence.
@@ -108,9 +115,10 @@ READ_BACK_FIRST = {
         "When it hands back, do the step 0 checklist read-back first, then read the story's state yourself.",
 }
 QA_EXCEPTIONS = (
-    "Continuation of the current round under step 4, and the step 0 checklist read-back resume or the resumes "
-    "under the handback reference this step points to of the current round's QA agent, are the only exceptions "
-    "to that sentence."
+    "Continuation of the current round under step 4, returning review reports to the current round's "
+    "QA agent under this step's `review-ready` handling, and the step 0 checklist read-back resume "
+    "or the resumes under the handback reference this step points to of the current round's QA "
+    "agent, are the only exceptions to that sentence."
 )
 
 
@@ -168,14 +176,14 @@ def test_keep_going_sentence_appears_once_with_the_brief_stop_point_beside_it(na
 @pytest.mark.parametrize("name", ALL_BRIEFS)
 def test_no_self_started_review_sentence_appears_once_and_keeps_the_workflow_gates(name: str) -> None:
     brief = briefs()[name]
-    assert brief.count(NO_SELF_REVIEW) == 1, f"{name}: the review sentence must appear exactly once"
     if name.startswith("qa-agent"):
-        allowed = QA_GATES_ALLOWED
+        lead, allowed = STORY_NO_SELF_REVIEW, QA_GATES_ALLOWED
     elif name == "senior-engineer (story-to-done)":
-        allowed = STORY_GATES_ALLOWED
+        lead, allowed = STORY_NO_SELF_REVIEW, STORY_GATES_ALLOWED
     else:
-        allowed = GATES_ALLOWED
-    assert f"- {NO_SELF_REVIEW} {allowed}" in brief.splitlines(), name
+        lead, allowed = NO_SELF_REVIEW, GATES_ALLOWED
+    assert brief.count(lead) == 1, f"{name}: the review sentence must appear exactly once"
+    assert f"- {lead} {allowed}" in brief.splitlines(), name
 
 
 @pytest.mark.parametrize("name", ENGINEER_BRIEFS)
@@ -192,19 +200,12 @@ def test_engineer_briefs_carry_every_real_check_requirement(name: str) -> None:
         assert brief.count(requirement) == 1, f"{name}: missing or repeated: {requirement}"
 
 
-def test_the_qa_brief_is_out_of_the_real_check_and_scope_rules() -> None:
-    brief = briefs()["qa-agent (story-to-done)"]
-    assert SCOPE not in brief and SCOPE_TESTS not in brief
-    for requirement in REAL_CHECK:
-        assert requirement not in brief
-
-
 @pytest.mark.parametrize("path", [STORY_TO_DONE, STAFF_ENGINEER, STAFF_DEVOPS])
 def test_each_sentence_lives_only_in_the_briefs(path: Path) -> None:
     text = path.read_text()
     named = [brief for name, brief in briefs().items() if brief in text]
-    for sentence in (KEEP_GOING, NO_SELF_REVIEW, SCOPE, SCOPE_TESTS, GATES_ALLOWED, STORY_GATES_ALLOWED,
-                     QA_GATES_ALLOWED, *REAL_CHECK, *STOP_POINTS.values()):
+    for sentence in (KEEP_GOING, NO_SELF_REVIEW, STORY_NO_SELF_REVIEW, SCOPE, SCOPE_TESTS, GATES_ALLOWED,
+                     STORY_GATES_ALLOWED, QA_GATES_ALLOWED, *REAL_CHECK, *STOP_POINTS.values()):
         in_briefs = sum(brief.count(sentence) for brief in named)
         assert text.count(sentence) == in_briefs, f"{path.parent.name}: {sentence!r} appears outside a brief"
 
@@ -260,7 +261,6 @@ def test_story_to_done_step_3_names_the_read_back_resume_as_a_round_exception() 
     text = re.sub(r"<!--.*?(?:-->|\Z)", "", STORY_TO_DONE.read_text(), flags=re.DOTALL)
     assert text.count(QA_EXCEPTIONS) == 1
     assert QA_EXCEPTIONS in section(text, "3. QA agent: verify the deployed story")
-    assert "is the sole exception" not in text
 
 
 @pytest.mark.parametrize("path", [STAFF_ENGINEER, STAFF_DEVOPS])

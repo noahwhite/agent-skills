@@ -11,28 +11,36 @@ COPIES = sorted((ROOT / "skills").glob("*/references/todo-tracking.md"))
 STEP_5 = "5. Check the evidence into the repository"
 
 AWAIT_HEAD = "- **Await the gate.**"
+# SKL-516 re-pinned FOREGROUND, GATE_COMMANDS, BOUNDED_WAIT and NO_END_WHILE_OUTSTANDING: the
+# await bullet scopes the role's own launch mechanics to outside story-to-done and carries the
+# story-to-done caller-supplies statement in place (the role launches none; the caller launches
+# the evidence PR's reviewer and adjudicator and returns both reports).
 FOREGROUND = (
-    "  Launch the reviewer and the adjudicator in the foreground where the runtime supports it, "
-    "so each stays awaitable until it exits."
+    "  Outside story-to-done, launch the reviewer and the adjudicator in the foreground where the "
+    "runtime supports it, so each stays awaitable until it exits. Under story-to-done the caller "
+    "supplies every reviewer, adjudicator and phase report, and the role launches none: the caller "
+    "launches the evidence PR's reviewer and adjudicator on their `profile.review` seats and "
+    "returns both reports to the role, which posts the review of record."
 )
 GATE_COMMANDS = (
-    "  These two launches are the gate commands; shadow adjudicators and optional reviewers stay "
-    "non-blocking, as `references/code-review.md` defines."
+    "  Outside story-to-done, these two launches are the gate commands. Shadow adjudicators and "
+    "optional reviewers stay non-blocking, as `references/code-review.md` defines."
 )
 BACKGROUNDED = (
     "  A gate command the runtime moves to the background is still running: wait for it to exit "
     "and read its report before the run continues."
 )
 BOUNDED_WAIT = (
-    "  Launch each gate command with its report going to a named scratch file, and wait by short "
-    "foreground checks that each return at once, of the command's exit status and that file (or of "
-    "the runtime's completion notification for a background subagent), repeated until the command "
-    "exits; a command killed after its timeout has exited and takes the incomplete stop below."
+    "  Outside story-to-done, launch each gate command with its report going to a named scratch "
+    "file, and wait by short foreground checks that each return at once, of the command's exit "
+    "status and that file (or of the runtime's completion notification for a background subagent), "
+    "repeated until the command exits; a command killed after its timeout has exited and takes the "
+    "incomplete stop below."
 )
 NO_END_WHILE_OUTSTANDING = (
-    "  A run never ends while a gate step it launched is still outstanding, and no stop is lawful "
-    "while a gate command it launched is still running, so a closing message that the review or "
-    "the adjudication is still running never ends a run."
+    "  Outside story-to-done, a run never ends while a gate step it launched is still outstanding, "
+    "and no stop is lawful while a gate command it launched is still running, so a closing message "
+    "that the review or the adjudication is still running never ends a run."
 )
 CONSUME = (
     "  Once every gate command has exited, the run reads each report and carries on to the bullets "

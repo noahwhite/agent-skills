@@ -196,7 +196,7 @@ When it is `forbid`, add no AI co-author trailer, session link or generated-by n
 
 ## 6. Optional reviewers (never blocking)
 
-For each entry in `profile.review.optional_reviewers`, run one review right after the PR opens, skipping any entry whose `enabled` is `false`.
+For each entry in `profile.review.optional_reviewers`, run one review right after the PR opens, skipping any entry whose `enabled` is `false`. Under story-to-done the caller launches each enabled `profile.review.optional_reviewers` entry and returns the report, and the role launches none.
 A disabled entry launches nothing: no process, no subagent, no report file, and the evidence records "<name>: disabled".
 It is never recorded as passed, skipped for failure, or clean.
 A report an earlier head left under the same label is named where it sits, never deleted, so it cannot be read as the disabled seat's state.
@@ -215,9 +215,9 @@ The batch prompt reaches the agent on stdin (for codex, end the command with `-`
 
 ## 7. Review of record (required)
 
-Run the gate in `references/code-review.md` once the PR is open: `profile.review.reviewer` reviews the head in a throwaway worktree, then `profile.review.adjudicator`, a clean, neutral agent, verifies each finding against the code.
+Run the gate in `references/code-review.md` once the PR is open: `profile.review.reviewer` reviews the head in a throwaway worktree, then `profile.review.adjudicator`, a clean, neutral agent, verifies each finding against the code. Under story-to-done the caller supplies every reviewer, adjudicator and phase report, and the role launches none: the caller launches the review of record's reviewer and adjudicator on their `profile.review` seats and returns both reports to the role, which posts the review of record.
 Both agents are clean, neutral, and independent of the author; one agent reviewing and adjudicating its own findings does not pass.
-If `profile.review.shadow_adjudicators` is set, run each one as `references/code-review.md` describes; it records agreement only and never gates the merge.
+If `profile.review.shadow_adjudicators` is set, run each one as `references/code-review.md` describes; it records agreement only and never gates the merge. Under story-to-done the caller launches each enabled `profile.review.shadow_adjudicators` entry and returns the report, and the role launches none.
 An entry there whose `enabled` is `false` is skipped the same way as an optional reviewer: no subagent, no report, and the evidence records "<name>: disabled" instead of an agreement.
 
 Monitor the PR for required checks, other protection checks, and human review threads.

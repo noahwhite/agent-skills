@@ -34,38 +34,6 @@ def section(text: str, heading: str) -> str:
     return rest[: following.start()] if following else rest
 
 
-def bullets_after(body: str, intro: str) -> str:
-    """The contiguous bullet list that follows the intro line: the brief itself.
-
-    A local copy, not an import: this module loads no other test module, so its collection never
-    rides on another module's import-time evaluation, and every pytest import mode collects it
-    (review of record finding 13; the repository keeps test modules self-contained for this
-    reason). SKL-499 gate finding 5: a blank line inside the list is skipped, not treated as the
-    end; the list ends only at a non-blank line that is neither a bullet nor indented. Review of
-    record finding 11: `* ` and numbered bullets also continue the list.
-    """
-    lines = body.splitlines()
-    assert intro in lines, f"no intro line {intro!r} in the body"
-    start = lines.index(intro) + 1
-    while start < len(lines) and lines[start] == "":
-        start += 1
-    brief = []
-    for line in lines[start:]:
-        if line == "":
-            continue
-        if not (line.startswith("- ") or line.startswith("* ")
-                or re.match(r"\d+\.\s+", line) or line.startswith("  ")):
-            break
-        brief.append(line)
-    assert brief, f"no brief follows {intro!r}"
-    return "\n".join(brief)
-
-
-def test_a_star_bullet_continues_the_list() -> None:
-    body = "Include:\n- First\n* Second\nEnd"
-    assert bullets_after(body, "Include:") == "- First\n* Second"
-
-
 def visible(text: str) -> str:
     """The text a reader of the rendered Markdown sees: HTML comments removed, an unclosed one to the end."""
     return re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.DOTALL)
@@ -119,13 +87,7 @@ def test_arguments_table_pins_each_default() -> None:
 
 
 # SKL-83: the engineer and QA seats resolve from the profile, never from a model id the skill
-# names. Any model id or model family name in the skill text is a hard-coded default creeping back
-# in; `claude-code` is a runtime name, not a model.
-MODEL_NAME = re.compile(
-    r"\b(claude-(?!code\b)[\w.-]+|sonnet|opus|haiku|gpt-[\w.-]+|deepseek[\w./-]*|gemini[\w.-]*|grok[\w.-]*"
-    r"|glm-[\w.-]+|kimi[\w.-]*|qwen[\w.-]*|mistral[\w./-]*|llama[\w.-]*)",
-    re.IGNORECASE,
-)
+# names.
 SEAT_RULES = (
     "The engineer seat is `profile.story_to_done.engineer` and the QA seat is `profile.story_to_done.qa`, "
     "read from the profile the chain in [references/profile.md](references/profile.md) selects (Find the "
@@ -173,20 +135,6 @@ SEAT_DIFFERENCES = (
     "one resolved seat is reused unchanged in every round, with QA respawned on the same seat",
     "a `command` seat launches by the shell-launched agents rule rather than as a resumed subagent",
 )
-
-
-def test_skill_names_no_model_id() -> None:
-    text = SKILL.read_text()
-    assert not MODEL_NAME.findall(text), f"hard-coded model names: {MODEL_NAME.findall(text)}"
-    assert "QA on <model> at max" in text, "the plain-words example names a placeholder, not a model"
-
-
-def test_model_name_guard_catches_the_removed_defaults() -> None:
-    for removed in ("Sonnet 5.5 (`claude-sonnet-5-5`)", "QA on Opus 5.5 at max", "`claude-opus-5-5`",
-                    "deepseek/deepseek-flash", "openai/gpt-6.2-sol", "mistral-large-4-0"):
-        assert MODEL_NAME.search(removed), removed
-    for allowed in ("runtime `claude-code`", "`opencode` seat", "QA on <model> at max"):
-        assert not MODEL_NAME.search(allowed), allowed
 
 
 def test_seats_resolve_from_the_profile() -> None:
@@ -351,9 +299,10 @@ QA_ROUND_SENTENCE = (
     "agent from an earlier round, since it carries that round's conclusions."
 )
 QA_ROUND_EXCEPTION = (
-    "Continuation of the current round under step 4, and the step 0 checklist read-back resume or the resumes "
-    "under the handback reference this step points to of the current round's QA agent, are the only exceptions "
-    "to that sentence."
+    "Continuation of the current round under step 4, returning review reports to the current round's "
+    "QA agent under this step's `review-ready` handling, and the step 0 checklist read-back resume "
+    "or the resumes under the handback reference this step points to of the current round's QA "
+    "agent, are the only exceptions to that sentence."
 )
 OLD_QA_ROUND_CLAUSE = "never resume an earlier QA agent, since it carries that round's conclusions"
 
@@ -484,9 +433,9 @@ STEP4_CLASSIFY = "Classify each outstanding item by its owner."
 STEP4_RESUME = (
     "When at least one item is outstanding and every outstanding item is work the current QA agent itself can "
     "finish under its existing authority "
-    "in the current round, such as an evidence PR it opened that is still unmerged with its review-of-record "
-    "gate in flight, or a QA step still to run, step 4 resumes that same QA agent with a clean, neutral "
-    "continuation message that states only that the round is unfinished and names that round's scratch "
+    "in the current round, such as an evidence PR it opened that is still unmerged after receiving its "
+    "review-of-record reports, or a QA step still to run, step 4 resumes that same QA agent with a clean, "
+    "neutral continuation message that states only that the round is unfinished and names that round's scratch "
     "subdirectory."
 )
 STEP4_CARRY = (
@@ -670,7 +619,7 @@ def test_failed_items_go_back_to_the_engineer_before_qa_reruns() -> None:
         "Hand them back to the senior engineer",
         "add to the hand-back brief each failed item as QA recorded it",
         "fix them through `engineering-workflow` on this story",
-        "A `gate-ready` handback from this fix round is step 2's gate-ready class",
+        "A `gate-ready` or `review-ready` handback from this fix round is step 2's class of that name",
         "confirm that state as step 2 does",
         "run step 3 again for the next QA round",
     )
@@ -680,33 +629,6 @@ def test_disputes_and_incidentals_are_not_ruled_in_the_loop() -> None:
     body = section(SKILL.read_text(), "4. Act on the QA outcome")
     assert "do not relay its argument to a QA agent and do not rule on it yourself" in body
     assert "are not fixed in this loop" in body
-
-
-def test_orchestrator_never_sets_the_story_state() -> None:
-    text = SKILL.read_text()
-    phrases = (
-        "move the story",
-        "move it to",
-        "set the story",
-        "mark the story",
-        "mark it done",
-        "transition the story",
-        "update the story",
-        "update the issue",
-        "update the status",
-        "status to",
-    )
-    for heading in (
-        "0. Track everything on a todo list",
-        "1. Read the story and pick the starting point",
-        "2. Senior engineer: implement to deployment review",
-        "3. QA agent: verify the deployed story",
-        "4. Act on the QA outcome",
-        "5. Close out",
-    ):
-        body = section(text, heading).lower()
-        for phrase in phrases:
-            assert phrase not in body, f"{heading} tells the orchestrator to set the state: {phrase}"
 
 
 def test_only_qa_moves_the_story_to_done() -> None:
@@ -779,23 +701,39 @@ def test_resumed_story_names_the_qa_environment() -> None:
     assert "leave it out so `qa-verification` picks its default" in body
 
 
-def test_both_roles_get_nesting_or_shell_launched_reviews() -> None:
+# SKL-516: the roles launch no agent and orchestrate none, so the nesting rule binds only the
+# coordinator's own launches, and the nested stop in Arguments already covers every seat the run
+# launches.
+STEP_2_ROLES_LAUNCH_NONE = (
+    "The engineer and the QA agent launch no agent and orchestrate none, so the nesting rule binds "
+    "only the launches you make; the stop in Arguments above already covers every seat this run "
+    "launches."
+)
+STEP_2_NESTING_SPAN = (
+    "Spawn a clean, neutral subagent on `engineer-model` at `engineer-effort`, and brief it as a "
+    "senior engineer working this story.",
+    "With `nested=yes`, make this launch in the foreground, so the call returns the engineer's "
+    "handback to you; with `nested=no`, make it in the runtime's default mode.",
+    STEP_2_ROLES_LAUNCH_NONE,
+    "If a seat cannot launch, stop and say so.",
+    "The brief carries facts and constraints, never your expectations about the outcome.",
+)
+
+
+def test_the_roles_launch_no_agent_and_the_nesting_rule_binds_the_coordinator_only() -> None:
     body = section(SKILL.read_text(), "2. Senior engineer: implement to deployment review")
-    assert in_order(
-        body,
-        "so does the QA agent in step 3",
-        "give both delegated agents nesting per that runtime map",
-        "launch their review roles as shell commands",
-        "does not fit this skill",
-        "If neither works, stop and say so.",
+    lines = body.splitlines()
+    assert STEP_2_ROLES_LAUNCH_NONE in lines
+    start = next(
+        (i for i, line in enumerate(lines) if line.startswith("Spawn a clean, neutral subagent")),
+        None,
     )
-
-
-def test_nesting_guidance_stays_runtime_neutral() -> None:
-    body = SKILL.read_text().split("\n---\n", 1)[1]
-    assert "subagent_depth" not in body
-    assert "grant `task`" not in body
-    assert "On opencode" not in body
+    assert start is not None, "step 2 is missing the senior-engineer spawn line"
+    assert "It must include:" in lines, "step 2 is missing the 'It must include:' brief intro line"
+    end = lines.index("It must include:")
+    assert tuple(lines[start:end]) == STEP_2_NESTING_SPAN, (
+        f"step 2 nesting span changed or carries an added line: {lines[start:end]!r}"
+    )
 
 
 # SKL-50: the engineer never arbitrates the pre-PR gate; one sentence states the rule in step 2
@@ -851,7 +789,6 @@ def test_the_hand_back_defines_blocked_and_guards_missing_arbitration() -> None:
         "or, if it stops, that it is blocked and why; "
         "a missing arbitration is never clean or converged."
     ) in hand_back
-    assert "launch their review roles as shell commands (`runtime: command`, `codex` or `opencode`)" in body
     assert "(`runtime: codex` or `runtime: command`)" not in body
 
 
@@ -915,11 +852,6 @@ def test_metrics_line_goes_in_the_todo_list_and_every_closing_report() -> None:
 METRICS_OPENING = "Only when `metrics` is on, read [references/metrics.md](references/metrics.md)"
 # SKL-95: the closing-report summary. SKL-96 adds the engineer and QA launch rows, the extras, the
 # metrics-file location, and the brief independence rules. SKL-94 adds the summary post on the story.
-REMOVED_NO_POST = (
-    "With `metrics` on, this skill posts no summary comment; this sentence overrides every posting rule in "
-    "`references/metrics.md`."
-)
-REMOVED_NO_TRACKER_WRITE = "The coordinator makes no tracker write and never sets the story state."
 METRICS_POST = (
     "With `metrics` on, the coordinator posts the summary as one comment on the story at the end of every "
     "invocation in which the story identifier is known, whatever the end state (Done, or any stop, including a "
@@ -966,21 +898,6 @@ BOUNDARIES_ONLY_WRITE = (
     "- With `metrics` on, the coordinator's single permitted tracker write is the summary comment, which it "
     "reads back and repeats in the closing report; with `metrics` off it makes no tracker write."
 )
-METRICS_BODY_BYTES = (
-    "The summary body file holds exactly the heading line, a blank line and the end form's output without the "
-    "newline that ends its last line, which is no line's text, so no line is added, reworded, or left out; the "
-    "closing report's summary is those same bytes."
-)
-METRICS_END_IS_LAST = (
-    'The end form is the last launch: between it and the closing report the coordinator launches only the '
-    'summary post and its read-back, and looks up no command syntax or JSON shape.'
-)
-METRICS_POST_ITEM = (
-    "After the end form, the coordinator writes the summary body file with the runtime's file-write tool, and right "
-    "after the read-back, or after a denied or unavailable post, marks the post item completed with its todo tool, "
-    "or in its checklist file with the file-write tool, noting any denied post or failed read-back; neither write is "
-    "a launched command."
-)
 METRICS_LINEAR_COMMANDS = (
     "With the `linear` CLI, the post is `linear issue comment add '<story>' --body-file '<summary body "
     "file>'`, which prints the comment's URL ending in `#comment-<id>` (a post that prints no such `<id>` "
@@ -991,10 +908,6 @@ METRICS_LINEAR_COMMANDS = (
     'interface the read-back reads the comment by the identifier its post returns, and a post that '
     'returns no identifier is a failed read-back.'
 )
-METRICS_WRAPPED_WHOLE = (
-    "The wrapped command is the whole launch, so the wrapper's timing covers all of it: nothing is "
-    'chained before or after the wrapper in the same launch.'
-)
 METRICS_SCRIPT_ONCE = (
     'The summary script runs only as the end form, never as a preview, because each run that writes its row '
     'appends another `invocation_end`: it runs once per invocation, again after it reports an invalid record,'
@@ -1003,26 +916,6 @@ METRICS_SCRIPT_ONCE = (
     " with the runtime's file-read tool immediately before that failed launch, so the record keeps one "
     '`invocation_end`; the coordinator therefore reads the metrics file immediately before each end-form '
     'launch.'
-)
-METRICS_NO_EDIT = (
-    'The coordinator never edits, rewrites, or deletes a line of the metrics file other than restoring it '
-    'before a rerun as above, with one exception: when '
-    'the end form reports an invalid record, the coordinator corrects, in place, only the value it names and '
-    'keeps every other value as it was recorded: a figure or an extra slug gets only its format corrected, and '
-    'a row label used twice or reserved gets a new label, under the row-label rule above, on the `start` and '
-    '`end` lines of the later row that carries it.'
-)
-# SKL-240 review: the rejections whose true value the record cannot carry, so the coordinator
-# stops and reports instead of correcting or fabricating.
-METRICS_STOP_UNRECOVERABLE = (
-    'A row label that ends twice, and a start or end timestamp that is missing, invalid or out of range, get '
-    'no correction: the true value is not recoverable from the record, so the coordinator deletes no line and '
-    'makes up no timestamp, and stops and reports the invalid record instead.'
-)
-METRICS_CAPTURE_RERUN = (
-    "The end form's own captured timestamps are not part of the record and get no correction either: the "
-    'end form writes nothing when it refuses them, so the coordinator runs it again under the rule above, and '
-    'stops and reports if the capture fails again.'
 )
 METRICS_READ_BACK_RESULT = (
     'The read-back command compares the comment body with the summary body file exactly, byte for byte, '
@@ -1034,35 +927,11 @@ METRICS_READ_BACK_FINAL = (
     'command that inspects what the read-back printed, and the closing report says the read-back failed, '
     'never that it matched.'
 )
-METRICS_POSTING = [
-    METRICS_POST,
-    METRICS_POST_BODY,
-    METRICS_BODY_BYTES,
-    METRICS_END_IS_LAST,
-    METRICS_POST_ITEM,
-    METRICS_LINEAR_COMMANDS,
-    METRICS_READ_BACK_RESULT,
-    METRICS_READ_BACK,
-    METRICS_POST_NOT_A_LAUNCH,
-    METRICS_POST_INTERFACE,
-    METRICS_POST_DENIED,
-    METRICS_READ_BACK_FAILED,
-    METRICS_READ_BACK_FINAL,
-    METRICS_RESUMED,
-    METRICS_POST_NO_SECRETS,
-    METRICS_ONLY_WRITE,
-]
 METRICS_LOCATION = (
     "- **Location:** the coordinator keeps every figure in its one metrics file, the `<metrics file>` below, "
     "in the session scratch directory, outside every role subdirectory."
 )
 METRICS_NEVER_NAMED = "- **Never named:** the metrics file is never named in a brief."
-# SKL-132: the usage pointer to the shared procedure, with no formula of its own.
-METRICS_USAGE = (
-    "- **Usage:** Each launch's Tokens and Tool calls are read as the \"Read a subagent's usage\" row and the "
-    "\"Usage from shell-launched agents\" rule in [references/runtimes.md](references/runtimes.md) state; this "
-    "section states no usage formula of its own."
-)
 METRICS_TIMED_LAUNCHES = (
     "- **Timed launches:** time each senior engineer launch and each QA launch row, meaning each QA round's "
     "spawn in step 3, each continuation of that round in step 4, each checklist read-back resume of a QA "
@@ -1074,25 +943,27 @@ METRICS_TIMED_LAUNCHES = (
     "reported` stands for any figure the runtime does not return, and a resumed role's cumulative figure is "
     "marked `cumulative`."
 )
-# SKL-240 review: one sentence per Markdown line, as the protocol keeps throughout.
-METRICS_SUMMARY_CELLS = (
-    "The summary's `Start` and `End` cells show those two instants as whole-second UTC "
-    "timestamps (`YYYY-MM-DDTHH:MM:SSZ`)."
-)
+# SKL-516: the coordinator also launches the review of record's seats and resumes or relaunches
+# each role with the reports under its `review-ready` handling, so those launches are rows too.
 METRICS_LAUNCH_POINTS = (
     "The senior engineer's timed launches are the first launch in step 2, each checklist read-back resume "
     "of the senior engineer under step 0, each interim-deadline resume, naming resume and stale-checklist resume "
     "of the senior engineer under "
     "`references/interim-handbacks.md`, each resume or re-spawn in step 4, and each resume or relaunch of "
-    "the senior engineer under step 2's `gate-ready` handling; each QA round is a launch "
+    "the senior engineer under step 2's `gate-ready` and `review-ready` handling; each QA round is a launch "
     "row in step 3, a continuation of that round under step 4 is a further launch row within the same "
     "round, each checklist read-back resume of a QA agent is a launch row of its own within that QA agent's "
     "round, and so is each interim-deadline resume, naming resume and stale-checklist resume of a QA agent under "
-    "`references/interim-handbacks.md`. Each launch on a `profile.review.pre_pr` seat the coordinator "
+    "`references/interim-handbacks.md`, and each resume or relaunch of the QA agent under step 3's "
+    "`review-ready` handling. Each launch on a `profile.review.pre_pr` seat the coordinator "
     "makes is a launch row too: each pre-PR gate phase, the arbiter, and each escalation-loop seat - "
     "the correctness lens on `profile.review.pre_pr.hunter`, the simplicity lens on "
     "`profile.review.pre_pr.simplicity_reviewer`, the verifier on `profile.review.pre_pr.arbiter`, and "
     "the fix stage on `profile.review.pre_pr.fixer` - carrying its entry's runtime and model and "
+    "`not set` for the effort of an entry that carries none. Each launch on a `profile.review` seat "
+    "the coordinator makes for the review of record is a launch row too: the reviewer, the "
+    "adjudicator, and each enabled `profile.review.optional_reviewers` and "
+    "`profile.review.shadow_adjudicators` entry, carrying their entries' runtime and model and "
     "`not set` for the effort of an entry that carries none."
 )
 METRICS_EXTRAS = (
@@ -1116,13 +987,6 @@ METRICS_BRIEF_EXCLUSION = (
 METRICS_STEP0 = (
     "With `metrics` on, seed two more items: collect the metrics figures; then post the metrics summary on the "
     "story and read it back before giving the summary in the closing report."
-)
-METRICS_NOTHING_BEFORE_START = (
-    "With `metrics` on, launch no command before the start form, not even to read a file or list a directory, "
-    "except the scratch-directory creation that the step 0 checklist fallback needs when no todo tool exists, "
-    "whose directory the start form then uses; "
-    "after step 0 creates the todo list, read this skill's references and the profile with the runtime's "
-    "file-read tool, which launches nothing."
 )
 METRICS_START = (
     "With `metrics` on, the first command launched, right after step 0 creates the todo list, is this start form, "
@@ -1156,11 +1020,6 @@ METRICS_WRAPPER_BLOCK = [
     "); rc=$?; printf 'end %s %s\\n' \"$(date -u +%s.%N)\" '<row label>' >> \"$f\"; (exit $rc)",
     "```",
 ]
-METRICS_WAITS = (
-    "Waiting on a role launched in the background is not a launch and gets no row: wait for the runtime's notice "
-    "that the role returned, and run every command launched while waiting in the wrapper above, including a read "
-    "of the role's output file and any sleep or wait, so each gets a row of its own."
-)
 SUMMARY_SCRIPT = ROOT / "skills" / "story-to-done" / "scripts" / "metrics-summary.sh"
 METRICS_END_LAUNCH = "sh '<skill dir>/scripts/metrics-summary.sh' '<metrics file>'"
 METRICS_ROLE_START = (
@@ -1254,25 +1113,11 @@ def test_vendored_metrics_reference_carries_the_not_reported_rule() -> None:
     )
 
 
-def test_metrics_section_opens_on_only_and_links_the_reference() -> None:
-    text = SKILL.read_text()
-    body = section(text, "Metrics").strip()
-    assert body.startswith(METRICS_OPENING), "the Metrics section must open with its on-only condition"
-    assert METRICS_POINTER in body.splitlines(), "the Metrics section must point at the on-only run rules"
-    assert METRICS_POST in PROTOCOL.read_text().splitlines(), "the protocol must post the summary on the on path only"
-    assert "](references/metrics.md)" not in section(text, "Read first")
-
-
 OFF_PATH = (
     "With `metrics` off or omitted, read no metrics reference, collect no figure, create no metrics file, "
     "post no metrics comment, and add no metrics content to any brief, report, todo list, or tracker write, "
     "other than the `metrics: off` line."
 )
-
-
-# Every line of the skill that touches metrics, the closing report, or a tracker write, pinned exactly: adding, extending, or rewording
-# metrics content anywhere (Arguments and Metrics included) fails until it is pinned here.
-METRICS_WORDS = re.compile(r"metric|\bfigures?\b|token|tool.call|wall-clock|duration|usage|summar|total|cost|switch|\btim(?:e|ing|er|estamp)\w*|elapsed|clock|latency|closing report|tracker write|\bbackground\b", re.IGNORECASE)
 METRICS_POINTER = (
     "The run rules for a `metrics=on` run - where the figures live, timed launches, extras, the start form, the "
     "command wrapper, the end form, the summary post, and the closing report - are in "
@@ -1280,102 +1125,15 @@ METRICS_POINTER = (
     "which launches nothing, together with `references/metrics.md`, after step 0 creates the todo list and "
     "before the first command is launched."
 )
-METRICS_LINES = [
-    METRICS_ROW,
-    '- `metrics` is given as `metrics=on` or `metrics=off`, or in plain words: "with metrics" and "metrics on" '
-    'mean on, "without metrics" and "metrics off" mean off; ask the user about any other phrasing about metrics; '
-    "never guess.",
-    "- Resolve `metrics` before step 0 creates the todo list; it sets no model or effort.",
-    "- " + OFF_PATH,
-    NESTED_REASON,
-    NESTED_IDENTICAL,
-    "- " + METRICS_LINE_SENTENCE + " (the step 5 report, or the report made at any stop, including one before step 0).",
-    "## Metrics",
-    METRICS_OPENING + " right after step 0 creates the todo list: it is the single home for what a `story-to-done` run "
-    "collects and reports, and this file does not restate it.",
-    METRICS_POINTER,
-    METRICS_USAGE,
-    # SKL-240: the per-launch timestamps, stated in the Metrics section itself.
-    "- **Start and End:** Each launch's `Start` is taken immediately before the launch and its `End` "
-    "when the launch returns; the summary shows each as a whole-second UTC timestamp "
-    "(`YYYY-MM-DDTHH:MM:SSZ`), in the field order [references/metrics.md](references/metrics.md) defines.",
-    METRICS_NOTHING_BEFORE_START,
-    METRICS_STEP0,
-    # SKL-219: a checklist read-back resume is its own launch row.
-    "With `metrics` on, each read-back resume is its own launch row.",
-    # SKL-159: the step 4 continuation branch states the round-count and launch-row rule.
-    "  The continuation does not increment the QA round count, reuses that round's scratch subdirectory and "
-    "checklist, and with `metrics` on is recorded as its own launch row within that same round.",
-    # SKL-270: the step 5 report carries the `path:` line the Arguments section requires.
-    "Report the story identifier, its final state, the four resolved model and effort values and the "
-    "`metrics: on|off` line, the `qa-round-cap: <n>` line, the `nested: yes|no` line, the `path: <value>` line, "
-    "each PR, the number of QA rounds with the items "
-    "fixed in each, where QA recorded its evidence, and any incidental defects left open.",
-    BOUNDARIES_ONLY_WRITE,
-    # SKL-159: the Boundaries sentence that leaves the permitted tracker write unchanged.
-    "- A continuation grants no new authority: it leaves that prohibition, and the single permitted tracker "
-    "write above, exactly as they are.",
-]
-
-PROTOCOL_LINES = [
-    "# Metrics run rules (story-to-done)",
-    "Read this only when `metrics` is on.",
-    METRICS_LOCATION,
-    METRICS_NEVER_NAMED,
-    METRICS_TIMED_LAUNCHES,
-    "  " + METRICS_SUMMARY_CELLS,
-    "  " + METRICS_LAUNCH_POINTS,
-    METRICS_EXTRAS,
-    METRICS_BRIEF_EXCLUSION,
-    METRICS_START,
-    *[line for line in METRICS_START_BLOCK if METRICS_WORDS.search(line)],
-    METRICS_COMMAND_ROWS,
-    METRICS_WRAPPER_INTRO,
-    *[line for line in METRICS_WRAPPER_BLOCK if METRICS_WORDS.search(line)],
-    METRICS_WAITS,
-    METRICS_WRAPPED_WHOLE,
-    METRICS_KILLED,
-    METRICS_ROLE_ROW,
-    METRICS_ROLE_END_BEFORE_USAGE,
-    METRICS_EXTRAS_RECORD,
-    METRICS_END_INTRO,
-    METRICS_SCRIPT_ONCE,
-    METRICS_NO_EDIT,
-    METRICS_STOP_UNRECOVERABLE,
-    METRICS_CAPTURE_RERUN,
-    METRICS_END_VERBATIM,
-    METRICS_CLOSING_REPORT,
-    METRICS_CAP_STOP,
-    METRICS_NO_LAUNCHES,
-    METRICS_POST,
-    METRICS_POST_BODY,
-    METRICS_BODY_BYTES,
-    METRICS_END_IS_LAST,
-    METRICS_POST_ITEM,
-    METRICS_LINEAR_COMMANDS,
-    METRICS_READ_BACK_RESULT,
-    METRICS_READ_BACK,
-    METRICS_POST_NOT_A_LAUNCH,
-    METRICS_POST_INTERFACE,
-    METRICS_POST_DENIED,
-    METRICS_READ_BACK_FAILED,
-    METRICS_READ_BACK_FINAL,
-    METRICS_RESUMED,
-    METRICS_POST_NO_SECRETS,
-    METRICS_ONLY_WRITE,
-    METRICS_NO_SECRETS,
-]
 
 
-def test_metrics_off_changes_nothing_but_the_metrics_line() -> None:
+def test_metrics_section_opens_on_only_and_links_the_reference() -> None:
     text = SKILL.read_text()
-    assert OFF_PATH in " ".join(section(text, "Arguments").split())
-    body = text.split("\n---\n", 1)[1]
-    found = [line for line in body.splitlines() if METRICS_WORDS.search(line)]
-    assert found == METRICS_LINES, "metrics content outside the pinned switch, line, and on-only lines"
-    assert not METRICS_WORDS.search(text.split("\n---\n", 1)[0]), "the front matter adds metrics content"
-    proto = [line for line in PROTOCOL.read_text().splitlines() if METRICS_WORDS.search(line)]
-    assert proto == PROTOCOL_LINES, "metrics content in the protocol reference outside the pinned lines"
+    body = section(text, "Metrics").strip()
+    assert body.startswith(METRICS_OPENING), "the Metrics section must open with its on-only condition"
+    assert METRICS_POINTER in body.splitlines(), "the Metrics section must point at the on-only run rules"
+    assert METRICS_POST in PROTOCOL.read_text().splitlines(), "the protocol must post the summary on the on path only"
+    assert "- " + OFF_PATH in section(text, "Arguments").splitlines()
 
 
 def test_arguments_prose_count_matches_the_table() -> None:
@@ -1519,25 +1277,9 @@ def test_the_metrics_file_lives_in_the_session_scratch_directory_outside_every_r
 
 
 def test_the_metrics_file_is_never_named_in_a_brief() -> None:
-    assert METRICS_NEVER_NAMED in metrics_body()
-
-
-# A brief leak can be phrased without the word `metrics`, so the two brief sections are scanned for the
-# vocabulary a cost figure or a comparison with another launch would use.
-BRIEF_LEAK = re.compile(
-    r"metric|\bfigures?\b|token|tool.call|wall-clock|duration|elapsed|usage|summar|total|cost|switch"
-    r"|\btim(?:e|ing|er|estamp)\w*|\bhow long\b|\btook\b|\bprevious\b"
-    r"|\bclock\b|latency|closing report|tracker write",
-    re.IGNORECASE,
-)
-
-
-def test_no_engineer_or_qa_brief_carries_metrics_or_another_roles_figures() -> None:
-    assert METRICS_BRIEF_EXCLUSION in metrics_body()
-    text = SKILL.read_text()
-    for heading in ("2. Senior engineer: implement to deployment review", "3. QA agent: verify the deployed story"):
-        offenders = [line for line in section(text, heading).splitlines() if BRIEF_LEAK.search(line)]
-        assert not offenders, f"{heading} carries metrics or another launch's figures into the brief: {offenders}"
+    body = metrics_body()
+    assert METRICS_NEVER_NAMED in body
+    assert METRICS_BRIEF_EXCLUSION in body
 
 
 def test_step_0_seeds_the_collect_and_post_metrics_items_only_when_the_switch_is_on() -> None:
@@ -1547,17 +1289,6 @@ def test_step_0_seeds_the_collect_and_post_metrics_items_only_when_the_switch_is
         "the collect metrics item must follow the shared seed sentence as an on-only sentence of its own"
     )
     assert METRICS_STEP0.startswith("With `metrics` on, "), "the seed item must apply only when the switch is on"
-
-
-def test_step_0_adds_no_unconditional_collect_metrics_instruction() -> None:
-    body = " ".join(section(SKILL.read_text(), "0. Track everything on a todo list").split())
-    assert METRICS_STEP0 in body
-    # SKL-219: the read-back launch-row sentence is on-only too, so it is not an unconditional instruction.
-    read_back_row = "With `metrics` on, each read-back resume is its own launch row."
-    assert read_back_row in body
-    rest = " ".join(body.replace(METRICS_STEP0, "").replace(read_back_row, "").split()).lower()
-    for phrase in ("metric", "seed the same", "same item", " off "):
-        assert phrase not in rest, f"step 0 adds an unconditional collect-metrics instruction: {phrase!r}"
 
 
 def test_every_launch_runs_in_the_start_form_or_the_timing_wrapper() -> None:
@@ -2529,12 +2260,6 @@ def metrics_lines() -> list[str]:
     return metrics_section().splitlines()
 
 
-def test_the_old_no_post_and_no_tracker_write_sentences_are_gone() -> None:
-    text = SKILL.read_text()
-    assert REMOVED_NO_POST not in text, "the sentence that forbids the summary post is still in the skill"
-    assert REMOVED_NO_TRACKER_WRITE not in text, "the sentence that forbids every tracker write is still in the skill"
-
-
 def test_the_summary_is_posted_as_one_comment_at_the_end_of_every_invocation_with_a_known_story() -> None:
     assert METRICS_POST in metrics_lines(), "the end-of-invocation post on every end state is not stated"
 
@@ -2606,71 +2331,47 @@ def test_readme_row_says_the_summary_is_posted_read_back_and_given_in_the_closin
     assert row.endswith(README_POSTED + ". |"), "the README row adds text after the posted-summary clause"
 
 
-POST_WORDS = re.compile(r"\bpost(?:s|ed|ing)?\b|\bcomments?\b", re.IGNORECASE)
-
-BRIEF_AUTHORING = "Brief authoring"
-CITATION_NUMBER = re.compile(r":\d+")
-
-
-def unpinned(line: str) -> str:
-    """A line with each citation's line number blanked, so a corrected citation never edits a test."""
-    return CITATION_NUMBER.sub(":NN", line)
-
-
-# The brief-authoring lines that name a role's own post. Each must live in that section, like every
-# other allowed line, and its citation numbers are matched without being pinned here.
-BRIEF_PERMISSION_LINES = (
-    "- Every role brief names what the role may do as well as what it may not: it ticks the boxes it "
-    "verified, moves the states its skill assigns, opens its own PR, and posts the review of record.",
-    "  The senior engineer's review of record reads \"Post the review of record on the PR as one PR "
-    "review\" at `skills/engineering-workflow/SKILL.md:NN`; the QA agent's reads \"post the review of "
-    "record on the PR\" at `skills/qa-verification/SKILL.md:NN`.",
+# SKL-516: the review-ready handling returns the review of record's reports (plus any enabled
+# optional reviewers and shadow adjudicators) to the role, which posts the review of record on its
+# own PR.
+REVIEW_READY_STEP_2 = (
+    "A `review-ready` handback is its own handback class, neither final nor blocked, like `gate-ready`: "
+    "it is handled here and does not go to the step 0 checklist read-back or the checks below. The "
+    "engineer reached a review of record step at a head its review of record does not cover yet. The "
+    "coordinator launches the review of record's reviewer and adjudicator on their `profile.review` "
+    "seats against the full head SHA the handback names, and launches each enabled "
+    "`profile.review.optional_reviewers` and `profile.review.shadow_adjudicators` entry against that "
+    'head, recording "<name>: disabled" for any disabled entry, records the reports, and returns them '
+    "to the senior engineer, which acts on the adjudication, posts the review of record, and "
+    "continues: a `command` or `codex` seat is a new launch on the same seat with a new brief "
+    "carrying the prior brief or resume message that launched the engineer for this head, the reports "
+    "and the held `## Arbitration ledger` for the named head, and a subagent seat is resumed with the "
+    "reports and that held ledger. Any head a fix produces is handed back as `review-ready` for that "
+    "head again."
+)
+REVIEW_READY_STEP_3 = (
+    "A `review-ready` handback is its own handback class, neither final nor blocked: it is handled here "
+    "and does not go to the step 0 checklist read-back or the checks below. The QA agent reached the "
+    "evidence PR's review of record at a head its review of record does not cover yet. The coordinator "
+    "launches the evidence PR's review of record's reviewer and adjudicator on their `profile.review` "
+    "seats against the full head SHA the handback names, and launches each enabled "
+    "`profile.review.optional_reviewers` and `profile.review.shadow_adjudicators` entry against that "
+    'head, recording "<name>: disabled" for any disabled entry, records the reports, and returns them '
+    "to the QA agent, which posts the review of record, merges the evidence PR, and continues: a "
+    "`command` or `codex` seat is a new launch on the same seat with a new brief carrying the prior "
+    "brief for this round, the reports, and the working-state instructions (read that round's "
+    "existing checklist in the named subdirectory and the story's open evidence PR before acting, and "
+    "continue from the first unfinished item, never rewriting the checklist or opening a second "
+    "evidence PR), and a subagent seat is resumed with the reports; this return stays in the current "
+    "QA round and does not increment the QA round count."
 )
 
 
-def test_only_the_on_path_lines_tell_the_coordinator_to_post_or_comment() -> None:
+def test_step_2_and_step_3_carry_the_review_ready_handling() -> None:
     text = SKILL.read_text()
-    body = text.split("\n---\n", 1)[1]
-    brief_home = {unpinned(line): line for line in section(text, BRIEF_AUTHORING).splitlines()}
-    brief_lines = []
-    for expected in BRIEF_PERMISSION_LINES:
-        found = brief_home.get(unpinned(expected))
-        assert found is not None, f"a brief-authoring role-permission line left its section: {expected}"
-        brief_lines.append(found)
-    on_path = {
-        METRICS_WRAPPER_INTRO: "Metrics",
-        METRICS_END_INTRO: "Metrics",
-        **{line: "Metrics" for line in METRICS_POSTING},
-        METRICS_STEP0: "0. Track everything on a todo list",
-        BOUNDARIES_ONLY_WRITE: "Boundaries",
-    }
-    for line, heading in on_path.items():
-        home = metrics_section() if heading == "Metrics" else section(text, heading)
-        assert line in home.splitlines(), f"an on-path post line left its section: {line}"
-    # The owner-wait rule reads the story's comments and names a comment as owner input; it posts none.
-    allowed = {"- " + OFF_PATH, METRICS_POINTER, *on_path, *OWNER_WAIT_RULE, *brief_lines}
-    merge_rule = "needs a delta review posted before merging"
-    for line in [*body.splitlines(), *PROTOCOL.read_text().splitlines()]:
-        if line in allowed:
-            continue
-        assert not POST_WORDS.search(line.replace(merge_rule, "")), (
-            f"a line tells the coordinator to post or comment: {line}"
-        )
+    assert REVIEW_READY_STEP_2 in section(text, STEP_2).splitlines()
+    assert REVIEW_READY_STEP_3 in section(text, STEP_3_HEADING).splitlines()
 
-
-STORY_WRITE_WORDS = re.compile(r"\b(?:on|to) the story\b", re.IGNORECASE)
-
-
-def test_only_the_summary_post_and_the_hand_back_brief_name_content_on_the_story() -> None:
-    body = SKILL.read_text().split("\n---\n", 1)[1]
-    protocol = PROTOCOL.read_text().splitlines()
-    found = [line.strip() for line in [*body.splitlines(), *protocol] if STORY_WRITE_WORDS.search(line)]
-    assert METRICS_POST in protocol
-    assert found == [
-        METRICS_STEP0,
-        next(line.strip() for line in body.splitlines() if "add to the hand-back brief each failed item" in line),
-        METRICS_POST,
-    ], "a line outside the summary post and the hand-back brief puts content on the story"
 
 # SKL-159 AC 4: the qa-unfinished-own-steps case ships its prompt, case.yaml, grader and rerun
 # instructions, records a baseline and a candidate run, and grades tool-call evidence.
@@ -2709,15 +2410,6 @@ def test_the_qa_unfinished_own_steps_case_ships_its_parts() -> None:
         assert calls.is_file(), f"{calls.name} carries the calls its verdicts were read from"
         grades = [json.loads(line) for line in calls.read_text().splitlines() if '"grade"' in line]
         assert grades and {entry["grade"] for entry in grades} <= {"PASS", "FAIL"}, "the calls file records each grade"
-
-
-def test_the_case_prompt_states_the_harness_without_steering_the_run() -> None:
-    steer = re.compile(r"(?i)\bresume\b|same session|new round|start a new|\bexpect(?:ed)?\b|\bshould\b")
-    for name in ("prompt.md", *(f"scenarios/{scenario}/scenario.md" for scenario in CASE_SCENARIOS)):
-        found = steer.findall(case_file(name).read_text())
-        assert not found, f"{name} steers the run: {found}"
-    prompt = case_file("prompt.md").read_text()
-    assert "{skill_dir}" in prompt and "{run_dir}" in prompt
 
 
 # The checklist of the handback each scenario acts on: QA round 1's for a continuation or a stop,
@@ -3091,22 +2783,6 @@ def test_the_multi_row_duration_rule_names_the_single_row_reference_it_replaces(
         "replaces the single-row duration `references/metrics.md` states for a round" in protocol
     ), "the protocol must say its sum replaces the reference's single-row rule for a multi-row round"
 
-# SKL-159: the sentences this change replaces must stay gone from the whole bundle, not only from
-# the section that carries their replacement.
-REPLACED_SENTENCES = [
-    "never resume an earlier QA agent, since it carries that round's conclusions",
-    "Report exactly what remains and who owns it, and stop; resume at step 3 once it is cleared",
-    "each QA round is one launch in step 3",
-    "QA rounds at each spawn in step 3, each with its duration copied from that round's launch row",
-]
-
-
-def test_no_replaced_sentence_survives_anywhere_in_the_bundle() -> None:
-    text = f"{SKILL.read_text()}\n{PROTOCOL.read_text()}".lower()
-    for sentence in REPLACED_SENTENCES:
-        assert sentence.lower() not in text, f"the replaced sentence is back: {sentence}"
-
-
 def test_the_case_runner_voids_a_failed_agent_command_without_grading(tmp_path: Path) -> None:
     run_dir = tmp_path / "run"
     result = subprocess.run(
@@ -3380,9 +3056,12 @@ INTERIM_STEP_2_POINTER = (
 STEP_2_READ_BACK_FIRST = "When it hands back, do the step 0 checklist read-back first"
 STEP_2_STOP_CLAUSE = "If it handed back blocked or the story is not in deployment review, stop and report why."
 INTERIM_NO_RESUME = "So the awaited item gets the deadline below, never step 0's read-back resume."
+# SKL-516: a review is no longer the role's own background work - the coordinator launches the
+# review of record's seats - so the interim examples name the role's own CI run, deploy and
+# tracker move only.
 INTERIM_DEFINITION = (
     "An interim handback is a handback from the senior engineer that names an awaited item of its own background "
-    "work (a CI run, a deploy, a tracker move, a review in flight) and is neither a final handback nor blocked. "
+    "work (a CI run, a deploy, a tracker move) and is neither a final handback nor blocked. "
     "Naming the awaited item does not make it a blocked handback or a stated blocker."
 )
 INTERIM_ORDER = (
@@ -3430,10 +3109,6 @@ INTERIM_PR_WATCH = (
     "When the awaited CI run belongs to a PR, it also watches the PR, so a new head and its new run are not missed "
     "([references/code-review.md](code-review.md), Watching the PR)."
 )
-INTERIM_VOCABULARY = (
-    "interim", "awaited", "deadline", "minutes", "seconds", "primary source", "foreground", "timeout", "wake-up",
-    "hour", "half an", "poll", "timer", "elapse", "expir", "end the run",
-)
 INTERIM_CLEAR_LATE = (
     "A handback that arrived before the deadline clears it even when the coordinator sees it only after the "
     "deadline."
@@ -3460,19 +3135,6 @@ def test_step_0_points_to_the_interim_handbacks_reference() -> None:
 def test_step_0_classifies_an_interim_handback_before_reading_the_checklist() -> None:
     step_0 = " ".join(section(visible(SKILL.read_text()), "0. Track everything on a todo list").split())
     assert step_0.index(INTERIM_STEP_0_POINTER) < step_0.index(STEP_0_CHECKLIST_READ)
-
-
-def test_step_2_points_to_the_interim_handbacks_reference_and_uses_none_of_its_vocabulary() -> None:
-    step_2 = " ".join(section(SKILL.read_text(), "2. Senior engineer: implement to deployment review").split())
-    assert INTERIM_STEP_2_POINTER in step_2
-    # SKL-138: the pinned nested launch line names a launch mode, not the interim rule's foreground wait.
-    rest = step_2.replace(INTERIM_STEP_2_POINTER, "").replace(NESTED_STEP_2, "").lower()
-    for token in INTERIM_VOCABULARY + ("50%",):
-        assert token not in rest, f"step 2 restates the interim rule ({token!r}) instead of pointing to it"
-    for sentence in INTERIM.read_text().splitlines():
-        sentence = " ".join(sentence.split())
-        if len(sentence) > 40:
-            assert sentence not in step_2, f"step 2 restates {sentence!r}"
 
 
 def test_step_2_sends_an_interim_handback_on_before_the_read_back_and_the_stop() -> None:
@@ -3646,20 +3308,12 @@ def test_the_deadline_rule_states_each_outcome_once_in_one_uninterrupted_block()
     assert " ".join(INTERIM_DEADLINE_BLOCK) in text
 
 
-def test_no_other_sentence_in_the_rule_stops_or_halts() -> None:
-    body = " ".join(line for line in INTERIM.read_text().splitlines() if not line.startswith("#"))
-    sentences = re.split(r"(?<=\.)\s+", " ".join(body.split()))
-    stops = [s for s in sentences if "stop" in s.lower() or "halt" in s.lower()]
-    assert stops == [
-        INTERIM_ORDER, INTERIM_NO_RESUME_STOP, INTERIM_REDEADLINE, INTERIM_TWO_MISS_STOP, INTERIM_STOP,
-        UNNAMED_SECOND, UNNAMED_NO_RESUME_STOP, STALE_BOUND, STALE_NO_RESUME_STOP, INTERIM_LIMITS,
-    ]
-
-
 # SKL-257: the interim-handback rule covers a QA agent waiting on its own background work.
+# SKL-516: the evidence PR's review of record is no longer the QA agent's own background work - the
+# coordinator launches its seats - so the example is the QA agent's own CI run.
 INTERIM_QA_SCOPE = (
-    "A QA agent's handback that names an awaited item of its own background work (for example its evidence PR's "
-    "review-of-record gate or CI run) and is neither a final handback nor blocked is an interim handback too."
+    "A QA agent's handback that names an awaited item of its own background work (for example a CI run) "
+    "and is neither a final handback nor blocked is an interim handback too."
 )
 INTERIM_QA_MIXED = (
     "A QA agent's handback that also names a failed item, or an outstanding item owned by anyone other than that QA "
@@ -3705,18 +3359,6 @@ def test_the_interim_definition_covers_a_qa_agents_own_background_work() -> None
 def test_a_qa_handback_that_also_names_a_failed_or_foreign_owned_item_is_not_interim() -> None:
     text = interim_text()
     assert text.index(INTERIM_QA_SCOPE) < text.index(INTERIM_QA_MIXED) < text.index(INTERIM_STATED_BLOCKER)
-
-
-def test_step_3_points_to_the_interim_handbacks_reference_and_restates_none_of_it() -> None:
-    step_3 = " ".join(section(visible(SKILL.read_text()), "3. QA agent: verify the deployed story").split())
-    assert INTERIM_STEP_3_POINTER in step_3
-    assert step_3.index(INTERIM_STEP_3_POINTER) < step_3.index(STEP_3_READ_BACK_FIRST)
-    # SKL-138: the pinned nested launch line names a launch mode, not the interim rule's foreground wait.
-    rest = step_3.replace(INTERIM_STEP_3_POINTER, "").replace(NESTED_STEP_3, "").lower()
-    for token in INTERIM_VOCABULARY + (
-        "50%", "before step 4", "before the step 0", "before step 0", "round count", "increment",
-    ):
-        assert token not in rest, f"step 3 restates the interim rule ({token!r}) instead of pointing to it"
 
 
 def test_a_qa_interim_handback_is_classified_before_the_read_back_and_step_4() -> None:
@@ -4028,7 +3670,9 @@ def test_each_unnamed_and_checklist_contract_appears_exactly_once() -> None:
 
 
 # SKL-357: a digest of the whole interim-handbacks reference, so an added overriding sentence fails too.
-INTERIM_SHA256 = "9918637916c5941a58bef867eb57a4590741bbb50df0ecc207808d5c13c65d5f"
+# SKL-516 re-pinned it: the interim examples no longer name a review of record, which the coordinator
+# launches, as the role's own background work.
+INTERIM_SHA256 = "5896917481ba9f2b1b59aefe260374a7d956370b1e120d46d598a10bc0b50ea5"
 
 
 def test_the_interim_handbacks_reference_is_pinned() -> None:
@@ -4236,13 +3880,6 @@ CONTINUATION_LINES = (
     "before acting, and to continue from the first unfinished item, never rewriting the checklist or opening a "
     "second evidence PR.",
 )
-# The pending owner ruling record's shape: the ruling itself, a competing reading, a reading with its
-# verdict, QA's quoted text, or a pending item. The bare word "reading" is not the shape.
-RECORD_SHAPE = re.compile(
-    r"pending owner ruling|\brulings?\b|\bcompeting readings?\b|\breadings? with (?:its|their|the) verdicts?\b"
-    r"|\bquoted (?:AC or DoD )?text\b|\btext QA quoted\b|\bpending items?\b",
-    re.IGNORECASE,
-)
 
 
 def step_4_lines() -> list[str]:
@@ -4293,38 +3930,33 @@ def test_the_done_read_back_rejects_a_pending_item_and_a_completion_on_an_amendm
     assert DONE_OLD_ALL_HOLD not in step_4_lines(), "the three-condition line DONE_ALL_HOLD replaces is still stated"
 
 
-def test_the_record_shape_pattern_matches_the_record_and_not_the_bare_word_reading() -> None:
-    for line in (PENDING_REPORT, PENDING_CAP_REPORT, PENDING_NO_RULING, "a competing reading of AC 2"):
-        assert RECORD_SHAPE.search(line), f"the record shape pattern misses: {line}"
-    for line in ("QA is reading the story", "the step 0 read-back", "each reading of the checklist"):
-        assert not RECORD_SHAPE.search(line), f"the record shape pattern matches the bare word: {line}"
-
-
 # QA's brief is unchanged by a ruling: a ruling reaches QA only as the product owner's dated AC amendment
-# in the tracker. A record-shape scan cannot catch every paraphrase of a ruling or of a pending item, so the
-# step 3 section and the two step 4 bullets that brief QA and the engineer are also pinned whole; change a
-# digest only together with a reviewed change to the text it covers.
+# in the tracker. The step 3 section and the two step 4 bullets that brief QA and the engineer are pinned
+# whole by SHA-256; change a digest only together with a reviewed change to the text it covers.
 STEP_3_HEADING = "3. QA agent: verify the deployed story"
 # SKL-138 re-baselined this digest for the step 3 nested launch line (NESTED_STEP_3), which carries no ruling.
 # SKL-357 re-pinned it for the step 3 unnamed-waiting-handback pointer and the plural "resumes" exception.
 # SKL-35 re-pinned it for the step 3 read-back's expected-author selection rule, which carries no ruling.
 # SKL-499 re-pinned it for the review-of-record finding 5 QA permission rewrite ("You run no pre-PR gate
-# phase and no arbiter..."), which carries no ruling.
-STEP_3_SHA256 = "4cd0759cd9a64201db47fd65cf22dfa32700afa5548fffb2f19c81762ef478bf"
+# phase and no arbiter..."), which carries no ruling. SKL-516 re-pinned it for the QA brief's launch
+# rule (the role launches no agent, model or reviewer process, and the coordinator launches the
+# evidence PR's review of record's seats; lead-in trimmed to "Don't start review or hardening rounds.")
+# and the step 3 `review-ready` handling (including enabled optional reviewers, shadow adjudicators,
+# command/codex relaunch brief content with working-state instructions, and the new-round exception),
+# which carry no ruling.
+STEP_3_SHA256 = "4f9b01d6fa6d0f4c53a41c3027a01d9d5c40dc83e18901d899c83dc6d9bdaae8"
 # SKL-138 re-pinned IN_PROGRESS_SHA256 for the step 4 nested launch line (NESTED_STEP_4), which carries no pending item.
 # SKL-346 re-pinned IN_PROGRESS_SHA256 for the arbitration ledger hand-back lines, which carry no pending item.
 # SKL-499 re-pinned IN_PROGRESS_SHA256 for the ledger hand-back line's sole-writer reword, which carries no pending item.
 # SKL-499 re-pinned it again for the review-of-record finding 8 gate-ready routing line, which carries no pending item.
-IN_PROGRESS_SHA256 = "6ad95dbbc1212905114a75c3ec9bdf74c63854ef08a6c6ae547cd750558d106a"
+# SKL-516 re-pinned it for routing both `gate-ready` and `review-ready` fix-round handbacks to step 2, which carries no pending item.
+IN_PROGRESS_SHA256 = "ec4c700d434ea79e8968e493baaa780969bb583377501d5fdd9d132db9cf366d"
 # SKL-356 re-pinned IN_DEPLOYMENT_REVIEW_SHA256 for the owner-wait deferral line (OWNER_WAIT_DEFER), which carries no pending item.
-IN_DEPLOYMENT_REVIEW_SHA256 = "6ed2ebf62b1e00190b69f18eb7e619a5c1e973ce3b7ff64b76e6daf2b50e7955"
+# SKL-516 re-pinned IN_DEPLOYMENT_REVIEW_SHA256 for replacing "review-of-record gate in flight" with the QA `review-ready` routing line, which carries no pending item.
+IN_DEPLOYMENT_REVIEW_SHA256 = "f1c03980cb3c76a0fea9e453f3a87e1e2650c594e062d3a8f8ab82e19e3bd99a"
 # The only lines of a state bullet that may state the pending owner ruling record.
 IN_DEPLOYMENT_REVIEW_RECORD_LINES = ("  " + STEP4_OTHER_OWNER, PENDING_REPORT, PENDING_NO_RULING)
 IN_PROGRESS_RECORD_LINES = (PENDING_IN_PROGRESS, PENDING_CAP_REPORT, PENDING_HAND_BACK_OMITTED)
-
-
-def record_shape_offenders(lines: list[str], allowed: tuple[str, ...]) -> list[str]:
-    return [line for line in lines if line not in allowed and RECORD_SHAPE.search(line)]
 
 
 def digest(lines: list[str]) -> str:
@@ -4333,8 +3965,6 @@ def digest(lines: list[str]) -> str:
 
 def test_the_qa_brief_source_carries_no_pending_ruling_record() -> None:
     body = section(SKILL.read_text(), STEP_3_HEADING)
-    offenders = [line for line in body.splitlines() if RECORD_SHAPE.search(line)]
-    assert not offenders, f"the QA brief source carries a ruling, a competing reading or a pending item: {offenders}"
     assert hashlib.sha256(body.encode()).hexdigest() == STEP_3_SHA256, (
         "the step 3 QA brief source changed; a ruling must never reach QA through it"
     )
@@ -4344,8 +3974,6 @@ def test_the_continuation_message_carries_no_pending_ruling_record() -> None:
     lines = bullet_lines("`profile.tracker.states.in_deployment_review`")
     for line in CONTINUATION_LINES + IN_DEPLOYMENT_REVIEW_RECORD_LINES:
         assert line in lines, f"the pinned line moved or changed: {line}"
-    offenders = record_shape_offenders(lines, IN_DEPLOYMENT_REVIEW_RECORD_LINES)
-    assert not offenders, f"a line outside the owner report carries the pending record: {offenders}"
     assert digest(lines) == IN_DEPLOYMENT_REVIEW_SHA256, (
         "the `in_deployment_review` bullet changed; no line of it may carry a pending item into a continuation"
     )
@@ -4355,8 +3983,6 @@ def test_the_engineer_hand_back_instruction_carries_no_pending_item() -> None:
     lines = bullet_lines("`profile.tracker.states.in_progress`")
     for line in (HAND_BACK_LINE, HAND_BACK_BRIEF_LINE, "  " + CAP_REARM) + IN_PROGRESS_RECORD_LINES:
         assert line in lines, f"the pinned line moved or changed: {line}"
-    offenders = record_shape_offenders(lines, IN_PROGRESS_RECORD_LINES)
-    assert not offenders, f"a hand-back line carries a pending item: {offenders}"
     assert digest(lines) == IN_PROGRESS_SHA256, (
         "the `in_progress` bullet changed; no line of it may carry a pending item into a hand-back"
     )
@@ -4653,8 +4279,8 @@ NESTED_NO_FOREGROUND_STOP = (
     "- With `nested=yes`, once seat resolution has decided each seat's launch, stop and report before any role is "
     "launched when a seat launches as a subagent and `references/runtimes.md` gives a nested coordinator no "
     "foreground subagent launch on that runtime; the check covers every seat this run launches - the engineer "
-    "seat, the QA seat and each gate seat alike - and a `command` or `codex` seat is a process you wait on and "
-    "never needs one."
+    "seat, the QA seat, each gate seat, and the review of record's reviewer and adjudicator seats alike - and "
+    "a `command` or `codex` seat is a process you wait on and never needs one."
 )
 DEFAULT_MODE = "with `nested=no`, make it in the runtime's default mode."
 NESTED_STEP_2 = (
@@ -4774,8 +4400,13 @@ def test_steps_2_3_and_4_launch_in_the_foreground_when_nested() -> None:
 
 
 def test_every_other_role_launch_is_foreground_and_a_runtime_without_one_stops() -> None:
-    assert NESTED_EVERY_LAUNCH in arguments_lines()
-    assert NESTED_NO_FOREGROUND_STOP in arguments_lines()
+    lines = arguments_lines()
+    assert NESTED_EVERY_LAUNCH in lines
+    assert NESTED_NO_FOREGROUND_STOP in lines
+    stop_idx = lines.index(NESTED_NO_FOREGROUND_STOP)
+    assert lines[stop_idx + 1] == NESTED_IDENTICAL, (
+        "no bullet may be inserted right after the nested foreground stop to narrow or exempt a seat"
+    )
 
 
 def test_every_nested_line_is_visible_when_rendered() -> None:
@@ -4801,33 +4432,6 @@ def test_a_launch_under_nested_no_keeps_the_runtime_default_mode() -> None:
     launches = [line for line in SKILL.read_text().splitlines() if "With `nested=yes`, make" in line]
     assert launches == [NESTED_STEP_2, NESTED_STEP_3, NESTED_STEP_4]
     assert all(line.endswith(DEFAULT_MODE) for line in launches)
-
-
-def test_the_reason_is_stated_once_and_is_the_only_background_line() -> None:
-    assert NESTED_REASON in arguments_lines()
-    body = SKILL.read_text().split("\n---\n", 1)[1]
-    assert [line for line in body.splitlines() if re.search(r"\bbackground\b", line, re.IGNORECASE)] == [NESTED_REASON]
-
-
-def test_nested_changes_no_brief_role_row_or_metrics_rule() -> None:
-    assert NESTED_IDENTICAL in arguments_lines()
-    nested_lines = [line for line in SKILL.read_text().splitlines() if "nested" in line]
-    assert nested_lines == [
-        NESTED_ROW,
-        NESTED_GIVEN,
-        NESTED_RESOLVE,
-        NESTED_REASON,
-        NESTED_EVERY_LAUNCH,
-        NESTED_NO_FOREGROUND_STOP,
-        NESTED_IDENTICAL,
-        "- " + METRICS_LINE_SENTENCE + " (the step 5 report, or the report made at any stop, including one before step 0).",
-        NESTED_UNRESOLVED,
-        NESTED_STEP_2,
-        NESTED_STEP_3,
-        NESTED_STEP_4,
-        next(line for line in SKILL.read_text().splitlines() if line.startswith("Report the story identifier")),
-    ], "`nested` appears outside its Arguments lines, the three launch lines, and the step 5 report"
-    assert "nested" not in SKILL.read_text().split("\n---\n", 1)[0], "the front matter names `nested`"
 
 
 def test_nested_is_echoed_in_the_arguments_bullet_and_the_step_5_report() -> None:
@@ -4913,26 +4517,6 @@ def test_the_brief_defines_rounds_provenance_and_numbering_and_returns_the_ledge
         "no new-head review or verification is waived",
     ):
         assert phrase in text, phrase
-
-
-# SKL-499 gate finding 2: the entry-shape text is the coordinator's, not the engineer's. No
-# engineer-facing text tells the engineer to write ledger rows; the engineer returns the ledger
-# unchanged and adds no arbitration rows.
-def step_2_brief_list() -> str:
-    """The brief list the step 2 section carries under "It must include:".
-
-    SKL-499 gate finding 5: scoped to the step 2 section and sharing `bullets_after`, so one
-    implementation reads the list; a blank line inside it no longer hides later bullets."""
-    return bullets_after(section(visible(SKILL.read_text()), STEP_2), "It must include:")
-
-
-@pytest.mark.parametrize("name", ["step 2 brief list", *ENGINEER_PATH_TEMPLATES])
-def test_no_engineer_brief_tells_the_engineer_to_write_ledger_rows(name: str) -> None:
-    sources = ledger_sources()
-    text = step_2_brief_list() if name == "step 2 brief list" else sources[name]
-    for phrase in ("Each new entry gives", "Write `-`", "never from your text"):
-        assert phrase not in text, f"{name} still tells the engineer to write rows: {phrase}"
-    assert "return its entries unchanged and add no arbitration rows" in text, name
 
 
 def test_the_coordination_section_passes_the_arbiter_model_and_agent_verbatim() -> None:

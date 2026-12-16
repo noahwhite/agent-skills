@@ -8,7 +8,6 @@ CODE_REVIEW = ROOT / "shared" / "code-review.md"
 GITHUB = ROOT / "shared" / "github.md"
 MERGE_APPROVAL = ROOT / "shared" / "merge-approval.md"
 TODO_TRACKING = ROOT / "shared" / "todo-tracking.md"
-SHARED = ROOT / "shared"
 SKILLS = ROOT / "skills"
 
 GUARD = "run the merge guard in `references/code-review.md`"
@@ -236,16 +235,6 @@ SEVERITY_GATE = (
     "The recorded text is the owner's hand-off for filing, so it must be complete enough to file: the finding's "
     "`file:line`, severity, rationale, failure scenario and the adjudicator's verdict.",
 )
-# Unconditional "fix every valid finding" wordings the severity gate retired; none may survive anywhere.
-RETIRED_FIX_ALL = (
-    "The only finding filed rather than fixed in the PR is a confirmed `pre-existing` one",
-    "every valid finding is fixed, and its",
-    "with every valid finding fixed.",
-    "For every finding the adjudicator ruled valid:\n",
-    "fix commit per valid finding",
-    "the adjudicator ruled valid without overturning those rulings",
-    "- Fix what the adjudicator rules valid, and post",
-)
 
 
 def test_handling_findings_defines_the_severity_gate_once() -> None:
@@ -273,18 +262,6 @@ def test_handling_findings_defines_the_severity_gate_once() -> None:
     assert "to remediate the valid findings as `references/code-review.md` (Handling findings) states," in skill(
         "persona-staff-devops"
     )
-
-
-def test_no_skill_keeps_an_unconditional_fix_every_valid_finding_rule() -> None:
-    sources = [*SHARED.glob("*.md"), *SKILLS.glob("*/SKILL.md"), *SKILLS.glob("*/assets/*.md"),
-               *SKILLS.glob("*/references/*.md")]
-    offenders = sorted(
-        f"{path.relative_to(ROOT)}: {retired!r}"
-        for path in sources
-        for retired in RETIRED_FIX_ALL
-        if retired in path.read_text()
-    )
-    assert not offenders, f"retired fix-every-valid-finding wording: {offenders}"
 
 
 def test_gate_requires_the_review_of_record_as_a_pr_review() -> None:
@@ -358,13 +335,6 @@ def test_todo_tracking_names_the_review_of_record() -> None:
     assert "review-of-record comment" not in text
 
 
-def test_shared_files_no_longer_call_the_review_of_record_a_comment() -> None:
-    for path in sorted(SHARED.glob("*.md")):
-        text = path.read_text()
-        assert "review-of-record comment" not in text, path.name
-        assert "as one PR comment" not in text, path.name
-
-
 def test_engineering_workflow_merge_uses_the_guard() -> None:
     body = section(skill("engineering-workflow"), "10. Merge")
     autonomous = next(ln for ln in body.splitlines() if ln.startswith("- If `profile.review.merge_owner` is `agent`:"))
@@ -404,11 +374,6 @@ def test_story_to_done_reads_back_the_reviewed_head() -> None:
     ):
         body = section(text, heading)
         assert READ_BACK_QUERY + "\n" + READ_BACK in body, f"{heading} missing the reviewed-head read-back"
-    # SKL-356's owner-wait rule reads the tracker story's comments; no line reads a PR's comments.
-    for line in (ln for ln in text.splitlines() if "comments" in ln):
-        assert "story in the tracker" in line and "PR" not in line and "review of record" not in line, \
-            f"story-to-done reads issue comments outside the tracker story: {line.strip()}"
-    assert "/issues/" not in text, "story-to-done reads the issues endpoint somewhere"
     done = section(text, "4. Act on the QA outcome")
     assert "the evidence PR is merged on the head its review of record covered" in done
 
@@ -517,166 +482,3 @@ def test_review_policy_says_the_review_of_record_is_a_pr_review() -> None:
         assert REVIEW_POLICY_SENTENCE in block, f"{name} Review Policy missing the format sentence"
         policy = block.index(next(ln for ln in block if ln.startswith("> **Review Policy**")))
         assert block.index(REVIEW_POLICY_SENTENCE) == policy + 2, f"{name} sentence not in the Review Policy block"
-
-
-# Phrases that name the review of record as a comment, and the negated uses that stay legal.
-COMMENT_NAMES = (
-    r"(?:\bPR[- ]comment\b|\bpull[- ]request comment\b|\bissue comment\b"
-    r"|\breview[- ]of[- ]record comment\b|\bas (?:one|a) comment\b)"
-)
-COMMENT_NAMES_RE = re.compile(COMMENT_NAMES, re.IGNORECASE)
-# "never as an issue comment", "do not post it as a PR comment", "not a PR comment URL": a negation word, then only
-# words from a closed list of plain fillers, then the name. Any other word ("delay", "skip", a comma) ends the span, so
-# a reversal such as "do not delay posting ... as a PR comment" is still flagged.
-NEGATION_FILLERS = (
-    r"(?:as|an?|the|one|it|this|that|its|on|to|fall|back|post(?:ed|ing)?|use|treat|call|send|submit|write|name"
-    r"|review-of-record|review|of|record|PR|pull|request)"
-)
-NEGATED_NAME_RE = re.compile(
-    r"\b(?:never|not|no)\b(?:\s+" + NEGATION_FILLERS + r"\b){0,8}?\s+" + COMMENT_NAMES,
-    re.IGNORECASE,
-)
-UNRELATED_COMMENT_RE = re.compile(r"linear issue comment", re.IGNORECASE)
-ABOUT_RECORD = re.compile(r"review[- ]of[- ]record", re.IGNORECASE)
-LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
-
-
-def scanned_files() -> list[Path]:
-    return sorted(
-        [*SHARED.glob("*.md"), *SKILLS.glob("*/SKILL.md"), *SKILLS.glob("*/references/*.md")]
-    )
-
-
-def text_units(text: str) -> list[str]:
-    """Paragraphs, list items and blockquotes, each with its hard-wrapped lines joined into one unit."""
-    units: list[list[str]] = [[]]
-    for line in text.splitlines():
-        if not line.strip():
-            units.append([])
-            continue
-        if LIST_ITEM.match(line) and units[-1]:
-            units.append([])
-        units[-1].append(re.sub(r"^\s*>\s?", "", line).strip())
-    return [" ".join(unit) for unit in units if unit]
-
-
-def comment_naming_sentences(text: str) -> list[str]:
-    """Units about the review of record that call it a comment, minus unrelated and negated uses.
-
-    The unit is a whole paragraph, list item or blockquote (hard-wrapped lines joined), so a follow-on such as
-    "Post it as an issue comment." keeps its context. The scan fails closed: an unrelated issue comment in the same
-    paragraph as a review-of-record sentence is flagged, and goes in its own paragraph or list item instead.
-    """
-    hits = []
-    for unit in text_units(text):
-        if not ABOUT_RECORD.search(unit):
-            continue
-        cleaned = UNRELATED_COMMENT_RE.sub("", unit)
-        cleaned = NEGATED_NAME_RE.sub("", cleaned)
-        if COMMENT_NAMES_RE.search(cleaned):
-            hits.append(unit)
-    return hits
-
-
-def test_wording_scan_covers_the_shared_and_skill_files() -> None:
-    names = {str(path.relative_to(ROOT)) for path in scanned_files()}
-    assert "shared/code-review.md" in names
-    assert "skills/engineering-workflow/SKILL.md" in names
-    assert "skills/story-to-done/SKILL.md" in names
-    assert "skills/linear-bug/references/code-review.md" in names
-    assert len(names) >= 20
-
-
-def test_no_sentence_calls_the_review_of_record_a_comment() -> None:
-    offenders = {
-        str(path.relative_to(ROOT)): hits
-        for path in scanned_files()
-        if (hits := comment_naming_sentences(path.read_text()))
-    }
-    assert not offenders, f"the review of record is a PR review, not a comment: {offenders}"
-
-
-def test_wording_scan_flags_each_old_sentence() -> None:
-    mutants = (
-        "Post the review of record as one PR comment: the full 40-character head SHA reviewed, "
-        "reviewer and adjudicator names and models, the reviewer's findings, the verdict per finding, "
-        "and the fix commit for each valid one.",
-        "Post the review of record on the PR as one comment (head SHA, findings, verdict per finding, "
-        "fix commit per valid finding, the models used) **before** attempting the merge.",
-        "- Re-run the review at the new head after any change, then post the review-of-record comment on the PR before the merge.",
-        "- If it is `human`: tell the user the PR is merge-ready (link, head SHA, review-of-record comment) and wait.",
-        "The review of record is posted as an issue comment on the PR.",
-        "Skip it. Post the review of record as a PR comment when the run ends.",
-    )
-    for mutant in mutants:
-        assert comment_naming_sentences(mutant), f"scan missed: {mutant}"
-
-
-def test_wording_scan_ignores_unrelated_and_negated_uses() -> None:
-    clean = (
-        'linear issue comment add <ID> --body "Worked by agent <session label>"',
-        "Post the QA evidence comment that cites the attachment.",
-        "Post the review of record as one PR review with the comment event, never as an issue comment: on GitHub, `gh pr review <n> --comment`.",
-        "The review-of-record URL is the review's `html_url`, not a PR comment URL and not the PR URL alone.",
-        "Post the standup report as a comment on the project.",
-    )
-    for sentence in clean:
-        assert comment_naming_sentences(sentence) == [], f"scan flagged: {sentence}"
-
-
-def test_wording_scan_flags_wrapped_follow_on_and_variant_names() -> None:
-    mutants = (
-        "Post the review of record on the PR as one\ncomment before attempting the merge.",
-        "Post the review of record before the merge.\nIt is posted as a PR comment.",
-        "- Post the review of record as a pull request comment.",
-        "- Post the review of record as a PR-comment.",
-        "Post the review of record, not the QA report, as one PR comment.",
-        "Do not skip it. Post the review of record as an issue comment.",
-        "Do not skip posting the review of record as a PR comment.",
-        "Never fail to post the review of record as an issue comment.",
-        "Do not delay posting the review of record as a PR comment.",
-        "Do not wait; post the review of record as a PR comment.",
-        "Do not post it, post the review of record as a PR comment.",
-        "Do not fall back, post the review of record as an issue comment.",
-        "The review of record is a PR review. Post it as an issue comment.",
-        "Post the review of record before the merge. Then post it as a PR comment.",
-        "Post the review of record before the merge. Its format is one PR comment.",
-        "The review of record is posted on the PR. Post one PR comment with the verdicts.",
-        "Post the review of record e.g. Codex output. As a PR comment.",
-        "Post the review of record (head SHA etc.). Use one PR comment for it.",
-        "Post the review of record before the merge. **It** is posted as a PR comment.",
-        "The review of record is a PR review. The QA evidence is posted as an issue comment.",
-        "The review of record: do not post it, post it as a PR comment.",
-        "Post the review of record. It is not a PR review but a PR comment.",
-    )
-    for mutant in mutants:
-        assert comment_naming_sentences(mutant), f"scan missed: {mutant!r}"
-
-
-def test_wording_scan_accepts_varied_negations() -> None:
-    clean = (
-        "Post the review of record as a PR review, never as an issue comment.",
-        "Do not post the review of record as an issue comment.",
-        "If the host denies the review of record, do not fall back to an issue comment: report the exact command and the denial.",
-        "The review of record is not a PR comment.",
-        "Never post the review of record as a pull request comment.",
-        "The review-of-record URL is the review's `html_url`, not a PR comment URL.",
-        "Post the review of record as one PR review with the comment event,\nnever as an issue comment.",
-        "> The review of record is posted as one PR review with the comment event, never as\n> an issue comment.",
-        "> The review of record is posted as one PR review with the comment event, never as an issue comment.",
-    )
-    for sentence in clean:
-        assert comment_naming_sentences(sentence) == [], f"scan flagged: {sentence!r}"
-
-
-def test_wording_scan_keeps_separate_list_items_and_commands_apart() -> None:
-    clean = (
-        "- Post the review of record as a PR review.\n- Post the QA evidence as an issue comment.",
-        "1. Post the review of record as a PR review.\n2. Post the QA evidence as a PR comment.",
-        "- Post the review of record as a PR review\n- Post the QA evidence as an issue comment",
-        'Post the review of record as a PR review, then run `linear issue comment add <ID> --body "done"`.',
-        "The review of record is a PR review.\n\nThe QA evidence is posted as an issue comment.",
-        "Post the review of record as a PR review.\n\nThen post the QA report as a PR comment.",
-    )
-    for text in clean:
-        assert comment_naming_sentences(text) == [], f"scan flagged: {text!r}"

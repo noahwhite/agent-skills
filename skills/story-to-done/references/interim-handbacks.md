@@ -2,9 +2,9 @@
 
 Read this when the senior engineer or a QA agent hands back.
 
-An interim handback is a handback from the senior engineer that names an awaited item of its own background work (a CI run, a deploy, a tracker move, a review in flight) and is neither a final handback nor blocked.
+An interim handback is a handback from the senior engineer that names an awaited item of its own background work (a CI run, a deploy, a tracker move) and is neither a final handback nor blocked.
 Naming the awaited item does not make it a blocked handback or a stated blocker.
-A QA agent's handback that names an awaited item of its own background work (for example its evidence PR's review-of-record gate or CI run) and is neither a final handback nor blocked is an interim handback too.
+A QA agent's handback that names an awaited item of its own background work (for example a CI run) and is neither a final handback nor blocked is an interim handback too.
 A QA agent's handback that also names a failed item, or an outstanding item owned by anyone other than that QA agent (an awaited item of its own background work counts as its own), is not an interim handback; it goes to step 0's checklist read-back and step 4 as usual.
 An unnamed waiting handback is a handback from the senior engineer or a QA agent that is neither a final handback nor blocked, says it waits on the role's own background work, and names no awaited item.
 A QA agent's handback that names a failed item, or an outstanding item owned by anyone other than that QA agent (an awaited item of its own background work counts as its own), is not an unnamed waiting handback; it goes to step 0's checklist read-back and step 4 as usual.
