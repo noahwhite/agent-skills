@@ -91,7 +91,7 @@ Where this file and a capability file disagree, the capability file is authorita
   It is the facilitator's own SM/EM comment, never a PO-authored write.
 
 Check each non-facilitator role's `enabled` before launching it, where omitted means enabled and a disabled role is not launched at all.
-Launch each non-facilitator role in a separate context with no MCP server loaded ("Roles without MCP servers" in [references/runtimes.md](references/runtimes.md); the PO uses the tracker CLI), with the runtime, model, optional `agent`, optional `command` and optional `family` from its profile entry; every brief states that no participant runs or triggers any test, smoke checks included: a test guard is read, never run.
+Launch each non-facilitator role in a separate context with no MCP tool exposed ("Roles without MCP tools" in [references/runtimes.md](references/runtimes.md); the PO uses the tracker CLI), with the runtime, model, optional `agent`, optional `command` and optional `family` from its profile entry; every brief states that no participant runs or triggers any test, smoke checks included: a test guard is read, never run.
 A `command` runtime gets its prompt in a file, writes its result to an output file, and has its `command` filled by the shell-launched agents rule in [references/runtimes.md](references/runtimes.md) with `prompt_file=AGENT_PROMPT_FILE output_file=AGENT_OUTPUT_FILE session_title=AGENT_SESSION_TITLE`.
 When the command carries a `{session_title}` placeholder, the facilitator replaces it on every launch with a title unique to that launch: the story key, the word `launch`, the launch's number in this invocation, a UTC timestamp to the nanosecond taken with `date -u +%Y%m%dT%H%M%S%NZ`, and 16 random hexadecimal characters taken with `od -An -N8 -tx1 /dev/urandom | tr -d ' \n'`, joined by `-`, which carries no secret and no path.
 Every launch counts toward that number, a re-launch or retry included, so no two launches of one invocation share a title, and the random part keeps launches of concurrent invocations of one story apart even when their clocks give the same timestamp.
@@ -162,7 +162,7 @@ Every short-path ending names its outcome in the closing message, `short path: m
      A voter runs in its own child context and cannot derive the parent's directory, so the brief carries the path.
   8. Each voter writes only its own input file in the session's scratch directory (`references/runtimes.md`, Scratch files), under a subdirectory named after the story key and a role-specific name; never a path component outside that directory.
      The session's directory sits inside `profile.workspace.scratch_dir` when that is the base the runtime or the profile gives (the runtime's base wins), and is a standalone `mktemp -d` when neither gives one.
-     A voter may read its own file back but must not write another role's file.
+     A voter may read its own file back but must not write another role's file; for a tool-free voter the facilitator writes it (`references/runtimes.md`, Roles without MCP tools).
   9. The facilitator records its own SM/EM refinement contribution in a separate file.
      That contribution may challenge acceptance criteria, propose refinements, and identify gaps: missing ACs, gaps within an AC, and unobservable criteria.
   10. No voter sees another voter's refinement input or value before its own input is recorded.

@@ -1,6 +1,6 @@
 ---
 description: Blind refinement voter with no tools
-mode: primary
+mode: all
 permissions:
   - { action: "*", resource: "*", effect: deny }
 ---

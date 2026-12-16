@@ -6184,13 +6184,34 @@ def test_shared_linear_states_the_three_box_definition_of_ready(line: str) -> No
 def test_repository_opencode_seats_run_an_agent_that_denies_first() -> None:
     root = Path(__file__).resolve().parent.parent
     refinement = yaml.safe_load((root / ".agent-skills" / "profile.yaml").read_text())["refinement"]
+    expected = {
+        "refinement-voter": [("*", "*", "deny")],
+        "refinement-product-owner": [
+            ("*", "*", "deny"),
+            ("shell", "*", "allow"),
+            ("read", "*", "allow"),
+            ("read", "*.env", "deny"),
+            ("read", "*.env.*", "deny"),
+            ("read", "*.env.example", "allow"),
+            ("edit", "*", "allow"),
+            ("glob", "*", "allow"),
+            ("grep", "*", "allow"),
+            ("skill", "*", "allow"),
+            ("external_directory", "/tmp/agent-skills/*", "allow"),
+            ("external_directory", "~/.agents/skills/*", "allow"),
+            ("external_directory", "~/.claude/skills/*", "allow"),
+            ("external_directory", "~/.config/opencode/skills/*", "allow"),
+            ("edit", "~/.agents/skills/*", "deny"),
+            ("edit", "~/.claude/skills/*", "deny"),
+            ("edit", "~/.config/opencode/skills/*", "deny"),
+        ],
+    }
     seats = [(refinement["product_owner"], "refinement-product-owner")]
     seats += [(role, "refinement-voter") for role in refinement["reviewers"]]
+    assert len(seats) == 4
     for role, agent in seats:
-        command = role.get("command", "")
-        if "opencode run" not in command:
-            continue
-        assert f"opencode run --agent {agent} " in command, role["name"]
-        head = (root / ".opencode" / "agents" / f"{agent}.md").read_text().split("---")[1]
-        rules = yaml.safe_load(head)["permissions"]
-        assert rules[0] == {"action": "*", "resource": "*", "effect": "deny"}, agent
+        assert f"opencode run --agent {agent} " in role["command"], role["name"]
+    for agent, rules in expected.items():
+        head = yaml.safe_load((root / ".opencode" / "agents" / f"{agent}.md").read_text().split("---")[1])
+        assert head["mode"] == "all", agent
+        assert [(r["action"], r["resource"], r["effect"]) for r in head["permissions"]] == rules, agent
