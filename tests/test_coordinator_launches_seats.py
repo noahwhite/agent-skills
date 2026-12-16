@@ -561,8 +561,9 @@ def test_the_coordination_section_states_only_the_root_session_launches_every_ki
 
 
 def test_the_step_2_brief_list_is_pinned_verbatim() -> None:
-    brief = bullets_after(section(SKILL.read_text(), STEP_2), "It must include:")
-    assert brief == STEP_2_BRIEF_LINES
+    body = section(SKILL.read_text(), STEP_2)
+    block = body.split("It must include:\n", 1)[1].split("\nOn `deployed` the brief is the list above.", 1)[0]
+    assert [line for line in block.splitlines() if line.strip()] == STEP_2_BRIEF_LINES
 
 
 def test_the_step_2_brief_list_pins_no_role_launches_and_ready_handbacks() -> None:
