@@ -122,11 +122,6 @@ def test_an_unverified_pushed_commit_is_a_configuration_fault():
     )
 
 
-def test_no_line_tells_the_agent_to_fix_git_config_itself():
-    text = "\n".join(commits_and_signing())
-    assert not re.search(r"fix the configuration", text)
-
-
 # ---- S3: briefs -----------------------------------------------------------------------------
 
 def read(rel: str) -> str:

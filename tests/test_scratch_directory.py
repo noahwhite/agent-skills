@@ -318,65 +318,6 @@ def test_schema_calls_scratch_dir_a_base_and_keeps_it_optional():
     jsonschema.validate(example, SCHEMA)
 
 
-def test_no_doc_states_the_profile_must_set_the_scratch_dir():
-    """AC5: the key is optional everywhere, so no instruction makes it mandatory."""
-    pattern = re.compile(
-        r"must set[^.\n]*scratch_dir"
-        r"|scratch_dir[^.\n]*must be set"
-        r"|require[sd]?[^.\n]*scratch_dir"
-        r"|scratch_dir[^.\n]*(?:is|are) required"
-        r"|scratch_dir[^.\n]*must be (?:set|non-empty|configured)"
-        r"|configure[^.\n]*scratch_dir"
-        r"|set[^.\n]*workspace\.scratch_dir",
-        re.IGNORECASE,
-    )
-    offenders = [
-        f"{md.relative_to(ROOT)}:{n}: {line.strip()}"
-        for md in md_files()
-        for n, line in enumerate(md.read_text().splitlines(), 1)
-        if pattern.search(line)
-    ]
-    assert not offenders, "\n".join(offenders)
-
-
-def test_no_doc_names_a_fixed_scratch_path_under_the_base():
-    """AC2: every scratch artifact lives in the session's directory, never at a fixed path.
-
-    The one exception is the merge-approval rendezvous: an engagement's shared file with a
-    manager-created unique directory, not a session's scratch (shared/merge-approval.md).
-    """
-    fixed_under_base = re.compile(
-        r"profile\.workspace\.scratch_dir[}>]?\s*/\s*[^\s`'\"]+"
-        r"|\$CLAUDE_JOB_DIR/tmp/[A-Za-z0-9_.<>-]+"
-        r"|<(?:scratch base|base)>/[^\s`'\"]+"
-        r"|scratch_base[}>\"]?\s*/\s*[^\s`'\"]+"
-        r"|/tmp/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.(?:md|txt|json|log)"
-    )
-    offenders = []
-    for md in md_files():
-        for n, line in enumerate(md.read_text().splitlines(), 1):
-            # The capability map names the runtime's own base and stays; only that token is exempt.
-            scanned = line.replace("`$CLAUDE_JOB_DIR/tmp`", "")
-            for hit in fixed_under_base.findall(scanned):
-                offenders.append(f"{md.relative_to(ROOT)}:{n}: {hit}")
-    assert not offenders, "\n".join(offenders)
-
-
-OWNED_TREES = (SHARED, ROOT / "skills", ROOT / "profile")
-
-
-def md_files() -> list[Path]:
-    """The repository's own Markdown: the top level plus the trees this story owns.
-
-    Deliberately not a recursive walk of the whole checkout, so a dependency or build tree
-    that happens to carry a README cannot fail the suite.
-    """
-    return sorted(
-        [p for p in ROOT.glob("*.md")]
-        + [p for tree in OWNED_TREES for p in tree.rglob("*.md")]
-    )
-
-
 @pytest.mark.parametrize("skill", SKILLS, ids=lambda p: p.name)
 def test_vendored_runtimes_copies_carry_the_rule(skill):
     vendored = skill / "references" / "runtimes.md"

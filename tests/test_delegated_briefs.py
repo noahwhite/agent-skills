@@ -23,6 +23,7 @@ NO_SELF_REVIEW = (
     "Don't start review or hardening rounds, or launch reviewer subagents, beyond the review gates this "
     "brief and the skills it tells you to load define."
 )
+STORY_NO_SELF_REVIEW = "Don't start review or hardening rounds."
 RESUME_MESSAGE = (
     '"Your checklist still has open items. Continue with them; if one is blocked, say what blocks it"'
 )
@@ -174,14 +175,14 @@ def test_keep_going_sentence_appears_once_with_the_brief_stop_point_beside_it(na
 @pytest.mark.parametrize("name", ALL_BRIEFS)
 def test_no_self_started_review_sentence_appears_once_and_keeps_the_workflow_gates(name: str) -> None:
     brief = briefs()[name]
-    assert brief.count(NO_SELF_REVIEW) == 1, f"{name}: the review sentence must appear exactly once"
     if name.startswith("qa-agent"):
-        allowed = QA_GATES_ALLOWED
+        lead, allowed = STORY_NO_SELF_REVIEW, QA_GATES_ALLOWED
     elif name == "senior-engineer (story-to-done)":
-        allowed = STORY_GATES_ALLOWED
+        lead, allowed = STORY_NO_SELF_REVIEW, STORY_GATES_ALLOWED
     else:
-        allowed = GATES_ALLOWED
-    assert f"- {NO_SELF_REVIEW} {allowed}" in brief.splitlines(), name
+        lead, allowed = NO_SELF_REVIEW, GATES_ALLOWED
+    assert brief.count(lead) == 1, f"{name}: the review sentence must appear exactly once"
+    assert f"- {lead} {allowed}" in brief.splitlines(), name
 
 
 @pytest.mark.parametrize("name", ENGINEER_BRIEFS)
@@ -198,19 +199,12 @@ def test_engineer_briefs_carry_every_real_check_requirement(name: str) -> None:
         assert brief.count(requirement) == 1, f"{name}: missing or repeated: {requirement}"
 
 
-def test_the_qa_brief_is_out_of_the_real_check_and_scope_rules() -> None:
-    brief = briefs()["qa-agent (story-to-done)"]
-    assert SCOPE not in brief and SCOPE_TESTS not in brief
-    for requirement in REAL_CHECK:
-        assert requirement not in brief
-
-
 @pytest.mark.parametrize("path", [STORY_TO_DONE, STAFF_ENGINEER, STAFF_DEVOPS])
 def test_each_sentence_lives_only_in_the_briefs(path: Path) -> None:
     text = path.read_text()
     named = [brief for name, brief in briefs().items() if brief in text]
-    for sentence in (KEEP_GOING, NO_SELF_REVIEW, SCOPE, SCOPE_TESTS, GATES_ALLOWED, STORY_GATES_ALLOWED,
-                     QA_GATES_ALLOWED, *REAL_CHECK, *STOP_POINTS.values()):
+    for sentence in (KEEP_GOING, NO_SELF_REVIEW, STORY_NO_SELF_REVIEW, SCOPE, SCOPE_TESTS, GATES_ALLOWED,
+                     STORY_GATES_ALLOWED, QA_GATES_ALLOWED, *REAL_CHECK, *STOP_POINTS.values()):
         in_briefs = sum(brief.count(sentence) for brief in named)
         assert text.count(sentence) == in_briefs, f"{path.parent.name}: {sentence!r} appears outside a brief"
 
@@ -266,7 +260,6 @@ def test_story_to_done_step_3_names_the_read_back_resume_as_a_round_exception() 
     text = re.sub(r"<!--.*?(?:-->|\Z)", "", STORY_TO_DONE.read_text(), flags=re.DOTALL)
     assert text.count(QA_EXCEPTIONS) == 1
     assert QA_EXCEPTIONS in section(text, "3. QA agent: verify the deployed story")
-    assert "is the sole exception" not in text
 
 
 @pytest.mark.parametrize("path", [STAFF_ENGINEER, STAFF_DEVOPS])

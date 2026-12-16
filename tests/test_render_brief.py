@@ -41,10 +41,7 @@ SHELL_RULE = (
 )
 RULES = {"merge": MERGE_RULE, "git": GIT_RULE, "shell": SHELL_RULE}
 
-NO_SELF_REVIEW = (
-    "- Don't start review or hardening rounds, or launch reviewer subagents, beyond the review gates this brief and "
-    "the skills it tells you to load define."
-)
+NO_SELF_REVIEW = "- Don't start review or hardening rounds."
 ENGINEER_LINES = [
     "- Load and follow `engineering-workflow` for the whole story, from triage, fixing the pre-PR gate's findings and "
     "the PR to `profile.git.integration_branch` to the merge per `profile.review.merge_owner`, the deploy, and "
@@ -674,11 +671,11 @@ def pin(text: str, scratch: str) -> str:
 # SKL-516 re-pinned all three for the QA brief's launch rule: the role launches no agent, model or
 # reviewer process and orchestrates none, and hands back `review-ready` with the full head SHA
 # whenever a step needs a review the coordinator runs.
-DEPLOYED_QA_SHA256 = "9a865740f93cd2685bc1edf2821ad2d854d5297f183b6924ef97bfc8028d2495"
+DEPLOYED_QA_SHA256 = "bf45f2bb6a9f2406e630a2b08c14e116524e65a3ec973e2ca3d7385116f2b1a4"
 # Fixed inputs: story ABC-123, round 1, the two LINKS above.
-SPIKE_QA_SHA256 = "f3e5b1a2916743dbd096eb15823f2d166600753fc52c51d0f39190c3ec84f903"
+SPIKE_QA_SHA256 = "e215de7be3ff6a37dd2bfad2611aa1f03169a3cc9a8365d434869a7c128adac8"
 # Fixed inputs: story ABC-123, round 1, commit SHA above.
-NO_DEPLOYMENT_QA_SHA256 = "2a3692384d793505a58e77fe943f313159271855f49e8eb42b6780bc53cf3694"
+NO_DEPLOYMENT_QA_SHA256 = "a9e2dc1ef9555b45ab63a98a41902ffd560bf4387ba805b3a74f1bfb9717a559"
 # Fixed inputs: story ABC-123, one engineer render per path. SKL-346 pinned them for the ledger; SKL-410 re-pinned
 # all three for the role permission lines and their per-path state move. SKL-70 re-pinned all three because it moves
 # the engineering-workflow lines that the engineer brief assets cite. The severity gate re-pinned all three for the
@@ -696,9 +693,9 @@ NO_DEPLOYMENT_QA_SHA256 = "2a3692384d793505a58e77fe943f313159271855f49e8eb42b678
 # the role launches no agent, model or reviewer process and orchestrates none, and hands back
 # `review-ready` with the full head SHA whenever a step needs a review the coordinator runs.
 ENGINEER_SHA256 = {
-    "deployed": "d7a300197909fa00b8f1e18bb21c8a6dda5598d44d2c133079f7763890f1811b",
-    "no-deployment": "64839cdd97f246da1972878b18d3e0d692d6e09f45287104e407848aa259a380",
-    "spike": "02cd98e471e391dc102f4990a287246386c3093095b71aa73bf2f3f7dd8aed4c",
+    "deployed": "63bda7125b10048b07daa06d67e83cc5caa8ed8b4a831f4d7decce54349359bd",
+    "no-deployment": "ec11628d5edb5b3caf00b956264982f89867e7a87bdbedef0a58fa4a00451097",
+    "spike": "4d3db807d5955ef89d441293d4f810f4c46062546ba4c61feed979716f7150d7",
 }
 
 

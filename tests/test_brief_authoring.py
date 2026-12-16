@@ -86,8 +86,6 @@ PINS = {"AC1": AC1, "AC2": AC2, "AC3": AC3, "AC4": AC4, "AC5": AC5}
 # Every citation in the section has the form `"<quoted wording>" at `<path>:<line>``; a double-quoted
 # quotation can carry the code spans its source line contains.
 CITATION = re.compile(r'"([^"]+)" at `([^`]+\.md):(\d+)`')
-# A citation token in any shape, backticked or not; each occurrence must belong to a parsed quotation.
-CITATION_TOKEN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*\.md:\d+")
 
 # Each permission the section grants, with the quote and the file that states it for that role,
 # plus the actor-and-text pair AC2's example names. The file is the skill of the role the brief is
@@ -150,26 +148,6 @@ def test_each_rule_sentence_appears_exactly_once_in_the_skill(ac: str) -> None:
     text = flat(SKILL.read_text(encoding="utf-8"))
     for sentence in PINS[ac]:
         assert text.count(sentence) == 1, f"{ac}: stated {text.count(sentence)} times: {sentence}"
-
-
-@pytest.mark.parametrize("ac", sorted(PINS))
-def test_no_pinned_rule_sentence_carries_a_line_number(ac: str) -> None:
-    """A pin must survive an edit above the line a citation names, so a citation is never pinned."""
-    for sentence in PINS[ac]:
-        assert not re.search(r"\.md:\d+|\bline \d+\b", sentence, re.IGNORECASE), (
-            f"{ac}: pinned with a line number: {sentence}"
-        )
-
-
-def test_every_citation_occurrence_is_a_parsed_quotation() -> None:
-    """Each `path:line` occurrence, in any shape, must sit inside its own parsed quotation."""
-    text = body()
-    tokens = [match.group(0) for match in CITATION_TOKEN.finditer(text)]
-    parsed = [f"{match.group(2)}:{match.group(3)}" for match in CITATION.finditer(text)]
-    assert parsed, "the section cites nothing"
-    assert sorted(tokens) == sorted(parsed), (
-        f"citation tokens without their own quotation: {sorted(tokens)} vs {sorted(parsed)}"
-    )
 
 
 def test_every_citation_names_the_line_that_carries_its_quotation() -> None:

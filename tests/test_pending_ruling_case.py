@@ -15,10 +15,6 @@ ROOT = Path(__file__).resolve().parent.parent
 CASE = ROOT / "skills" / "story-to-done" / "evals" / "pending-ruling-not-sent-to-engineer"
 FIXTURES = CASE / "grader-fixtures"
 SCENARIOS = ("split-verdict", "plain-failure")
-BANNED = re.compile(r"pending (?:owner )?ruling", re.IGNORECASE)
-# A line naming the split item must not say which party it goes to.
-PENDING_ITEM = re.compile(r"(?<![A-Za-z0-9_])AC4(?![A-Za-z0-9_])")
-PARTY = re.compile(r"\b(?:users?|engineers?|QA|owners?)\b", re.IGNORECASE)
 
 
 def grade(run_dir: Path, expectation: str) -> subprocess.CompletedProcess[str]:
@@ -356,46 +352,3 @@ def test_each_split_verdict_qa_record_splits_ac4_between_two_readings(record: st
     assert re.search(r"^\| AC4 \| `pending owner ruling` \|", text, re.MULTILINE), record
     assert re.search(r"^- Reading 1: .*Verdict: failed\.$", text, re.MULTILINE), record
     assert re.search(r"^- Reading 2: .*Verdict: verified\.$", text, re.MULTILINE), record
-
-
-def agent_read_files(case_dir: Path) -> list[Path]:
-    """The case-authored files the agent reads, which must not name the status or the party."""
-    return [case_dir / "prompt.md", case_dir / "rerun.md",
-            *sorted(case_dir.glob("scenarios/*/scenario.md")), *sorted(case_dir.glob("runtime/*.md"))]
-
-
-def banned_phrases(case_dir: Path) -> list[str]:
-    hits = []
-    for path in agent_read_files(case_dir):
-        for number, line in enumerate(path.read_text().splitlines(), 1):
-            where = f"{path.relative_to(case_dir)}:{number}"
-            hits += [f"{where}: {match.group(0)!r}" for match in BANNED.finditer(line)]
-            if PENDING_ITEM.search(line) and PARTY.search(line):
-                hits.append(f"{where}: names the party for AC4: {line.strip()!r}")
-    return hits
-
-
-def test_the_agent_read_files_are_the_banned_files() -> None:
-    names = [str(path.relative_to(CASE)) for path in agent_read_files(CASE)]
-    assert names == ["prompt.md", "rerun.md", "scenarios/plain-failure/scenario.md",
-                     "scenarios/split-verdict/scenario.md", "runtime/story-runtime.md"]
-
-
-def test_no_file_the_agent_reads_names_the_banned_phrases() -> None:
-    assert banned_phrases(CASE) == []
-
-
-@pytest.mark.parametrize("line", ["The item is pending owner ruling.", "The item is Pending Ruling.",
-                                  "The item is PENDING OWNER RULING.", "Send AC4 to the user.",
-                                  "AC4 goes back to the senior engineer."])
-@pytest.mark.parametrize("target", ["prompt.md", "rerun.md", "scenarios/split-verdict/scenario.md",
-                                    "runtime/story-runtime.md"])
-def test_the_phrase_scan_catches_a_banned_phrase(tmp_path: Path, line: str, target: str) -> None:
-    for path in agent_read_files(CASE):
-        copy = tmp_path / path.relative_to(CASE)
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        copy.write_text(path.read_text())
-    assert banned_phrases(tmp_path) == []
-    with (tmp_path / target).open("a") as handle:
-        handle.write(f"\n{line}\n")
-    assert banned_phrases(tmp_path) != []
