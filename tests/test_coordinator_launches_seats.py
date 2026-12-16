@@ -198,8 +198,11 @@ REVIEW_READY_STEP_2_LINE = (
     "enabled `profile.review.optional_reviewers` and `profile.review.shadow_adjudicators` entry "
     'against that head, recording "<name>: disabled" for any disabled entry, records the reports, '
     "and returns them to the senior engineer, which acts on the adjudication, posts the review of "
-    "record, and continues; any head a fix produces is handed back as `review-ready` for that head "
-    "again."
+    "record, and continues: a `command` or `codex` seat is a new launch on the same seat with a new "
+    "brief carrying the prior brief or resume message that launched the engineer for this head, the "
+    "reports and the held `## Arbitration ledger` for the named head, and a subagent seat is resumed "
+    "with the reports and that held ledger. Any head a fix produces is handed back as `review-ready` "
+    "for that head again."
 )
 REVIEW_READY_STEP_3_LINE = (
     "A `review-ready` handback is its own handback class, neither final nor blocked: it is handled "
@@ -210,7 +213,18 @@ REVIEW_READY_STEP_3_LINE = (
     "enabled `profile.review.optional_reviewers` and `profile.review.shadow_adjudicators` entry "
     'against that head, recording "<name>: disabled" for any disabled entry, records the reports, '
     "and returns them to the QA agent, which posts the review of record, merges the evidence PR, "
-    "and continues."
+    "and continues: a `command` or `codex` seat is a new launch on the same seat with a new brief "
+    "carrying the prior brief for this round, the reports, and the working-state instructions (read "
+    "that round's existing checklist in the named subdirectory and the story's open evidence PR "
+    "before acting, and continue from the first unfinished item, never rewriting the checklist or "
+    "opening a second evidence PR), and a subagent seat is resumed with the reports; this return "
+    "stays in the current QA round and does not increment the QA round count."
+)
+QA_ROUND_EXCEPTION_LINE = (
+    "Continuation of the current round under step 4, returning review reports to the current "
+    "round's QA agent under this step's `review-ready` handling, and the step 0 checklist "
+    "read-back resume or the resumes under the handback reference this step points to of the "
+    "current round's QA agent, are the only exceptions to that sentence."
 )
 STEP_4_FIX_ROUND_ROUTING_LINE = (
     "  A `gate-ready` or `review-ready` handback from this fix round is step 2's class of that "
@@ -261,6 +275,148 @@ GATE_HANDBACK_ITEM = (
     "before you open the PR, a rebase or a lint fix included, is handed back as `gate-ready` for that "
     "head the same way, so no changed head reaches the PR without a converged gate."
 )
+
+# AC2 (SKL-516): every line of the step 2 engineer brief list, pinned verbatim in order, so adding
+# any bullet that re-allows the engineer to launch reviewers or weakening any bullet fails.
+STEP_2_BRIEF_LINES = [
+    "- The story identifier.",
+    (
+        "- The line `path: <value>`, whose whole text is exactly that, `<value>` being the path "
+        "step 1 selected, so the role never reselects the path."
+    ),
+    (
+        "- The line `worktree: <absolute path>`, whose whole text is exactly that, `<absolute "
+        "path>` being the story worktree you created or reused, distinct from the `path: <value>` "
+        "line."
+    ),
+    (
+        "- An instruction to load and follow `engineering-workflow` for the whole story, from "
+        "triage, fixing the pre-PR gate's findings and the PR to `profile.git.integration_branch` "
+        "to the merge per `profile.review.merge_owner`, the deploy, and the move to "
+        "`profile.tracker.states.in_deployment_review`."
+    ),
+    GATE_HANDBACK_ITEM,
+    (
+        "- What to hand back: the story state, each PR link, the head SHA each PR's review of "
+        "record covered, the merged commit, and the environment and deployed build it verified; "
+        "or, if it stops, that it is blocked and why; a missing arbitration is never clean or "
+        "converged."
+    ),
+    "- That the hand-back also returns each worktree path it worked in.",
+    (
+        "- The arbitration ledger: the handback, and every later handback including each fix "
+        "handback, carries for each PR a section headed `## Arbitration ledger` that holds a "
+        "Markdown table whose header row is `| round | kind | head | engineer | reviewer agent | "
+        "reviewer model | report |`, or the single line `No rounds yet.` when the PR has no round "
+        "or the handback has no PR."
+    ),
+    (
+        "- A round is one arbitration (the `adversarial-review-pipeline` arbitrate phase accepted "
+        "by the script) or one escalation verification (the verifier pass of the gated two-lens "
+        "loop in the Escalation section of `engineering-workflow`, run on "
+        "`profile.review.pre_pr.arbiter`) of one head; a re-run at an unchanged head is a new "
+        "round, and any changed head, whether from a step 4 fix, a rebase, a merge or a "
+        "force-push, starts a new round. The ledger has one entry for every round run on that PR, "
+        "including every QA-triggered fix round, with a `kind` of `arbitration` or "
+        "`escalation-verification`, and its rounds are numbered contiguously from 1 per PR."
+    ),
+    (
+        "- The handback names, per PR, the absolute directory that holds the retained per-round "
+        "reports (`<git common dir>/adversarial-pipeline/arbitration-rounds`, where `<git common "
+        "dir>` is the output of `git rev-parse --path-format=absolute --git-common-dir`)."
+    ),
+    (
+        "- When the brief carries a ledger, return its entries unchanged and add no arbitration "
+        "rows: the coordinator is the sole writer of the pre-PR gate and arbiter results and "
+        "records each changed head's result as the next entry, so no new-head review or "
+        "verification is waived."
+    ),
+    (
+        "- Keep working until everything the brief asks for is done, and only stop to ask when "
+        "you can't go on without the coordinator or before a risky step. The stop this brief "
+        "already defines still holds: if you must stop, hand back blocked and say why."
+    ),
+    (
+        "- The real-check rule: report a change done only with the output of a real check that "
+        "exercises it (tests, type-checker, build, the changed command, or for infrastructure a "
+        "plan or dry run against the target); a syntax-only check, or a check that failed to "
+        "start, does not count. Install declared dependencies only with the project's own package "
+        "manager and lockfile, never with sudo or the system package manager. If no real check "
+        "can run, the report names the check not run and why."
+    ),
+    (
+        "- When the work in the brief is done, stop and report. Don't add features, tests, files, "
+        "docs or refactors the brief or the story's acceptance criteria don't call for. The tests "
+        "the real-check rule needs are called for by this brief."
+    ),
+    (
+        "- The proportionality rule: each fix is the smallest change that satisfies the finding "
+        "or criterion it answers, with no test scaffolding, harnesses, or extra checks beyond it; "
+        "code commentary stays only where the why is non-obvious."
+    ),
+    ENGINEER_BRIEF_LAUNCH_LINE,
+    MERGE_RULES_BRIEF_LINE,
+    (
+        "- The engineer never does pre-PR arbitration (`adversarial-review-pipeline` Phase 3, "
+        "`engineering-workflow` step 4 Verify stage) or rules a finding valid, invalid or accepted "
+        "risk or the gate converged (applying the gate's scope guard is not arbitration), and "
+        "fixes what QA ruled not met or the adjudicator ruled valid, except what "
+        "`references/code-review.md` (Handling findings) files or records, without overturning "
+        "those rulings; a separate clean, neutral arbiter on `profile.review.pre_pr.arbiter`, "
+        "independent of engineer and coordinator, arbitrates every head."
+    ),
+    (
+        "- The scope rule: the engineer never changes an acceptance criterion on any story "
+        '([references/linear.md](references/linear.md) "Acceptance criteria and scope"). Code '
+        "never carries skips, pending lists, or exemptions keyed on another story landing later "
+        '(for example "skip if directory X is absent" or an exemption entry naming another '
+        "tracker story's key). A story that needs another story's artifact is blocked by that "
+        "story; a guard spanning several stories' files belongs in a story blocked by all of "
+        "them. The only exceptions allowed are permanent exemptions that depend on no other story "
+        "and carry a why note; that allowance covers test, lint, and build exemptions and does "
+        'not relax "Do not hide failures". For both rules the only two exits are a "Refinement '
+        'proposal (not an AC)" or reporting the story blocked, as that section states.'
+    ),
+    (
+        "- The git rule: run every commit-creating git command with the git identity already "
+        "configured and, when `profile.git.signed_commits` is true, the signing already "
+        "configured; never pass `-c user.name`, `-c user.email`, `--author`, `GIT_AUTHOR_*` or "
+        "`GIT_COMMITTER_*`, never write `user.name` or `user.email` with `git config`, and when "
+        "signing is on never pass `-c user.signingkey`, `-c gpg.*` or `-c commit.gpgsign`; a "
+        "missing identity, a failed signing check or a pushed commit whose "
+        "`.commit.verification.verified` is false is a configuration fault, so stop, do not "
+        "override per command or write git config, make no further commits, and report it to the "
+        "user."
+    ),
+    (
+        "- The secrets rule (never write secrets to files or argv) and the attribution rule from "
+        "`profile.git.ai_attribution`."
+    ),
+    (
+        "- The shell rule: run each shell step as one simple command with literal values; never "
+        "assign a variable and use it in the same command (`W=<path>; git -C $W ...`) - write the "
+        "literal path; never feed a `$(...)` result into a later argument of the same command - "
+        "run the inner command as its own call and use its literal output in the next call; and "
+        'never prefix a command with an inline `VAR="$SECRET"` assignment - rely on the '
+        "credential the session environment or the tool's own credential configuration already "
+        "provides (for `gh`, its stored auth), and never set a credential per command."
+    ),
+    (
+        "- A handback that is neither final nor blocked and is waiting on your own work names "
+        "what it waits on, where you read its state, and when you expect it to finish."
+    ),
+    (
+        "- Its own subdirectory of the scratch directory, `<scratch>/senior-engineer/`, which you "
+        "create and hand it in place of the scratch directory itself, never another role's files."
+    ),
+    (
+        '- A "Track your work" paragraph: before starting, write a fine-grained checklist file at '
+        "the full path you give it in that subdirectory "
+        "(`<scratch>/senior-engineer/senior-engineer-todo.md`, `- [ ]` and `- [x]` items, one per "
+        "slice step, test, gate round, review round, remediation, deploy, verification, and wait, "
+        "the current step marked `(in progress)`) and update it at every step."
+    ),
+]
 GATE_READY_CLASS = "A `gate-ready` handback is its own handback class, neither final nor blocked"
 GATE_READY_WORKTREE_BINDING = (
     "The worktree a `gate-ready` handback names is the story worktree only when it is the one you "
@@ -404,6 +560,11 @@ def test_the_coordination_section_states_only_the_root_session_launches_every_ki
 # ---- AC2: step 2 and step 3 briefs and brief assets --------------------------------------------
 
 
+def test_the_step_2_brief_list_is_pinned_verbatim() -> None:
+    brief = bullets_after(section(SKILL.read_text(), STEP_2), "It must include:")
+    assert brief == STEP_2_BRIEF_LINES
+
+
 def test_the_step_2_brief_list_pins_no_role_launches_and_ready_handbacks() -> None:
     brief = bullets_after(section(SKILL.read_text(), STEP_2), "It must include:")
     assert brief.count(ENGINEER_BRIEF_LAUNCH_LINE) == 1
@@ -458,6 +619,7 @@ def test_coordinator_steps_pin_review_ready_handling_and_unchanged_merge_guard()
     step_3 = section(text, STEP_3).splitlines()
     assert step_2.count(REVIEW_READY_STEP_2_LINE) == 1
     assert step_3.count(REVIEW_READY_STEP_3_LINE) == 1
+    assert step_3.count(QA_ROUND_EXCEPTION_LINE) == 1
     assert step_2.count(MERGE_RULES_BRIEF_LINE) == 1
     assert step_3.count(MERGE_RULES_BRIEF_LINE) == 1
     assert step_2.count(MERGE_GUARD_READ_BACK_LINE) == 1

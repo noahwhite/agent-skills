@@ -299,9 +299,10 @@ QA_ROUND_SENTENCE = (
     "agent from an earlier round, since it carries that round's conclusions."
 )
 QA_ROUND_EXCEPTION = (
-    "Continuation of the current round under step 4, and the step 0 checklist read-back resume or the resumes "
-    "under the handback reference this step points to of the current round's QA agent, are the only exceptions "
-    "to that sentence."
+    "Continuation of the current round under step 4, returning review reports to the current round's "
+    "QA agent under this step's `review-ready` handling, and the step 0 checklist read-back resume "
+    "or the resumes under the handback reference this step points to of the current round's QA "
+    "agent, are the only exceptions to that sentence."
 )
 OLD_QA_ROUND_CLAUSE = "never resume an earlier QA agent, since it carries that round's conclusions"
 
@@ -2342,7 +2343,11 @@ REVIEW_READY_STEP_2 = (
     "`profile.review.optional_reviewers` and `profile.review.shadow_adjudicators` entry against that "
     'head, recording "<name>: disabled" for any disabled entry, records the reports, and returns them '
     "to the senior engineer, which acts on the adjudication, posts the review of record, and "
-    "continues; any head a fix produces is handed back as `review-ready` for that head again."
+    "continues: a `command` or `codex` seat is a new launch on the same seat with a new brief "
+    "carrying the prior brief or resume message that launched the engineer for this head, the reports "
+    "and the held `## Arbitration ledger` for the named head, and a subagent seat is resumed with the "
+    "reports and that held ledger. Any head a fix produces is handed back as `review-ready` for that "
+    "head again."
 )
 REVIEW_READY_STEP_3 = (
     "A `review-ready` handback is its own handback class, neither final nor blocked: it is handled here "
@@ -2352,7 +2357,13 @@ REVIEW_READY_STEP_3 = (
     "seats against the full head SHA the handback names, and launches each enabled "
     "`profile.review.optional_reviewers` and `profile.review.shadow_adjudicators` entry against that "
     'head, recording "<name>: disabled" for any disabled entry, records the reports, and returns them '
-    "to the QA agent, which posts the review of record, merges the evidence PR, and continues."
+    "to the QA agent, which posts the review of record, merges the evidence PR, and continues: a "
+    "`command` or `codex` seat is a new launch on the same seat with a new brief carrying the prior "
+    "brief for this round, the reports, and the working-state instructions (read that round's "
+    "existing checklist in the named subdirectory and the story's open evidence PR before acting, and "
+    "continue from the first unfinished item, never rewriting the checklist or opening a second "
+    "evidence PR), and a subagent seat is resumed with the reports; this return stays in the current "
+    "QA round and does not increment the QA round count."
 )
 
 
@@ -3930,9 +3941,10 @@ STEP_3_HEADING = "3. QA agent: verify the deployed story"
 # phase and no arbiter..."), which carries no ruling. SKL-516 re-pinned it for the QA brief's launch
 # rule (the role launches no agent, model or reviewer process, and the coordinator launches the
 # evidence PR's review of record's seats; lead-in trimmed to "Don't start review or hardening rounds.")
-# and the step 3 `review-ready` handling (including enabled optional reviewers and shadow adjudicators),
+# and the step 3 `review-ready` handling (including enabled optional reviewers, shadow adjudicators,
+# command/codex relaunch brief content with working-state instructions, and the new-round exception),
 # which carry no ruling.
-STEP_3_SHA256 = "5a74f9481511b5e5f0e9bcd7ac5ef754000a20344f93e00ace6396a9e46f8300"
+STEP_3_SHA256 = "4f9b01d6fa6d0f4c53a41c3027a01d9d5c40dc83e18901d899c83dc6d9bdaae8"
 # SKL-138 re-pinned IN_PROGRESS_SHA256 for the step 4 nested launch line (NESTED_STEP_4), which carries no pending item.
 # SKL-346 re-pinned IN_PROGRESS_SHA256 for the arbitration ledger hand-back lines, which carry no pending item.
 # SKL-499 re-pinned IN_PROGRESS_SHA256 for the ledger hand-back line's sole-writer reword, which carries no pending item.
