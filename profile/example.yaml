@@ -154,6 +154,8 @@ qa:
 decisions:
   dir: docs/decisions
 refinement:
+  # Launched roles load no MCP server: see "Roles without MCP servers" in shared/runtimes.md for the
+  # `agent` definition or command settings each runtime needs.
   facilitator:
     name: Scrum master
     runtime: opencode

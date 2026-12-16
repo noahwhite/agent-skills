@@ -202,6 +202,21 @@ If your runtime is not listed, map each capability to its closest equivalent and
   For any other `runtime: command` program, arbitrary `command` programs have no common usage contract.
   `not observed` means the runtime or version line was not run; `not reported` means it ran and returned no figure.
 
+## Roles without MCP servers
+
+A skill that launches a role with no MCP server reads this section.
+A role with MCP servers loads their tool definitions, which can outweigh its whole brief many times over, and can write to any system they reach.
+A voter keeps no tool and answers from its brief; a product owner keeps the shell and file tools and uses the tracker CLI.
+A tracker reference's MCP fallback is not available to such a role, so a CLI write that fails is a denied write.
+
+- **Claude Code subagent.** Name an agent definition in the role's `agent` field; without one the role runs as a general-purpose subagent with the session's MCP servers.
+  A voter definition carries `tools: ToolSearch`, a placeholder that keeps the allowlist from being empty, and `disallowedTools: mcp__*`.
+  A product owner definition names no `tools` and carries `disallowedTools: mcp__*`.
+  Start a new session after adding a definition.
+- **OpenCode V2 command seat.** Pass `--agent ID`, naming an agent file whose `permissions` deny action `*` first and then allow only what the role keeps; the agent-skills repository's `.opencode/agents/` holds one for each role.
+- **Antigravity command seat.** Keep the CLI's MCP configuration free of servers and deny `mcp(*)` in `--settings`; the deny rule blocks calls and is not known to stop definitions loading.
+- **Any other runtime, and every new seat.** Before its first ceremony, ask the seat to list its tools and run nothing; an MCP tool in the answer means it is not isolated.
+
 ## OpenCode V2 configuration and invocation
 
 Use native V2 syntax in new examples, keeping each agent or command entry entirely native or entirely legacy rather than mixing nested formats.

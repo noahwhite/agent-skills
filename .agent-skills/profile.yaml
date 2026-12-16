@@ -140,7 +140,7 @@ refinement:
     runtime: command
     model: opencode-go/grok-4.7
     command: >-
-      opencode run --model opencode-go/grok-4.7 "Follow the instructions in the attached file exactly. Do not modify any file."
+      opencode run --agent refinement-product-owner --model opencode-go/grok-4.7 "Follow the instructions in the attached file exactly. Do not modify any file."
       --title "{session_title}"
       --file "{prompt_file}" > "{output_file}"
     family: xai
@@ -152,7 +152,7 @@ refinement:
       runtime: command
       model: deepseek/deepseek-flash
       command: >-
-        opencode run --model deepseek/deepseek-flash "Follow the instructions in the attached file exactly. Do not modify any file."
+        opencode run --agent refinement-voter --model deepseek/deepseek-flash "Follow the instructions in the attached file exactly. Do not modify any file."
         --title "{session_title}"
         --file "{prompt_file}" > "{output_file}"
       family: deepseek
@@ -160,7 +160,7 @@ refinement:
       runtime: command
       model: openai/gpt-6.2-sol
       command: >-
-        opencode run --model openai/gpt-6.2-sol "Follow the instructions in the attached file exactly. Do not modify any file."
+        opencode run --agent refinement-voter --model openai/gpt-6.2-sol "Follow the instructions in the attached file exactly. Do not modify any file."
         --title "{session_title}"
         --file "{prompt_file}" > "{output_file}"
       family: openai
@@ -168,7 +168,7 @@ refinement:
       runtime: command
       model: mimo/mimo-v2.6-flash
       command: >-
-        opencode run --model mimo/mimo-v2.6-flash "Follow the instructions in the attached file exactly. Do not modify any file."
+        opencode run --agent refinement-voter --model mimo/mimo-v2.6-flash "Follow the instructions in the attached file exactly. Do not modify any file."
         --title "{session_title}"
         --file "{prompt_file}" > "{output_file}"
       family: xiaomi

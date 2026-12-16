@@ -6179,3 +6179,18 @@ def test_removed_box_sweep_kills_each_restored_box(box: str) -> None:
 )
 def test_shared_linear_states_the_three_box_definition_of_ready(line: str) -> None:
     assert line in section(SHARED_LINEAR.read_text(), "Triage and Definition of Ready").splitlines()
+
+
+def test_repository_opencode_seats_run_an_agent_that_denies_first() -> None:
+    root = Path(__file__).resolve().parent.parent
+    refinement = yaml.safe_load((root / ".agent-skills" / "profile.yaml").read_text())["refinement"]
+    seats = [(refinement["product_owner"], "refinement-product-owner")]
+    seats += [(role, "refinement-voter") for role in refinement["reviewers"]]
+    for role, agent in seats:
+        command = role.get("command", "")
+        if "opencode run" not in command:
+            continue
+        assert f"opencode run --agent {agent} " in command, role["name"]
+        head = (root / ".opencode" / "agents" / f"{agent}.md").read_text().split("---")[1]
+        rules = yaml.safe_load(head)["permissions"]
+        assert rules[0] == {"action": "*", "resource": "*", "effect": "deny"}, agent
