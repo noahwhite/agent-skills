@@ -1,0 +1,24 @@
+# SKL-516 QA evidence, round 1, 2026-12-16
+
+Path: `no-deployment`.
+The repository deploys nothing, so there is no environment, deployed build or fixture account.
+The target is the merged commit `f85ef899adfaef5d1d8631a3824385d66691d538`, the squash merge of [PR #447](https://github.com/noahwhite/agent-skills/pull/447).
+After a fetch, `git merge-base --is-ancestor` of that commit against `origin/main` exits 0.
+Verification ran in throwaway detached worktrees at that commit.
+The sanitized raw output behind every row is attached to the story as "SKL-516 QA round 1 raw output".
+
+Outcome: all five acceptance criteria and five Definition of Done items are verified, and the Bug template has no deployed-environment item.
+
+| Item | Verdict | Evidence |
+|---|---|---|
+| AC1 Coordination names the only launcher and every launch kind | Verified | `skills/story-to-done/SKILL.md:90-103`: "Only the coordinator launches agents and orchestrates them: the root session in a top-level run, or with `nested=yes` the subagent the spawner started with this skill." It names the workflow seats, each pre-PR gate phase, the arbiter, the review of record's reviewer and adjudicator, and the QA evidence PR's reviewers. "stay(s) allowed" counts in the Coordination file and both brief assets go from 3, 1 and 1 at the parent `cc7b925` to 0, 0 and 0. Naming the `nested=yes` subagent matches the story's Expected bullet that this story does not change who is the coordinator there. |
+| AC2 step 2 and step 3 briefs | Verified | `SKILL.md:244` (step 2) and `:294` (step 3), and `assets/brief-engineer.md:13` and `assets/brief-qa.md:11`: "you launch no agent, model or reviewer process and orchestrate none", with a `review-ready` handback carrying the full head SHA. |
+| AC3 caller-supplies statement in each loaded skill | Verified | One "Under story-to-done the caller supplies every reviewer, adjudicator and phase report, and the role launches none" sentence each in `skills/engineering-workflow/SKILL.md:218`, `skills/qa-verification/SKILL.md:148` and `skills/adversarial-review-pipeline/SKILL.md:58`; none at the parent. |
+| AC4 coordinator runs the review of record, merge guard unchanged | Verified | The step 2 and step 3 `review-ready` paragraphs (`SKILL.md:266`, `:309`) launch the reviewer and adjudicator on their `profile.review` seats, record the reports and return them to the role that posts the review of record; step 4 (`:344`, `:349`) routes fix-round and QA `review-ready` handbacks. No changed line in the commit mentions the merge guard, and no `code-review.md`, `github.md` or `shared/` file changed. |
+| AC5 pin tests, no launch-wording scan | Verified | 19 mutants, each removing or weakening one pinned text (Coordination, step 2 and step 3 briefs, both assets, the three caller-supplies sentences, the `review-ready` routing), were applied one at a time to a scratch worktree; all 19 failed the focused modules, and the baseline passed 663. No regular expression over launch, orchestrate or spawn wording remains under `tests/`. |
+| DoD root cause identified | Verified | The cause was the skill text: the Coordination carve-out, the "stays allowed" brief lines and the three loaded skills telling their role to launch reviewers. All are removed or replaced in the merged commit. |
+| DoD fix verified against the original failing case | Verified | The OFF-1906 engineer followed the carve-out to launch the review of record's reviewer and adjudicator. At the target, the engineer's brief and `engineering-workflow` both tell the engineer to launch none and hand back `review-ready`, and the coordinator launches both seats. |
+| DoD regression protection | Verified | The AC5 mutation run. |
+| DoD independently reviewed | Verified | PR #447 review of record at `3455332ef7b79b76f1aa482f8d8e31306a6c3736`, the merged PR head, with a matching `commit_id`. GPT-6.3 Astra High was the reviewer and Opus 5.5 the adjudicator. Every finding is adjudicated; valid findings 1, 11, 12 and 13 are resolved by the story owner's ruling recorded in that review. |
+| DoD docs updated | Verified | The skill texts above are the docs this fix changes. |
+| DoD no new regressions | Verified | The `ci` push run on `main` at the target ([49714213786](https://github.com/noahwhite/agent-skills/actions/runs/49714213786)) concluded success, with Lint, Repository tests ("4430 passed in 1085.77s"), Leak scan and skills-ref validate passing. A local run at the target passes ruff and reports "4391 passed in 1347.15s"; the gap is the 39 awk-parametrized cases, which run once per awk binary on `PATH` and the CI image has one more. The commit deleted 111 guard-style test functions by the story owner's ruling (review of record findings 11 to 13). Run from the parent's files against the target, 103 pass; the 8 that fail pin or scan text this story deliberately changed, so no guarded rule regressed. |
