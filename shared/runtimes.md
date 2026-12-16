@@ -213,7 +213,10 @@ A tool-free role writes no file: it returns its input or value as its final mess
   A product owner definition names no `tools` and carries `disallowedTools: mcp__*`.
   Start a new session after adding a definition.
 - **OpenCode V2 command seat or subagent.** Pass `--agent ID`, or name the role's `agent`, with an agent file whose `permissions` deny action `*` first and then allow only what the role keeps; a subagent needs `mode: subagent` or `all`.
-  The agent-skills repository's `.opencode/agents/` holds one for each role.
+  The agent-skills repository's `.opencode/agents/` holds one for each role, for command seats, where `--model` sets the model.
+  A subagent takes its model from its agent file, so each native voter needs its own file carrying that voter's `model`.
+  A product owner file's `external_directory` rules name the session's scratch base and the directory the skills resolve to; a clone or scratch base kept elsewhere replaces those paths.
+  Before launching that seat, the facilitator checks that the product owner's scratch directory lies under a named base, and stops naming the mismatch if it does not.
   Configured MCP servers still connect; the deny keeps their tools and instructions out of the role's context.
 - **Antigravity command seat.** Keep the CLI's MCP configuration free of servers and deny `mcp(*)` in `--settings`; the deny rule blocks calls and is not known to stop definitions loading.
   A voter also denies `command(*)`, `read_file(*)`, `write_file(*)`, `read_url(*)` and `execute_url(*)`.

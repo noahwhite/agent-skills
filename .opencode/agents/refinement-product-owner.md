@@ -16,9 +16,11 @@ permissions:
   - { action: "external_directory", resource: "~/.agents/skills/*", effect: allow }
   - { action: "external_directory", resource: "~/.claude/skills/*", effect: allow }
   - { action: "external_directory", resource: "~/.config/opencode/skills/*", effect: allow }
+  - { action: "external_directory", resource: "~/src/agent-skills/skills/*", effect: allow }
   - { action: "edit", resource: "~/.agents/skills/*", effect: deny }
   - { action: "edit", resource: "~/.claude/skills/*", effect: deny }
   - { action: "edit", resource: "~/.config/opencode/skills/*", effect: deny }
+  - { action: "edit", resource: "~/src/agent-skills/skills/*", effect: deny }
 ---
 
 Follow the brief you are given.

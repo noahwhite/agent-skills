@@ -6201,9 +6201,11 @@ def test_repository_opencode_seats_run_an_agent_that_denies_first() -> None:
             ("external_directory", "~/.agents/skills/*", "allow"),
             ("external_directory", "~/.claude/skills/*", "allow"),
             ("external_directory", "~/.config/opencode/skills/*", "allow"),
+            ("external_directory", "~/src/agent-skills/skills/*", "allow"),
             ("edit", "~/.agents/skills/*", "deny"),
             ("edit", "~/.claude/skills/*", "deny"),
             ("edit", "~/.config/opencode/skills/*", "deny"),
+            ("edit", "~/src/agent-skills/skills/*", "deny"),
         ],
     }
     seats = [(refinement["product_owner"], "refinement-product-owner")]
