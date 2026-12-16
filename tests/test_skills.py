@@ -144,7 +144,8 @@ def test_no_runtime_specific_terms():
     exempt = {ROOT / "shared" / "runtimes.md", ROOT / "README.md"}
     offenders = []
     for md in md_files():
-        if md in exempt or md.name == "runtimes.md":
+        # .opencode/ holds one runtime's own configuration, so it names that runtime's paths.
+        if md in exempt or md.name == "runtimes.md" or md.is_relative_to(ROOT / ".opencode"):
             continue
         for n, line in enumerate(md.read_text().splitlines(), 1):
             if RUNTIME_TERMS.search(line):

@@ -154,6 +154,8 @@ qa:
 decisions:
   dir: docs/decisions
 refinement:
+  # Launched roles get no MCP tool: see "Roles without MCP tools" in shared/runtimes.md for the
+  # `agent` definition or command settings each runtime needs.
   facilitator:
     name: Scrum master
     runtime: opencode

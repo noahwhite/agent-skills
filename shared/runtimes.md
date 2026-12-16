@@ -200,6 +200,28 @@ If your runtime is not listed, map each capability to its closest equivalent and
   For any other `runtime: command` program, arbitrary `command` programs have no common usage contract.
   `not observed` means the runtime or version line was not run; `not reported` means it ran and returned no figure.
 
+## Roles without MCP tools
+
+A skill that launches a role with no MCP tool exposed reads this section.
+A role with MCP tools loads their definitions, which can outweigh its whole brief many times over, and can write to any system they reach.
+A voter keeps no tool and answers from its brief; a product owner keeps the shell, file and skill tools and uses the tracker CLI.
+A tracker reference's MCP fallback is not available to such a role, so a CLI write that fails is a denied write.
+A tool-free role writes no file: it returns its input or value as its final message (a command seat on stdout), and the facilitator writes it verbatim to the file the skill names for that role; a command seat's `{output_file}` is that file.
+
+- **Claude Code subagent.** Name an agent definition in the role's `agent` field; without one the role runs as a general-purpose subagent with the session's MCP servers.
+  A voter definition carries `tools: []` and `disallowedTools: mcp__*`.
+  A product owner definition names no `tools` and carries `disallowedTools: mcp__*`.
+  Start a new session after adding a definition.
+- **OpenCode V2 command seat or subagent.** Pass `--agent ID`, or name the role's `agent`, with an agent file whose `permissions` deny action `*` first and then allow only what the role keeps; a subagent needs `mode: subagent` or `all`.
+  The agent-skills repository's `.opencode/agents/` holds one for each role, for command seats, where `--model` sets the model.
+  A subagent takes its model from its agent file, so each native voter needs its own file carrying that voter's `model`.
+  A product owner file's `external_directory` rules name the session's scratch base and the directory the skills resolve to; a clone or scratch base kept elsewhere replaces those paths.
+  Before launching that seat, the facilitator checks that the product owner's scratch directory lies under a named base, and stops naming the mismatch if it does not.
+  Configured MCP servers still connect; the deny keeps their tools and instructions out of the role's context.
+- **Antigravity command seat.** Keep the CLI's MCP configuration free of servers and deny `mcp(*)` in `--settings`; the deny rule blocks calls and is not known to stop definitions loading.
+  A voter also denies `command(*)`, `read_file(*)`, `write_file(*)`, `read_url(*)` and `execute_url(*)`.
+- **Any other runtime, and every new seat.** Before its first ceremony, ask the seat to list its tools and run nothing; any tool in a voter's answer, or an MCP tool in a product owner's, means it is not isolated.
+
 ## OpenCode V2 configuration and invocation
 
 Use native V2 syntax in new examples, keeping each agent or command entry entirely native or entirely legacy rather than mixing nested formats.

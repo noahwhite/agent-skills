@@ -35,6 +35,7 @@ The list is the visible record of the run: how many steps there are and where yo
 ## Subagents
 
 Subagents use checklist files whether or not a runtime exposes a todo tool to them.
+The one exception is a role launched with no tools (`references/runtimes.md`, Roles without MCP tools): its brief asks for no checklist file, and the primary session tracks its launch as one item.
 Every brief you hand a subagent includes a "Track your work" paragraph requiring a checklist file at `<scratch directory>/<agent-label>/<agent-label>-todo.md`.
 `<scratch directory>` is the one scratch directory the session created for its lifetime (`references/runtimes.md`, Scratch files), never a fixed path under the base directory, and `<agent-label>/` is the subdirectory you create inside it for that subagent.
 Hand a voter, engineer, or QA agent only its own subdirectory, never the session's scratch directory or another role's files (`references/runtimes.md`, Scratch files); its checklist lives in that subdirectory.
