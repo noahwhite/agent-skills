@@ -1,18 +1,20 @@
-"""SKL-499 and SKL-516: only the root session launches agents and orchestrates them.
+"""SKL-499 and SKL-516: only the coordinator launches agents and orchestrates them.
 
 Exact-line and count pins for `skills/story-to-done/SKILL.md`, its brief assets, and the three
 skills a story-to-done role loads (`engineering-workflow`, `qa-verification`,
 `adversarial-review-pipeline`):
-- AC1: the `## Coordination` section states that only the root session launches agents and
-  orchestrates them, names every kind of launch it covers, and carries no "stay allowed" carve-out.
+- AC1: the `## Coordination` section states that only the coordinator (defined for both top-level
+  and `nested=yes` modes) launches agents and orchestrates them, names every kind of launch it
+  covers, and carries no "stay allowed" carve-out.
 - AC2: the step 2 engineer brief and step 3 QA brief (in `SKILL.md` and the brief assets) tell the
   role to launch no agent, model or reviewer process and orchestrate none, and to hand back a named
   ready state (`gate-ready` / `review-ready`) with the full head SHA.
 - AC3: each of the three loaded skills states once that under story-to-done the caller supplies
   every reviewer, adjudicator and phase report and the role launches none.
-- AC4: the coordinator step 2 and step 3 `review-ready` handling launches the review of record's
-  reviewer and adjudicator and the QA evidence PR's reviewers on their `profile.review` seats,
-  records their reports and returns them to the role, with the merge guard unchanged.
+- AC4: the coordinator step 2 and step 3 `review-ready` handling (and step 4 fix-round and QA
+  continuation routing) launches the review of record's reviewer and adjudicator and the QA
+  evidence PR's reviewers on their `profile.review` seats, records their reports and returns them
+  to the role, with the merge guard unchanged.
 """
 
 import re
@@ -30,6 +32,7 @@ PIPELINE = ROOT / "skills" / "adversarial-review-pipeline" / "SKILL.md"
 COORDINATION = "Coordination"
 STEP_2 = "2. Senior engineer: implement to deployment review"
 STEP_3 = "3. QA agent: verify the deployed story"
+STEP_4 = "4. Act on the QA outcome"
 
 
 def section(text: str, heading: str) -> str:
@@ -108,11 +111,13 @@ COORDINATION_SOLE_WRITER_LINE = (
 )
 COORDINATION_ROOT_ONLY_LINE = (
     "No role the coordinator launches acts as coordinator: each role does only its own work under "
-    "the brief this skill gives it. Only the root session launches agents and orchestrates them, "
-    "and passes each report to the role that needs it: the workflow seats, each pre-PR gate phase, "
-    "the arbiter, the review of record's reviewer and adjudicator, and the QA evidence PR's "
-    "reviewers are all launches of the root session. No launched role launches, resumes or "
-    "orchestrates any agent, model or reviewer process."
+    "the brief this skill gives it. Only the coordinator launches agents and orchestrates them: "
+    "the root session in a top-level run, or with `nested=yes` the subagent the spawner started "
+    "with this skill. The coordinator launches each agent and passes each report to the role that "
+    "needs it: the workflow seats, each pre-PR gate phase, the arbiter, the review of record's "
+    "reviewer and adjudicator, and the QA evidence PR's reviewers are all launches of the "
+    "coordinator. No role the coordinator launches launches, resumes or orchestrates any agent, "
+    "model or reviewer process."
 )
 COORDINATION_LINES = [
     TOP_LEVEL_COORDINATION,
@@ -206,6 +211,25 @@ REVIEW_READY_STEP_3_LINE = (
     'against that head, recording "<name>: disabled" for any disabled entry, records the reports, '
     "and returns them to the QA agent, which posts the review of record, merges the evidence PR, "
     "and continues."
+)
+STEP_4_FIX_ROUND_ROUTING_LINE = (
+    "  A `gate-ready` or `review-ready` handback from this fix round is step 2's class of that "
+    "name and is handled there in full: the gate or the review of record launches on the head the "
+    "handback names and the engineer resumes or relaunches with the reports, and only when the "
+    "story is back in `profile.tracker.states.in_deployment_review` do you confirm that state as "
+    "step 2 does, then run step 3 again for the next QA round."
+)
+STEP_4_QA_CONTINUATION_LINE = (
+    "  When at least one item is outstanding and every outstanding item is work the current QA "
+    "agent itself can finish under its existing authority in the current round, such as an "
+    "evidence PR it opened that is still unmerged after receiving its review-of-record reports, "
+    "or a QA step still to run, step 4 resumes that same QA agent with a clean, neutral "
+    "continuation message that states only that the round is unfinished and names that round's "
+    "scratch subdirectory."
+)
+STEP_4_QA_REVIEW_READY_LINE = (
+    "  A QA `review-ready` handback, including one from a continuation, is step 3's `review-ready` "
+    "class and is routed to step 3's `review-ready` handling in full, not continued here."
 )
 MERGE_RULES_BRIEF_LINE = (
     "- The merge rules: a review of record binds only to the exact head it reviewed, so any change "
@@ -439,6 +463,20 @@ def test_coordinator_steps_pin_review_ready_handling_and_unchanged_merge_guard()
     assert step_2.count(MERGE_GUARD_READ_BACK_LINE) == 1
     assert step_3.count(MERGE_GUARD_READ_BACK_LINE) == 1
     assert (ASSETS / "brief-rules.md").read_text().splitlines().count(MERGE_RULES_BRIEF_LINE) == 1
+
+
+def test_the_review_ready_handback_is_classified_before_the_read_back_and_the_blocked_stop() -> None:
+    body = section(SKILL.read_text(), STEP_2)
+    assert REVIEW_READY_STEP_2_LINE in body
+    assert body.index(REVIEW_READY_STEP_2_LINE) < body.index(STEP_2_READ_BACK)
+    assert body.index(REVIEW_READY_STEP_2_LINE) < body.index(STEP_2_BLOCKED_STOP)
+
+
+def test_step_4_routes_fix_round_and_qa_review_ready_handbacks() -> None:
+    step_4 = section(SKILL.read_text(), STEP_4).splitlines()
+    assert step_4.count(STEP_4_FIX_ROUND_ROUTING_LINE) == 1
+    assert step_4.count(STEP_4_QA_CONTINUATION_LINE) == 1
+    assert step_4.count(STEP_4_QA_REVIEW_READY_LINE) == 1
 
 
 # ---- SKL-499 gate-ready exchange pins -----------------------------------------------------------

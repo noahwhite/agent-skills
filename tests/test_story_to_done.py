@@ -432,9 +432,9 @@ STEP4_CLASSIFY = "Classify each outstanding item by its owner."
 STEP4_RESUME = (
     "When at least one item is outstanding and every outstanding item is work the current QA agent itself can "
     "finish under its existing authority "
-    "in the current round, such as an evidence PR it opened that is still unmerged with its review-of-record "
-    "gate in flight, or a QA step still to run, step 4 resumes that same QA agent with a clean, neutral "
-    "continuation message that states only that the round is unfinished and names that round's scratch "
+    "in the current round, such as an evidence PR it opened that is still unmerged after receiving its "
+    "review-of-record reports, or a QA step still to run, step 4 resumes that same QA agent with a clean, "
+    "neutral continuation message that states only that the round is unfinished and names that round's scratch "
     "subdirectory."
 )
 STEP4_CARRY = (
@@ -618,7 +618,7 @@ def test_failed_items_go_back_to_the_engineer_before_qa_reruns() -> None:
         "Hand them back to the senior engineer",
         "add to the hand-back brief each failed item as QA recorded it",
         "fix them through `engineering-workflow` on this story",
-        "A `gate-ready` handback from this fix round is step 2's gate-ready class",
+        "A `gate-ready` or `review-ready` handback from this fix round is step 2's class of that name",
         "confirm that state as step 2 does",
         "run step 3 again for the next QA round",
     )
@@ -3937,9 +3937,11 @@ STEP_3_SHA256 = "5a74f9481511b5e5f0e9bcd7ac5ef754000a20344f93e00ace6396a9e46f830
 # SKL-346 re-pinned IN_PROGRESS_SHA256 for the arbitration ledger hand-back lines, which carry no pending item.
 # SKL-499 re-pinned IN_PROGRESS_SHA256 for the ledger hand-back line's sole-writer reword, which carries no pending item.
 # SKL-499 re-pinned it again for the review-of-record finding 8 gate-ready routing line, which carries no pending item.
-IN_PROGRESS_SHA256 = "6ad95dbbc1212905114a75c3ec9bdf74c63854ef08a6c6ae547cd750558d106a"
+# SKL-516 re-pinned it for routing both `gate-ready` and `review-ready` fix-round handbacks to step 2, which carries no pending item.
+IN_PROGRESS_SHA256 = "ec4c700d434ea79e8968e493baaa780969bb583377501d5fdd9d132db9cf366d"
 # SKL-356 re-pinned IN_DEPLOYMENT_REVIEW_SHA256 for the owner-wait deferral line (OWNER_WAIT_DEFER), which carries no pending item.
-IN_DEPLOYMENT_REVIEW_SHA256 = "6ed2ebf62b1e00190b69f18eb7e619a5c1e973ce3b7ff64b76e6daf2b50e7955"
+# SKL-516 re-pinned IN_DEPLOYMENT_REVIEW_SHA256 for replacing "review-of-record gate in flight" with the QA `review-ready` routing line, which carries no pending item.
+IN_DEPLOYMENT_REVIEW_SHA256 = "f1c03980cb3c76a0fea9e453f3a87e1e2650c594e062d3a8f8ab82e19e3bd99a"
 # The only lines of a state bullet that may state the pending owner ruling record.
 IN_DEPLOYMENT_REVIEW_RECORD_LINES = ("  " + STEP4_OTHER_OWNER, PENDING_REPORT, PENDING_NO_RULING)
 IN_PROGRESS_RECORD_LINES = (PENDING_IN_PROGRESS, PENDING_CAP_REPORT, PENDING_HAND_BACK_OMITTED)
