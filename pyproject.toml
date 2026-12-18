@@ -24,4 +24,4 @@ select = ["E4", "E7", "E9", "F"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # The suite runs in parallel by default; `-n 0` runs it in one process.
-addopts = "-n auto --dist worksteal"
+addopts = "-n auto --dist worksteal --durations=10 --durations-min=2"

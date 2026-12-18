@@ -53,9 +53,17 @@ Read this when diagnosing, implementing, testing, or fixing code, or when changi
 - Mock only external edges (network, cloud APIs, containers, secrets stores, git).
   Exercise the code's own logic for real and assert the resulting behavior, not that a stub received what you passed it.
 - Prefer fewer, sharper tests; if you cannot name the regression a test catches, do not write it.
+- A test asserts executable behaviour or machine-read structure (a schema, a parsed field, a link target, a generated copy), never the wording of prose.
+  Do not test that a document, a skill or a prompt contains or omits a phrase: a reworded sentence fails such a test and a broken rule passes it.
+  A rule that must hold becomes code, a schema or a structural check, and a rule that needs judgment is proven by a behaviour run, where the repository has a runner for one.
+- Keep the suite cheap, because a slow suite stops being run.
+  Cover each distinct behaviour with one run: when several cases take the same code path, check them in one invocation or at function level, and keep an end-to-end run for behaviour only the whole program shows.
+  Build expensive read-only state (a repository, a prior run, a generated tree) once per session with the repository's shared-setup helper and give each test its own copy; no test rebuilds what another already built.
+  Never wait on real time: test a timeout or an interval with a stubbed clock or a marker file, not a sleep.
+  When you add a test, read its duration in the suite's slowest-tests report and keep it off that list or say in the PR why it belongs there.
 - A guard test is not proven by being green.
   Mutation-test it, with the literal original defect as one of the mutants.
-- Pair a positive assertion (the correct thing is present) with a negative one (the bad construction is absent), and add a false-positive probe: reformat a correct input and assert the check still passes.
+- When a check reads code or structured output, pair a positive assertion (the correct thing is present) with a negative one (the bad construction is absent), and add a false-positive probe: reformat a correct input and assert the check still passes.
 - ⛔ Never guess an external API's payload shape (see [Read the source before asserting](#read-the-source-before-asserting)).
   Ground every parser and fixture in real evidence: the provider's documented example verbatim, a captured live payload, or a sandbox response.
   Handle and test the absence of fields the docs mark conditional, and keep an acceptance criterion that verifies against the real integration before done.
