@@ -1,6 +1,7 @@
 """Shared test support: expensive read-only state is built once per test session, not once per worker."""
 
 import fcntl
+import os
 import shutil
 from pathlib import Path
 
@@ -52,3 +53,21 @@ def pytest_collection_modifyitems(items):
         keyed.append((position[module], index, item))
     keyed.sort(key=lambda entry: entry[:2])
     items[:] = [item for _, _, item in keyed]
+
+
+# A test phase that runs longer than this fails: the suite stays fast only while no single test is slow.
+# It is far above what any test needs here, so machine load does not trip it.
+TEST_SECONDS_CEILING = float(os.environ.get("TEST_SECONDS_CEILING", "30"))
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    report = outcome.get_result()
+    if call.when in ("setup", "call") and report.passed and call.duration > TEST_SECONDS_CEILING:
+        report.outcome = "failed"
+        report.longrepr = (
+            f"{item.nodeid}: {call.when} took {call.duration:.1f} s, over the {TEST_SECONDS_CEILING:g} s ceiling. "
+            "Share expensive setup, cover one behaviour per run, and never wait on real time "
+            "(shared/engineering-practice.md, Test-driven development)."
+        )

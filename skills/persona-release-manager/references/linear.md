@@ -167,6 +167,8 @@ The `linear` CLI (schpet/linear-cli) is the primary tool; the Linear MCP server 
   A live multi-context ceremony is allowed only when the ceremony is the story's subject; then the story names the fixture, the exact voter contexts a single run creates, and the one record that run posts.
   A fixture the story would have to build is its own story.
   A criterion that expects a re-run, a second fixture, a fix round or a resumed session after the first run is not one-pass and fails this rule.
+- A criterion about what prose says (documentation, a skill, a prompt) is never proven by a test that matches its text.
+  Its proving artifact is the merged diff read by the reviewer of record, a structural check, or a behaviour run that shows an agent following the text.
 - Write each acceptance criterion as one rule with one observable outcome: one sentence that states the state or behaviour reached, never how to reach it.
   Use at most 25 words per criterion, counting the proving artifact and command a Bug or a Spike names in it; no source sets a word limit, so this is house style.
   A criterion never joins two outcomes with "and".
