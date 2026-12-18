@@ -5014,14 +5014,16 @@ def test_a_stop_before_the_lookups_reads_not_looked_up_on_both_closing_lines() -
     """SKL-238 C1, C5 (amended): a roster or type stop writes `not looked up` on both closing lines, ahead of
     `none configured` and `not pointed`, and never on a record line."""
     assert (
-        "a roster stop at step 1 item 2 or a type-check stop at item 3 ends the ceremony before the item 4 lookups "
-        "run, so both lines read `not looked up`, which takes precedence over `none configured` and `not pointed`"
+        "a blocker stop at step 1 item 1, a roster stop at step 1 item 2 or a type-check stop at item 3 ends the "
+        "ceremony before the item 4 lookups run, so both lines read `not looked up`, which takes precedence over "
+        "`none configured` and `not pointed`"
     ) in flat(section(SKILL.read_text(), "Closing message"))
     assert (
-        "a closing-message outcome only, written on both the `exemplars:` and the `anchors:` line when a roster stop "
-        "(step 1 item 2) or a type-check stop (item 3) ends the ceremony before the lookups run and before any record "
-        "is posted, or on every short-path ending, which skips the lookups and posts at most its triage record; it "
-        "takes precedence over `none configured` and `not pointed` and never appears on a record line"
+        "a closing-message outcome only, written on both the `exemplars:` and the `anchors:` line when a blocker "
+        "stop (step 1 item 1), a roster stop (step 1 item 2) or a type-check stop (item 3) ends the ceremony before "
+        "the lookups run and before any record is posted, or on every short-path ending, which skips the lookups "
+        "and posts at most its triage record; it takes precedence over `none configured` and `not pointed` and never "
+        "appears on a record line"
     ) in vocabulary_bullet("Not looked up")
     for label in ("Exemplars", "Anchors", "Exemplar skipped", "Anchor skipped", "Exemplar not selected"):
         assert "not looked up" not in vocabulary_bullet(label), label
@@ -5123,16 +5125,17 @@ TOPIC_RULES = [
     ("not-looked-up", ALL_THREE, ("not looked up",), [
         "Every short-path ending names its outcome in the closing message, `short path: moved to ready` on the move, "
         "and carries `exemplars: not looked up` and `anchors: not looked up`.",
-        "A roster stop at Step 1 item 2 or a type-check stop at item 3 ends the ceremony before the item 4 lookups "
-        "run, so both lines read `not looked up`, which takes precedence over `none configured` and `not pointed`.",
+        "A blocker stop at Step 1 item 1, a roster stop at Step 1 item 2 or a type-check stop at item 3 ends the "
+        "ceremony before the item 4 lookups run, so both lines read `not looked up`, which takes precedence over "
+        "`none configured` and `not pointed`.",
         "The exemplar and anchor lines of the refinement comment and the pointing record use only these phrases, and "
         "the closing message lines `exemplars: <outcome>` and `anchors: <outcome>` use the same outcomes plus `not "
         "looked up`.",
         "**Not looked up:** a closing-message outcome only, written on both the `exemplars:` and the `anchors:` line "
-        "when a roster stop (Step 1 item 2) or a type-check stop (item 3) ends the ceremony before the lookups run and "
-        "before any record is posted, or on every short-path ending, which skips the lookups and posts at most its "
-        "Triage record; it takes precedence over `none configured` and `not pointed` and never appears on a "
-        "record line.",
+        "when a blocker stop (Step 1 item 1), a roster stop (Step 1 item 2) or a type-check stop (item 3) ends the "
+        "ceremony before the lookups run and before any record is posted, or on every short-path ending, which skips "
+        "the lookups and posts at most its Triage record; it takes precedence over `none configured` and `not pointed` "
+        "and never appears on a record line.",
     ]),
 ]
 
@@ -5485,9 +5488,9 @@ SHORT_PATH_UNVERIFIED = (
     "ceremony runs from Step 1 item 2."
 )
 SHORT_PATH_FAILED = (
-    "A story in `profile.tracker.states.backlog` that fails any of conditions (a) to (e) runs the normal ceremony as "
-    "today: an unrefined or unpointed story is refined or pointed, and a story with a blocker not done stays out of "
-    "`profile.tracker.states.ready`."
+    "A story in `profile.tracker.states.backlog` that fails any of conditions (a) to (e) enters the normal ceremony: "
+    "an unrefined or unpointed story is refined or pointed, and a story with an unfinished blocking story stops in "
+    "Step 1 before any tracker write or voter launch and stays out of `profile.tracker.states.ready`."
 )
 SHORT_PATH_NEVER = (
     "A Bug, an Investigation, a Spike, and a story whose filing template has no blocker Definition of Ready box never "
@@ -5854,9 +5857,10 @@ CODEBOOK_RULES = [
     "each Definition of Ready box the issue's filing template has, in that template's full wording, and the six "
     "INVEST criteria below.",
     "  An `OBJECT` names the codebook item the draft fails.",
-    '  At the accept round the "Story is estimated" box is judged as Estimable, because pointing follows acceptance, '
-    "and the blocker box is judged on what the draft records, so a recorded blocker that is not yet done keeps the "
-    "story out of `profile.tracker.states.ready` without failing the draft.",
+    '  At the accept round the "Story is estimated" box is judged as Estimable, because pointing follows acceptance; '
+    "a story with an unfinished blocking story in the tracker stops in story-refinement Step 1 before any tracker "
+    "write or voter launch, so no unfinished tracker blocker passes the draft, while unresolved external dependencies "
+    "and scope overlap outside the tracker are judged against the blocker box.",
     "  For a Bug, an Investigation or a Spike, which carries no estimate, Estimable does not apply, and Small is "
     "judged on the draft's `Scope signal:` reading, which the oversize split or the Spike re-file acts on after the "
     "accept round.",
@@ -6217,3 +6221,233 @@ def test_repository_opencode_seats_run_an_agent_that_denies_first() -> None:
         head = yaml.safe_load((root / ".opencode" / "agents" / f"{agent}.md").read_text().split("---")[1])
         assert head["mode"] == "all", agent
         assert [(r["action"], r["resource"], r["effect"]) for r in head["permissions"]] == rules, agent
+
+
+# --- SKL-529: catch Definition of Ready gaps before the accept round --------------------------------
+
+READINESS = ROOT / "skills" / "story-refinement" / "references" / "readiness-grounding.md"
+READINESS_LINK = "[references/readiness-grounding.md](references/readiness-grounding.md)"
+RUNTIME_PORTABILITY = ROOT / "skills" / "story-refinement" / "references" / "runtime-portability.md"
+
+
+def readiness_section(heading: str, text: str | None = None) -> str:
+    source = READINESS.read_text() if text is None else text
+    return spaced(section(source, heading))
+
+
+BLOCKER_STOP_RULES = (
+    "Runs in Step 1 item 1, immediately after reading the story and `linear issue relation list <ID>` and "
+    "evaluating the Short path, and before Step 1 item 2 (roster check), the type check, the exemplar and anchor "
+    "lookups, the tracker-write preflight, the repository guard check, and any voter launch.",
+    "A blocker is a formal blocking relation in the tracker, read in both directions with `linear issue relation "
+    "list <ID>` (or the Linear MCP `get_issue` / GraphQL `relations` and `inverseRelations` fallback in Triage and "
+    "Definition of Ready in [linear.md](linear.md)): an incoming `blocks` relation or an outgoing `blocked by` "
+    "relation.",
+    "A blocking story is unfinished whenever its state is not `profile.tracker.states.done`; a canceled or "
+    "duplicate blocking story is not done and counts as unfinished.",
+    "A failed relation read never counts as unblocked: if the blocking relations cannot be read through the CLI "
+    "or its GraphQL/MCP fallback, stop before any tracker write or voter launch and report the read failure.",
+    "When the story has any unfinished blocking story in the tracker, refinement stops immediately before any "
+    "tracker write (no tracker-write preflight comment, no refinement comment, no Triage record, no priority or "
+    "estimate write, and no metrics comment) and before any voter launch.",
+    "This stop applies to every issue type: User Story, Bug, Investigation, and Spike.",
+    "The closing message names the unfinished-blocker stop reason and every unfinished blocking story's key and "
+    "state, and writes `not looked up` on both `exemplars:` and `anchors:`.",
+    "Unknowns or external dependencies outside the tracker's blocking relations are not tracker blockers under "
+    "this stop; they fall under the Definition of Ready check in [Unmet Definition of Ready conditions]"
+    "(#unmet-definition-of-ready-conditions).",
+)
+
+
+def check_blocker_stop_section(text: str) -> None:
+    body = readiness_section("Blocker stop", text)
+    for sentence in BLOCKER_STOP_RULES:
+        assert sentence in body, sentence
+
+
+def test_read_first_lists_readiness_grounding_and_runtime_portability() -> None:
+    lines = section(SKILL.read_text(), "Read first").splitlines()
+    assert (
+        f"- {READINESS_LINK} - the hand-written blocker stop, implementation-facts brief section and accept-round "
+        "unmet Definition of Ready conditions rules."
+    ) in lines
+    assert (
+        "- [references/runtime-portability.md](references/runtime-portability.md) - the hand-written runtime "
+        "portability summary for this skill."
+    ) in lines
+    assert RUNTIME_PORTABILITY.is_file()
+
+
+def test_blocker_stop_section_defines_the_rule() -> None:
+    check_blocker_stop_section(READINESS.read_text())
+
+
+@pytest.mark.parametrize("sentence", BLOCKER_STOP_RULES)
+def test_blocker_stop_check_kills_each_dropped_clause(sentence: str) -> None:
+    """Mutation proof: dropping any clause of the blocker-stop rule fails the guard."""
+    text = READINESS.read_text()
+    mutant = text.replace(sentence, "")
+    assert mutant != text
+    with pytest.raises(AssertionError):
+        check_blocker_stop_section(mutant)
+
+
+def test_step_one_enforces_the_blocker_stop_before_any_tracker_write_or_voter_launch() -> None:
+    item_one = spaced(process_items(STEP_ONE)[0])
+    short_path_pos = item_one.index("Then evaluate the [Short path](#short-path)")
+    blocker_clause = (
+        f"Then apply the tracker blocker stop under Blocker stop in {READINESS_LINK}: if any blocking story in "
+        "the tracker is not in `profile.tracker.states.done` (canceled or duplicate is not done), stop before any "
+        "tracker write or voter launch and name each unfinished blocking story and its state."
+    )
+    assert blocker_clause in item_one
+    assert short_path_pos < item_one.index(blocker_clause)
+    stop = bullet(operative_step(STEP_ONE), "Stop")
+    assert "the story has an unfinished blocking story in the tracker" in stop
+
+
+def test_codebook_no_longer_lets_a_recorded_blocker_pass_the_draft() -> None:
+    old_phrase = "without failing the draft"
+    assert old_phrase not in SHARED_LINEAR.read_text()
+    for vendored in sorted(ROOT.glob("skills/*/references/linear.md")):
+        assert old_phrase not in vendored.read_text(), vendored
+    triage = section(SHARED_LINEAR.read_text(), "Triage and Definition of Ready")
+    rewritten = (
+        '  At the accept round the "Story is estimated" box is judged as Estimable, because pointing follows '
+        "acceptance; a story with an unfinished blocking story in the tracker stops in story-refinement Step 1 "
+        "before any tracker write or voter launch, so no unfinished tracker blocker passes the draft, while "
+        "unresolved external dependencies and scope overlap outside the tracker are judged against the blocker box."
+    )
+    assert rewritten in triage.splitlines()
+
+
+IMPLEMENTATION_FACTS_RULES = (
+    "Every voter brief in the ceremony carries a facilitator-written **Implementation facts** section naming every "
+    "repository file the facilitator read.",
+    "This covers every voter launch across both stages: Step 1 independent refinement briefs, Step 2 accept-round "
+    "briefs (round 1 and any round 2), Step 3 secret pointing prompts, Step 4 discussion, basis-challenge and "
+    "re-vote prompts, anchoring-recovery re-launch prompts, and slice-estimate prompts under the Split rule of "
+    "[SKILL.md](../SKILL.md) (where it sits outside the verbatim `Slice brief` block so the recorded `Slice brief` "
+    "template stays unchanged).",
+    "For a Bug, an Investigation or a Spike, which skips Stage 2, every Stage 1 voter brief carries it.",
+    "Before launching the Step 1 voters, the facilitator reads the existing implementation files the story modifies "
+    "(reading files only, never running or triggering any test, smoke checks included) and writes the section so "
+    "tool-free voters can judge the story against the implementation.",
+    "The section names every file read by repository path (and revision when read from git) and states the relevant "
+    "factual state of the implementation, including any acceptance criterion the code cannot support as written.",
+    "Where a story modifies no existing implementation, the section explicitly says so (stating that the story "
+    "modifies no existing implementation, and naming any files read to confirm that, or stating that no existing "
+    "implementation files apply).",
+    "When blocking amendments in Step 2 item 6 or a split under the Split rule change the files a story or slice "
+    "modifies, the facilitator refreshes the implementation-facts section from those files before the next voter "
+    "launch.",
+    "The section is byte-identical across the three voters in each round and is strictly factual: it carries no "
+    "point value, no target estimate, no preferred vote, no voter attribution or authorship (no voter name, family, "
+    "model, input file, per-voter verdict, or refinement comment id), no local or scratch path, and no secrets.",
+)
+
+
+def check_implementation_facts_section(text: str) -> None:
+    body = readiness_section("Implementation facts", text)
+    for sentence in IMPLEMENTATION_FACTS_RULES:
+        assert sentence in body, sentence
+
+
+def test_implementation_facts_section_defines_the_rule() -> None:
+    check_implementation_facts_section(READINESS.read_text())
+
+
+@pytest.mark.parametrize("sentence", IMPLEMENTATION_FACTS_RULES)
+def test_implementation_facts_check_kills_each_dropped_clause(sentence: str) -> None:
+    """Mutation proof: dropping any clause of the implementation-facts rule fails the guard."""
+    text = READINESS.read_text()
+    mutant = text.replace(sentence, "")
+    assert mutant != text
+    with pytest.raises(AssertionError):
+        check_implementation_facts_section(mutant)
+
+
+def test_every_step_wires_the_implementation_facts_section_into_voter_briefs() -> None:
+    step_one_launch = spaced(process_item(STEP_ONE, "Launch the three engineers"))
+    assert (
+        "Every voter brief in the ceremony also carries the facilitator-written implementation-facts section naming "
+        "the files read (or stating that the story modifies no existing implementation), under Implementation facts "
+        f"in {READINESS_LINK}."
+    ) in step_one_launch
+    step_two_accept = spaced(process_item(STEP_TWO, "Run the accept round on that exact refinement comment id."))
+    assert "implementation-facts section" in step_two_accept
+    assert READINESS_LINK in step_two_accept
+    step_three_launch = spaced(process_item(STEP_THREE, "Launch the three engineers again"))
+    assert (
+        f"Each prompt also carries the implementation-facts section under Implementation facts in {READINESS_LINK}."
+    ) in step_three_launch
+    step_four_inputs = bullet(operative_step(STEP_FOUR), "Inputs")
+    assert (
+        f"every voter prompt in this step carries the implementation-facts section under implementation facts in "
+        f"{READINESS_LINK}"
+    ) in step_four_inputs
+    codebook = deliberation("Codebook judgement")
+    assert "the **Implementation facts** section naming the files read" in codebook
+    assert "[readiness-grounding.md](readiness-grounding.md)" in codebook
+
+
+UNMET_DOR_RULES = (
+    "Before each accept round (round 1 and any round 2 after blocking amendments), the facilitator checks the draft "
+    "against every condition of the issue's current filing template's Definition of Ready, except estimation.",
+    "The facilitator reads the Definition of Ready boxes directly from the issue's current filing template (for a "
+    "User Story, the `linear-user-story` template), never relying on stale boxes copied from an earlier issue "
+    "description.",
+    "Each accept-round brief carries a facilitator-written **Unmet Definition of Ready conditions** section naming "
+    "every condition of the current filing template's Definition of Ready, except estimation, that the draft does "
+    "not yet meet, together with the concrete gap (for example, an unresolved external dependency or open external "
+    "unknown outside the tracker, an unperformed or unrecorded backlog search, an unrecorded owning or overlapping "
+    "story, or an unchecked implementation or repository-guard condition required for the implementation-check box).",
+    'Estimation ("Story is estimated") is excluded from this list because pointing follows acceptance and the '
+    "codebook judges it as Estimable.",
+    "When the current filing template has Definition of Ready conditions and the draft already meets every "
+    "condition except estimation, the section states `none`.",
+    "When the issue's current filing template has no Definition of Ready (a Bug, an Investigation, or a Spike), "
+    "the section states `template has no Definition of Ready`.",
+    "The section follows the anonymisation rule in Codebook judgement in [deliberation.md](deliberation.md): it "
+    "carries no authorship, no voter attribution, no voter verdict, no family or model name, no refinement comment "
+    "id, no local or scratch path, and no secrets.",
+)
+
+
+def check_unmet_dor_section(text: str) -> None:
+    body = readiness_section("Unmet Definition of Ready conditions", text)
+    for sentence in UNMET_DOR_RULES:
+        assert sentence in body, sentence
+
+
+def test_unmet_dor_conditions_section_defines_the_rule() -> None:
+    check_unmet_dor_section(READINESS.read_text())
+
+
+@pytest.mark.parametrize("sentence", UNMET_DOR_RULES)
+def test_unmet_dor_conditions_check_kills_each_dropped_clause(sentence: str) -> None:
+    """Mutation proof: dropping any clause of the unmet Definition of Ready rule fails the guard."""
+    text = READINESS.read_text()
+    mutant = text.replace(sentence, "")
+    assert mutant != text
+    with pytest.raises(AssertionError):
+        check_unmet_dor_section(mutant)
+
+
+def test_accept_round_wires_unmet_dor_conditions_into_each_brief() -> None:
+    step_two_accept = spaced(process_item(STEP_TWO, "Run the accept round on that exact refinement comment id."))
+    assert (
+        "Each accept-round brief also carries the implementation-facts section and the list of every condition of "
+        "the current filing template's Definition of Ready, except estimation, that the draft does not yet meet, "
+        f"under {READINESS_LINK}."
+    ) in step_two_accept
+    codebook = deliberation("Codebook judgement")
+    assert (
+        "the **Unmet Definition of Ready conditions** section naming every condition of the current filing "
+        "template's Definition of Ready, except estimation, that the draft does not yet meet (or `none` when every "
+        "non-estimation condition is met, or `template has no Definition of Ready` when the filing template has none) "
+        "under Unmet Definition of Ready conditions in [readiness-grounding.md](readiness-grounding.md)."
+    ) in codebook
+
+
+

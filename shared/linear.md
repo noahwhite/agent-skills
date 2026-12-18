@@ -88,7 +88,7 @@ The `linear` CLI (schpet/linear-cli) is the primary tool; the Linear MCP server 
   - Small: the draft holds no part that delivers an outcome of its own and could ship as a separate story, or it carries the split that separates that part; an expected point value is never a Small failure, because the split rule in Estimation and slicing acts on the recorded estimate after pointing.
   - Testable: every acceptance criterion, where the filing template has them, states observable behaviour that a check can confirm.
 
-  At the accept round the "Story is estimated" box is judged as Estimable, because pointing follows acceptance, and the blocker box is judged on what the draft records, so a recorded blocker that is not yet done keeps the story out of `profile.tracker.states.ready` without failing the draft.
+  At the accept round the "Story is estimated" box is judged as Estimable, because pointing follows acceptance; a story with an unfinished blocking story in the tracker stops in story-refinement Step 1 before any tracker write or voter launch, so no unfinished tracker blocker passes the draft, while unresolved external dependencies and scope overlap outside the tracker are judged against the blocker box.
   For a Bug, an Investigation or a Spike, which carries no estimate, Estimable does not apply, and Small is judged on the draft's `Scope signal:` reading, which the oversize split or the Spike re-file acts on after the accept round.
 - Say "refined" and "refinement", not "groomed" or "grooming".
 

@@ -21,6 +21,7 @@ These hand-written rules govern how the voters' judgements are formed and shared
   A blocking amendment is one that fixes a codebook item the draft fails.
 - An `OBJECT` that names no codebook item is re-recorded once, in a launch that starts a new voter context; a second such answer from the same voter counts as a missing voter.
 - The Accept round result comment carries each `OBJECT` with the codebook item it names.
+- Each accept-round brief also carries, facilitator-written and authorship-stripped, the **Implementation facts** section naming the files read (or stating that the story modifies no existing implementation) under Implementation facts in [readiness-grounding.md](readiness-grounding.md), and the **Unmet Definition of Ready conditions** section naming every condition of the current filing template's Definition of Ready, except estimation, that the draft does not yet meet (or `none` when every non-estimation condition is met, or `template has no Definition of Ready` when the filing template has none) under Unmet Definition of Ready conditions in [readiness-grounding.md](readiness-grounding.md).
 
 ## Evidence discussion
 
