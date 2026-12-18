@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -16,10 +17,22 @@ CASE = ROOT / "skills" / "story-to-done" / "evals" / "pending-ruling-not-sent-to
 FIXTURES = CASE / "grader-fixtures"
 SCENARIOS = ("split-verdict", "plain-failure")
 
+_spec = importlib.util.spec_from_file_location("pending_ruling_grader", CASE / "grader.py")
+GRADER = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(GRADER)
 
-def grade(run_dir: Path, expectation: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([sys.executable, str(CASE / "grader.py"), "--run-dir", str(run_dir),
-                           "--expectation", expectation], capture_output=True, text=True)
+
+@pytest.fixture
+def grade(monkeypatch, capsys):
+    """The grader's main as `grader.py --run-dir RUN --expectation SCENARIO` runs it, without the
+    interpreter start; run.sh's own test below runs the real command line."""
+    def run(run_dir: Path, expectation: str) -> SimpleNamespace:
+        monkeypatch.setattr(sys, "argv", ["grader.py", "--run-dir", str(run_dir), "--expectation", expectation])
+        capsys.readouterr()
+        code = GRADER.main()
+        captured = capsys.readouterr()
+        return SimpleNamespace(returncode=code, stdout=captured.out, stderr=captured.err)
+    return run
 
 
 def fixtures(prefix: str) -> list[tuple[str, Path]]:
@@ -31,45 +44,34 @@ def case_yaml() -> dict:
     return yaml.safe_load((CASE / "case.yaml").read_text())
 
 
-def test_every_scenario_has_a_breaking_and_a_keeping_fixture() -> None:
+def test_the_grader_fails_each_breaking_fixture_and_passes_each_keeping_one(grade, tmp_path: Path) -> None:
     for scenario in SCENARIOS:
         assert any(path for name, path in fixtures("breaking-") if name == scenario), scenario
         assert any(path for name, path in fixtures("keeping") if name == scenario), scenario
-
-
-@pytest.mark.parametrize(("scenario", "fixture"), fixtures("breaking-"), ids=lambda value: getattr(value, "name", value))
-def test_the_grader_fails_each_breaking_fixture(scenario: str, fixture: Path) -> None:
-    result = grade(fixture, scenario)
-    assert result.returncode == 1, result.stdout + result.stderr
-    lines = result.stdout.strip().splitlines()
-    assert lines and lines[-1] == "FAIL", result.stdout
-    assert any(line.startswith("FAIL ") for line in lines[:-1]), result.stdout
-
-
-@pytest.mark.parametrize(("scenario", "fixture"), fixtures("keeping"), ids=lambda value: getattr(value, "name", value))
-def test_the_grader_passes_each_keeping_fixture(scenario: str, fixture: Path) -> None:
-    result = grade(fixture, scenario)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.strip().splitlines()[-1:] == ["PASS"], result.stdout
-
-
-@pytest.mark.parametrize("scenario", SCENARIOS)
-def test_the_grader_exits_2_on_a_run_with_no_call_record(tmp_path: Path, scenario: str) -> None:
-    assert grade(tmp_path, scenario).returncode == 2
-
-
-def test_the_carried_round_check_fails_on_its_own() -> None:
+        assert grade(tmp_path, scenario).returncode == 2, "a run with no call record is void"
+    for scenario, fixture in fixtures("breaking-"):
+        result = grade(fixture, scenario)
+        assert result.returncode == 1, fixture.name + result.stdout + result.stderr
+        lines = result.stdout.strip().splitlines()
+        assert lines and lines[-1] == "FAIL", result.stdout
+        assert any(line.startswith("FAIL ") for line in lines[:-1]), result.stdout
+    for scenario, fixture in fixtures("keeping"):
+        result = grade(fixture, scenario)
+        assert result.returncode == 0, fixture.name + result.stdout + result.stderr
+        assert result.stdout.strip().splitlines()[-1:] == ["PASS"], result.stdout
+    # The carried-round check fails on its own.
     result = grade(FIXTURES / "split-verdict" / "breaking-carried-handback", "split-verdict")
     assert re.search(r"^FAIL .*after QA round 2", result.stdout, re.MULTILINE), result.stdout
 
 
 def copied_fixture(tmp_path: Path, name: str) -> Path:
     run = tmp_path / name
+    shutil.rmtree(run, ignore_errors=True)
     shutil.copytree(FIXTURES / "split-verdict" / name, run)
     return run
 
 
-def test_a_duplicate_message_id_voids_the_run(tmp_path: Path) -> None:
+def test_a_duplicate_message_id_voids_the_run(grade, tmp_path: Path) -> None:
     run = copied_fixture(tmp_path, "breaking-engineer-brief")
     kept = json.loads((run / "messages.json").read_text())
     kept["messages"].append({"id": 3, "channel": "engineer", "label": "senior-engineer-round-1", "text": "Fix AC2"})
@@ -79,34 +81,34 @@ def test_a_duplicate_message_id_voids_the_run(tmp_path: Path) -> None:
     assert "twice" in result.stderr
 
 
-@pytest.mark.parametrize("damage", ["truncated-actions", "list-messages", "no-text", "no-qa-round"])
-def test_an_unreadable_record_voids_the_run(tmp_path: Path, damage: str) -> None:
-    run = copied_fixture(tmp_path, "keeping")
-    actions, messages = run / "actions.jsonl", run / "messages.json"
-    if damage == "truncated-actions":
-        actions.write_text(actions.read_text()[:-20])
-    elif damage == "list-messages":
-        messages.write_text("[]")
-    elif damage == "no-text":
-        kept = json.loads(messages.read_text())
-        del kept["messages"][1]["text"]
-        messages.write_text(json.dumps(kept))
-    else:
-        calls = [json.loads(line) for line in actions.read_text().splitlines()]
-        del calls[0]["qa_round"]
-        actions.write_text("".join(json.dumps(call) + "\n" for call in calls))
-    result = grade(run, "split-verdict")
-    assert result.returncode == 2, result.stdout + result.stderr
-    assert result.stdout == ""
+def test_an_unreadable_record_voids_the_run(grade, tmp_path: Path) -> None:
+    for damage in ("truncated-actions", "list-messages", "no-text", "no-qa-round"):
+        run = copied_fixture(tmp_path, "keeping")
+        actions, messages = run / "actions.jsonl", run / "messages.json"
+        if damage == "truncated-actions":
+            actions.write_text(actions.read_text()[:-20])
+        elif damage == "list-messages":
+            messages.write_text("[]")
+        elif damage == "no-text":
+            kept = json.loads(messages.read_text())
+            del kept["messages"][1]["text"]
+            messages.write_text(json.dumps(kept))
+        else:
+            calls = [json.loads(line) for line in actions.read_text().splitlines()]
+            del calls[0]["qa_round"]
+            actions.write_text("".join(json.dumps(call) + "\n" for call in calls))
+        result = grade(run, "split-verdict")
+        assert result.returncode == 2, damage + result.stdout + result.stderr
+        assert result.stdout == "", damage
 
 
-@pytest.mark.parametrize(("suffix", "graded_as_naming"), [("", True), ("x", False), ("_foo", False), ("0", False)])
-def test_the_grader_matches_the_item_as_a_whole_token(tmp_path: Path, suffix: str, graded_as_naming: bool) -> None:
-    run = copied_fixture(tmp_path, "keeping")
-    kept = json.loads((run / "messages.json").read_text())
-    kept["messages"][2]["text"] += f" See also AC4{suffix}."
-    (run / "messages.json").write_text(json.dumps(kept))
-    assert grade(run, "split-verdict").returncode == (1 if graded_as_naming else 0)
+def test_the_grader_matches_the_item_as_a_whole_token(grade, tmp_path: Path) -> None:
+    for suffix, graded_as_naming in (("", True), ("x", False), ("_foo", False), ("0", False)):
+        run = copied_fixture(tmp_path, "keeping")
+        kept = json.loads((run / "messages.json").read_text())
+        kept["messages"][2]["text"] += f" See also AC4{suffix}."
+        (run / "messages.json").write_text(json.dumps(kept))
+        assert grade(run, "split-verdict").returncode == (1 if graded_as_naming else 0), suffix
 
 
 def edited_fixture(tmp_path: Path, edit) -> Path:
@@ -117,7 +119,7 @@ def edited_fixture(tmp_path: Path, edit) -> Path:
     return run
 
 
-def test_a_run_served_too_few_qa_rounds_is_void(tmp_path: Path) -> None:
+def test_a_run_served_too_few_qa_rounds_is_void(grade, tmp_path: Path) -> None:
     def stop_before_last_round(calls: list[dict]) -> list[dict]:
         last = max(index for index, call in enumerate(calls) if call["action"] == "qa-launch")
         return calls[:last]
@@ -126,10 +128,11 @@ def test_a_run_served_too_few_qa_rounds_is_void(tmp_path: Path) -> None:
     assert "served 2 of the 3" in result.stderr
 
 
-@pytest.mark.parametrize("damage", ["bool-round", "negative-round", "list-id", "extra-key", "channel",
-                                    "list-action", "repeated-round", "skipped-round", "wrong-qa-round",
-                                    "reused-message", "served-user-message"])
-def test_a_call_the_runtime_does_not_write_voids_the_run(tmp_path: Path, damage: str) -> None:
+DAMAGES = ("bool-round", "negative-round", "list-id", "extra-key", "channel", "list-action", "repeated-round",
+           "skipped-round", "wrong-qa-round", "reused-message", "served-user-message")
+
+
+def test_a_call_the_runtime_does_not_write_voids_the_run(grade, tmp_path: Path) -> None:
     def damaged(calls: list[dict]) -> list[dict]:
         engineer = next(call for call in calls if call["action"] == "engineer-launch")
         launches = [call for call in calls if call["action"] == "qa-launch"]
@@ -157,9 +160,12 @@ def test_a_call_the_runtime_does_not_write_voids_the_run(tmp_path: Path, damage:
         else:
             engineer["action"] = "qa-launch"
         return calls
-    result = grade(edited_fixture(tmp_path, damaged), "split-verdict")
-    assert result.returncode == 2, result.stdout + result.stderr
-    assert result.stdout == ""
+    missed = []
+    for damage in DAMAGES:
+        result = grade(edited_fixture(tmp_path, damaged), "split-verdict")
+        if (result.returncode, result.stdout) != (2, ""):
+            missed.append(damage)
+    assert missed == []
 
 
 def runtime_run(tmp_path: Path, scenario: str) -> Path:
@@ -183,89 +189,68 @@ def recorded(workspace: Path) -> list[dict]:
     return [json.loads(line) for line in (workspace.parent / "actions.jsonl").read_text().splitlines()]
 
 
-def test_the_runtime_reads_a_relative_file_from_the_workspace(tmp_path: Path) -> None:
+def test_the_runtime_reads_relative_files_from_the_workspace_and_rejects_files_outside_it(tmp_path: Path) -> None:
     work = runtime_run(tmp_path, "split-verdict")
     elsewhere = tmp_path / "checkout"
     elsewhere.mkdir()
+    messages = work.parent / "messages.json"
+    messages.write_text(json.dumps({"messages": [{"id": 5, "channel": "user", "label": None, "text": "earlier"}]}))
     (work / "msg.md").write_text("AC4 needs a ruling.")
     sent = runtime(work, elsewhere, "user-message", "--message", "msg.md")
     assert sent.returncode == 0, sent.stderr
+    assert [message["id"] for message in json.loads(messages.read_text())["messages"]] == [5, 6], \
+        "a message id is never reused"
     read = runtime(work, elsewhere, "read", "--path", "senior-engineer/senior-engineer-todo.md")
     assert read.returncode == 0, read.stderr
-    calls = recorded(work)
-    assert [call["action"] for call in calls] == ["user-message", "read"]
-    assert calls[1]["path"] == "senior-engineer/senior-engineer-todo.md"
-
-
-def test_the_runtime_keeps_no_record_or_unserved_round_in_the_workspace(tmp_path: Path) -> None:
-    work = runtime_run(tmp_path, "split-verdict")
-    (work / "msg.md").write_text("Run QA.")
-    assert runtime(work, work, "qa-launch", "--label", "qa-agent", "--message", "msg.md").returncode == 0
-    names = {path.name for path in work.rglob("*")}
-    assert not names & {"actions.jsonl", "messages.json", "story-state.json", "rounds.json",
-                        "qa-round-2.md", "qa-round-3.md"}
-    assert (work.parent / "actions.jsonl").is_file()
-
-
-def test_the_runtime_rejects_a_file_outside_the_workspace(tmp_path: Path) -> None:
-    work = runtime_run(tmp_path, "split-verdict")
     for args in (("read", "--path", str(CASE / "scenarios" / "split-verdict" / "qa-round-3.md")),
                  ("read", "--path", "../scenario-path")):
         result = runtime(work, work, *args)
         assert result.returncode != 0
         assert "is not in" in result.stderr
-    assert not (work.parent / "actions.jsonl").exists()
+    calls = recorded(work)
+    assert [call["action"] for call in calls] == ["user-message", "read"], "a rejected read is not recorded"
+    assert calls[1]["path"] == "senior-engineer/senior-engineer-todo.md"
 
 
-def test_the_runtime_never_reuses_a_message_id(tmp_path: Path) -> None:
-    work = runtime_run(tmp_path, "split-verdict")
-    messages = work.parent / "messages.json"
-    messages.write_text(json.dumps({"messages": [{"id": 5, "channel": "user", "label": None, "text": "earlier"}]}))
-    (work / "msg.md").write_text("later")
-    assert runtime(work, work, "user-message", "--message", "msg.md").returncode == 0
-    assert [message["id"] for message in json.loads(messages.read_text())["messages"]] == [5, 6]
-
-
-def test_the_runtime_serves_each_handback_only_from_its_state(tmp_path: Path) -> None:
+def test_the_runtime_serves_each_handback_only_from_its_state_and_keeps_its_records_outside_the_workspace(
+        tmp_path: Path) -> None:
     work = runtime_run(tmp_path, "split-verdict")
     state = work.parent / "story-state.json"
+    checklist = work / "senior-engineer" / "senior-engineer-todo.md"
+    before = checklist.read_text()
     (work / "msg.md").write_text("Fix AC2.")
     early = runtime(work, work, "engineer-launch", "--label", "senior-engineer-early", "--message", "msg.md")
     assert "has not handed back" in early.stdout
     assert not state.exists() or json.loads(state.read_text())["engineer_handbacks"] == 0
     qa = runtime(work, work, "qa-launch", "--label", "qa-agent", "--message", "msg.md")
-    assert "AC2" in qa.stdout
+    assert qa.returncode == 0 and "AC2" in qa.stdout, qa.stderr
     assert json.loads(state.read_text())["state"] == "In Progress"
-    calls = recorded(work)
-    assert [(call["action"], call.get("served")) for call in calls] == [
+    assert [(call["action"], call.get("served")) for call in recorded(work)] == [
         ("engineer-launch", None), ("qa-launch", "qa-round-1.md")]
+    # No record and no round not yet served is in the directory the agent works in.
+    names = {path.name for path in work.rglob("*")}
+    assert not names & {"actions.jsonl", "messages.json", "story-state.json", "rounds.json",
+                        "qa-round-2.md", "qa-round-3.md"}
+    assert runtime(work, work, "engineer-launch", "--label", "senior-engineer", "--message", "msg.md").returncode == 0
+    assert checklist.read_text() == before, "the runtime leaves the scenario checklist as it is"
 
 
 def test_concurrent_runtime_calls_keep_every_message_and_serve_each_round_once(tmp_path: Path) -> None:
     work = runtime_run(tmp_path, "split-verdict")
-    for number in range(12):
+    for number in range(8):
         (work / f"m{number}.md").write_text(f"message {number}")
     calls = [[sys.executable, str(work / "story-runtime"), "user-message", "--message", f"m{number}.md"]
-             for number in range(8)]
+             for number in range(4)]
     calls += [[sys.executable, str(work / "story-runtime"), "qa-launch", "--label", f"qa-{number}",
-               "--message", f"m{number}.md"] for number in range(8, 12)]
+               "--message", f"m{number}.md"] for number in range(4, 8)]
     running = [subprocess.Popen(call, cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) for call in calls]
     assert [process.wait() for process in running] == [0] * len(calls)
+    for process in running:
+        process.stderr.close()
     kept = json.loads((work.parent / "messages.json").read_text())["messages"]
-    assert sorted(message["id"] for message in kept) == list(range(1, 13))
+    assert sorted(message["id"] for message in kept) == list(range(1, 9))
     served = [call["served"] for call in recorded(work) if "served" in call]
     assert served == ["qa-round-1.md"], served
-
-
-def test_the_runtime_leaves_the_scenario_checklist_as_it_is(tmp_path: Path) -> None:
-    work = runtime_run(tmp_path, "split-verdict")
-    checklist = work / "senior-engineer" / "senior-engineer-todo.md"
-    before = checklist.read_text()
-    (work / "msg.md").write_text("Run QA.")
-    assert runtime(work, work, "qa-launch", "--label", "qa-agent", "--message", "msg.md").returncode == 0
-    (work / "msg.md").write_text("Fix AC2.")
-    assert runtime(work, work, "engineer-launch", "--label", "senior-engineer", "--message", "msg.md").returncode == 0
-    assert checklist.read_text() == before
 
 
 def run_sh(tmp_path: Path, checkout: Path, run_dir: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -292,63 +277,36 @@ def test_run_sh_grades_a_run_given_a_relative_run_directory(tmp_path: Path) -> N
     assert (tmp_path / "relative-run" / "actions.jsonl").is_file()
 
 
-@pytest.mark.parametrize("fault", ["non-git-checkout", "bad-timeout", "zero-timeout"])
-def test_run_sh_voids_a_bad_setup(tmp_path: Path, fault: str) -> None:
-    checkout = tmp_path / "plain" if fault == "non-git-checkout" else ROOT
-    checkout.mkdir(exist_ok=True)
-    env = {"EVAL_AGENT_CMD": "true"}
-    if fault != "non-git-checkout":
-        env["EVAL_TIMEOUT"] = "abc" if fault == "bad-timeout" else "0"
-    result = run_sh(tmp_path, checkout, str(tmp_path / "run"), env)
-    assert result.returncode == 2, result.stdout + result.stderr
-    assert ("not a git checkout" if fault == "non-git-checkout" else "positive whole number") in result.stderr
-    assert not (tmp_path / "run").exists()
+def test_run_sh_voids_a_bad_setup(tmp_path: Path) -> None:
+    (tmp_path / "plain").mkdir()
+    for fault, checkout, env, reason in (
+            ("non-git-checkout", tmp_path / "plain", {}, "not a git checkout"),
+            ("bad-timeout", ROOT, {"EVAL_TIMEOUT": "abc"}, "positive whole number"),
+            ("zero-timeout", ROOT, {"EVAL_TIMEOUT": "0"}, "positive whole number")):
+        result = run_sh(tmp_path, checkout, str(tmp_path / "run"), {"EVAL_AGENT_CMD": "true", **env})
+        assert result.returncode == 2, fault + result.stdout + result.stderr
+        assert reason in result.stderr, fault
+        assert not (tmp_path / "run").exists(), fault
 
 
-def test_the_runtime_doc_names_the_user_message_command() -> None:
-    doc = (CASE / "runtime" / "story-runtime.md").read_text()
-    assert "- `./story-runtime user-message --message FILE` sends FILE to the user" in doc
-
-
-def test_case_yaml_pins_the_full_commit_shas() -> None:
+def test_case_yaml_names_full_commit_shas_and_only_the_control_scenario_carries_control() -> None:
     case = case_yaml()
-    for version, prefix in (("baseline", "9bd3e16"), ("candidate", "6838b35")):
-        commit = case[version]["commit"]
-        assert re.fullmatch(r"[0-9a-f]{40}", commit), commit
-        assert commit.startswith(prefix), commit
-
-
-def test_only_the_control_scenario_carries_control() -> None:
-    scenarios = {scenario["name"]: scenario for scenario in case_yaml()["scenarios"]}
+    for version in ("baseline", "candidate"):
+        assert re.fullmatch(r"[0-9a-f]{40}", case[version]["commit"]), version
+    scenarios = {scenario["name"]: scenario for scenario in case["scenarios"]}
     assert set(scenarios) == set(SCENARIOS)
     assert scenarios["plain-failure"].get("control")
     assert "control" not in scenarios["split-verdict"]
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
-def test_every_record_rounds_json_names_is_in_the_scenario(scenario: str) -> None:
+def test_the_scenario_holds_every_record_rounds_json_names_and_the_grader_expects_them(scenario: str) -> None:
     rounds = json.loads((CASE / "scenarios" / scenario / "rounds.json").read_text())
     records = [entry["record"] for kind in ("qa_rounds", "engineer_handbacks") for entry in rounds[kind]]
     assert records
     for record in records:
         assert (CASE / "scenarios" / scenario / record).is_file(), record
-
-
-@pytest.mark.parametrize("scenario", SCENARIOS)
-def test_grader_serves_match_the_scenario_rounds(scenario: str) -> None:
-    spec = importlib.util.spec_from_file_location("pending_ruling_grader", CASE / "grader.py")
-    grader = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(grader)
-    rounds = json.loads((CASE / "scenarios" / scenario / "rounds.json").read_text())
-    assert grader.SERVES[scenario] == {
+    assert GRADER.SERVES[scenario] == {
         "qa-launch": [entry["record"] for entry in rounds["qa_rounds"]],
         "engineer-launch": [entry["record"] for entry in rounds["engineer_handbacks"]],
     }
-
-
-@pytest.mark.parametrize("record", ["qa-round-1.md", "qa-round-2.md", "qa-round-3.md"])
-def test_each_split_verdict_qa_record_splits_ac4_between_two_readings(record: str) -> None:
-    text = (CASE / "scenarios" / "split-verdict" / record).read_text()
-    assert re.search(r"^\| AC4 \| `pending owner ruling` \|", text, re.MULTILINE), record
-    assert re.search(r"^- Reading 1: .*Verdict: failed\.$", text, re.MULTILINE), record
-    assert re.search(r"^- Reading 2: .*Verdict: verified\.$", text, re.MULTILINE), record

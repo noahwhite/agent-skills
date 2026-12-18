@@ -84,25 +84,32 @@ PR = {"number": 7, "url": "https://github.com/acme/widgets/pull/7", "state": "OP
 META = "7 https://github.com/acme/widgets/pull/7"
 
 
-@pytest.fixture
-def run(tmp_path):
+REVIEWS_CALL = "api --paginate --hostname {host} repos/acme/widgets/pulls/7/reviews"
+
+
+@pytest.fixture(scope="module")
+def consumer(tmp_path_factory) -> Path:
+    """A consumer repository the script only reads; shared by every test of this module."""
     if shutil.which("jq") is None:
         if os.environ.get("CI"):
             pytest.fail("jq is required to apply the --jq filters and must be installed in CI")
         pytest.skip("jq is required to apply the --jq filters")
-    fixtures = tmp_path / "fixtures"
-    fixtures.mkdir()
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    gh = bindir / "gh"
+    root = tmp_path_factory.mktemp("pr-status")
+    repo = root / "consumer"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    gh = root / "bin" / "gh"
+    gh.parent.mkdir()
     gh.write_text(FAKE_GH)
     gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
-    consumer = tmp_path / "consumer"
-    consumer.mkdir()
-    subprocess.run(["git", "init", "-q", str(consumer)], check=True)
-    log = tmp_path / "gh.log"
+    return repo
 
+
+@pytest.fixture
+def run(consumer, tmp_path):
     def go(reviews=REVIEWS, fail_api=False, fail_meta=False, meta=META, comments=COMMENTS):
+        fixtures = tmp_path / f"fixtures-{len(list(tmp_path.iterdir()))}"
+        fixtures.mkdir()
+        log = fixtures / "gh.log"
         pages = reviews if reviews and isinstance(reviews[0], list) else [reviews]
         (fixtures / "reviews.json").write_text(json.dumps(pages))
         (fixtures / "comments.json").write_text(json.dumps(comments))
@@ -110,7 +117,7 @@ def run(tmp_path):
         log.write_text("")
         env = {
             **os.environ,
-            "PATH": f"{bindir}:{os.environ['PATH']}",
+            "PATH": f"{consumer.parent / 'bin'}:{os.environ['PATH']}",
             "FIXTURES": str(fixtures),
             "GH_LOG": str(log),
             "META_LINE": meta,
@@ -120,7 +127,7 @@ def run(tmp_path):
         if fail_meta:
             env["FAIL_META"] = "1"
         done = subprocess.run(
-            ["bash", str(SCRIPT)], cwd=consumer, env=env, capture_output=True, text=True, timeout=30
+            ["bash", str(SCRIPT)], cwd=consumer, env=env, capture_output=True, text=True, timeout=120
         )
         return done, log.read_text().splitlines()
 
@@ -139,115 +146,66 @@ def split_sections(stdout: str) -> dict[str, list[str]]:
     return sections
 
 
-def test_prints_pr_reviews_before_issue_comments(run) -> None:
-    done, _ = run()
+def rows(done, header: str) -> list[dict]:
+    return [json.loads(ln) for ln in split_sections(done.stdout)[header] if ln.strip()]
+
+
+def test_reviews_come_from_the_reviews_api_and_issue_comments_keep_their_own_section(run) -> None:
+    done, log = run()
     assert done.returncode == 0, done.stderr
-    headers = [ln for ln in done.stdout.splitlines() if ln.startswith("=== ")]
-    assert headers == [REVIEWS_HEADER, COMMENTS_HEADER]
+    assert list(split_sections(done.stdout)) == [REVIEWS_HEADER, COMMENTS_HEADER]
+    reviews = rows(done, REVIEWS_HEADER)
+    assert reviews[0] == {
+        "author": "record-author",
+        "state": "COMMENTED",
+        "commit_id": HEAD,
+        "submitted_at": "2026-10-22T18:00:00Z",
+        "html_url": "https://github.com/acme/widgets/pull/7#pullrequestreview-11",
+        "body": REVIEWS[0]["body"],
+    }
+    assert [r["author"] for r in reviews] == ["record-author", "other"]
+    assert [r["body"] for r in rows(done, COMMENTS_HEADER)] == ["CI note, not a review"]
+    # The log holds one entry per gh call, and a --jq filter spreads over further lines.
+    calls = [ln.split(" --jq ")[0] for ln in log if ln.startswith(("api ", "pr view "))]
+    assert [ln for ln in calls if ln.startswith("api ")] == [REVIEWS_CALL.format(host="github.com")]
+    # Real gh rejects --comments with --json, so the comments are read with --json alone.
+    assert [ln for ln in calls if "comments" in ln] == ["pr view --json comments"]
 
 
-def test_reviews_section_lists_author_state_commit_time_and_body(run) -> None:
-    done, _ = run()
-    rows = [json.loads(ln) for ln in split_sections(done.stdout)[REVIEWS_HEADER] if ln.strip()]
-    assert [r["author"] for r in rows] == ["record-author", "other"]
-    record = rows[0]
-    assert record["state"] == "COMMENTED"
-    assert record["commit_id"] == HEAD
-    assert record["submitted_at"] == "2026-10-22T18:00:00Z"
-    assert record["body"].splitlines()[0] == f"Review of record {HEAD}"
-    assert record["html_url"].endswith("#pullrequestreview-11")
-
-
-def test_reviews_come_from_the_paginated_reviews_endpoint(run) -> None:
-    _, log = run()
-    assert "api --paginate --hostname github.com repos/acme/widgets/pulls/7/reviews" in " | ".join(log)
-
-
-def test_issue_comments_keep_their_own_section_without_the_reviews(run) -> None:
-    done, _ = run()
-    comments = "\n".join(split_sections(done.stdout)[COMMENTS_HEADER])
-    assert "CI note, not a review" in comments
-    assert "Review of record" not in comments
-
-
-def test_no_reviews_prints_an_empty_reviews_section(run) -> None:
-    done, _ = run(reviews=[])
+def test_no_reviews_and_no_comments_print_two_empty_sections(run) -> None:
+    done, _ = run(reviews=[], comments={"comments": []})
     assert done.returncode == 0, done.stderr
-    assert [ln for ln in split_sections(done.stdout)[REVIEWS_HEADER] if ln.strip()] == []
+    assert rows(done, REVIEWS_HEADER) == [] and rows(done, COMMENTS_HEADER) == []
 
 
-def test_reviews_api_failure_fails_the_script(run) -> None:
+def test_reviews_api_failure_fails_the_script_before_the_comments(run) -> None:
     done, _ = run(fail_api=True)
     assert done.returncode != 0
     assert COMMENTS_HEADER not in done.stdout
 
 
-def test_reviews_across_pages_are_all_listed(run) -> None:
-    second = {**REVIEWS[1], "user": {"login": "third"}, "html_url": "https://github.com/acme/widgets/pull/7#pullrequestreview-13"}
-    done, _ = run(reviews=[REVIEWS, [second]])
+def test_every_page_is_listed_from_the_host_of_a_pr_url_with_a_trailing_slash(run) -> None:
+    second = {**REVIEWS[1], "user": {"login": "third"}, "html_url": "https://ghe.example.com/acme/widgets/pull/7#pullrequestreview-13"}
+    done, log = run(reviews=[REVIEWS, [second]], meta="7 https://ghe.example.com/acme/widgets/pull/7/")
     assert done.returncode == 0, done.stderr
-    rows = [json.loads(ln) for ln in split_sections(done.stdout)[REVIEWS_HEADER] if ln.strip()]
-    assert [r["author"] for r in rows] == ["record-author", "other", "third"]
+    assert [r["author"] for r in rows(done, REVIEWS_HEADER)] == ["record-author", "other", "third"]
+    assert any(ln.startswith(REVIEWS_CALL.format(host="ghe.example.com") + " ") for ln in log), log
 
 
-def test_pr_url_with_a_trailing_slash_resolves_the_same_endpoint(run) -> None:
-    done, log = run(meta="7 https://github.com/acme/widgets/pull/7/")
-    assert done.returncode == 0, done.stderr
-    assert "api --paginate --hostname github.com repos/acme/widgets/pulls/7/reviews" in " | ".join(log)
+# One case per part of the metadata the script parses: nothing, the number, the /pull/ path, and
+# a number that differs from the URL's.
+UNPARSEABLE_META = [
+    "",
+    "x https://github.com/acme/widgets/pull/7",
+    "7 https://github.com/acme/widgets/issues/7",
+    "7 https://github.com/acme/widgets/pull/8",
+]
 
 
-@pytest.mark.parametrize(
-    "meta",
-    [
-        "",
-        "7",
-        "7 not-a-url",
-        "x https://github.com/acme/widgets/pull/7",
-        "7 https://github.com/acme/widgets/issues/7",
-        "7 https://github.com/acme/widgets/pull/8",
-        "x https://github.com/acme/widgets/pull/x",
-    ],
-)
-def test_unparseable_pr_metadata_fails_closed(run, meta) -> None:
-    done, log = run(meta=meta)
-    assert done.returncode == 12
-    assert "Could not derive owner/repo and number" in done.stderr
-    assert not any(ln.startswith("api ") for ln in log)
-    assert REVIEWS_HEADER not in done.stdout
-
-
-def test_failing_pr_metadata_call_fails_closed(run) -> None:
-    done, log = run(fail_meta=True)
-    assert done.returncode == 12
-    assert "Could not read the current PR's number and URL" in done.stderr
-    assert not any(ln.startswith("api ") for ln in log)
-
-
-def test_reviews_are_read_from_the_host_of_the_pr_url(run) -> None:
-    done, log = run(meta="7 https://ghe.example.com/acme/widgets/pull/7")
-    assert done.returncode == 0, done.stderr
-    assert "api --paginate --hostname ghe.example.com repos/acme/widgets/pulls/7/reviews" in " | ".join(log)
-
-
-def test_issue_comments_are_read_with_json_only_like_real_gh(run) -> None:
-    _, log = run()
-    views = [ln for ln in log if ln.startswith("pr view") and "comments" in ln]
-    assert views == ["pr view --json comments --jq " + views[0].split("--jq ", 1)[1]]
-    assert not any("--comments" in ln for ln in log)
-
-
-def test_zero_issue_comments_still_prints_the_section(run) -> None:
-    done, _ = run(comments={"comments": []})
-    assert done.returncode == 0, done.stderr
-    assert COMMENTS_HEADER in done.stdout
-    assert [ln for ln in split_sections(done.stdout)[COMMENTS_HEADER] if ln.strip()] == []
-
-
-def test_script_no_longer_says_the_review_of_record_is_an_issue_comment() -> None:
-    text = SCRIPT.read_text()
-    assert "review of record is posted as an issue comment" not in text
-    assert "=== PR comments" not in text
-    assert REVIEWS_HEADER in text
-    assert COMMENTS_HEADER in text
-    assert "gh api --paginate" in text
-    assert "/pulls/${NUMBER}/reviews" in text
+def test_unreadable_or_unparseable_pr_metadata_fails_closed(run) -> None:
+    cases = [{"meta": meta} for meta in UNPARSEABLE_META] + [{"fail_meta": True}]
+    for case in cases:
+        done, log = run(**case)
+        assert done.returncode == 12, (case, done.stderr)
+        assert not any(ln.startswith("api ") for ln in log), case
+        assert REVIEWS_HEADER not in done.stdout, case

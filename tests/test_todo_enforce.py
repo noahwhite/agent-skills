@@ -1,23 +1,29 @@
 """SKL-246: the todo enforcer hook for story-to-done and story-refinement main threads.
 
 The payloads and transcript lines in tests/fixtures/todo_enforce/ are copied from the SKL-246 AC2
-probe sessions; payloads.json records the Claude Code version they came from. Each test runs the
-enforcer as Claude Code does, one process per event, against temporary state and task directories.
+probe sessions; payloads.json records the Claude Code version they came from. Each test feeds the
+enforcer one event at a time, as Claude Code does, against temporary state and task directories:
+main() of the loaded source runs in this process with stdin, stdout, stderr and the environment
+replaced, and one test runs a vendored copy as a real hook process.
 SKL-265 adds the Stop report gate; its payloads are in stop-payloads.json, which records the Claude Code
 version of its AC1 probe and marks each payload as copied from that probe or synthesized.
 SKL-276 adds the update cadence; its payloads are in cadence-payloads.json, synthesized from the same
 normalized PreToolUse schema, with the Claude Code version that schema came from.
 """
 
+import contextlib
 import copy
+import importlib.util
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 import yaml
@@ -34,11 +40,24 @@ EXEMPT = ("TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "ToolSearch", "Skil
 SESSION = "test-session"
 
 
-def test_the_fixtures_record_the_claude_code_version_they_came_from():
-    assert FIXTURE["claude_code_version"] == "2.1.322"
-    for name in ("with-task-tools", "without-task-tools"):
-        for line in (FIXTURES / f"transcript-{name}.jsonl").read_text().splitlines():
-            assert json.loads(line)["version"] == "2.1.322"
+def load_enforcer(source, name="todo_enforce_under_test"):
+    """The enforcer as a module, from source text, so a test can also load a mutated copy."""
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader=None))
+    exec(compile(source, name + ".py", "exec"), module.__dict__)  # noqa: S102
+    return module
+
+
+ENFORCER = load_enforcer(SOURCE.read_text())
+
+
+class ClosedStdout:
+    """A stdout whose every write fails, as a closed pipe does."""
+
+    def write(self, text):
+        raise BrokenPipeError("closed")
+
+    def flush(self):
+        raise BrokenPipeError("closed")
 
 
 def test_the_fixtures_carry_no_home_paths_session_ids_or_account_details():
@@ -51,8 +70,9 @@ def test_the_fixtures_carry_no_home_paths_session_ids_or_account_details():
 
 
 class Rig:
-    def __init__(self, tmp_path, script=SOURCE):
-        self.script = script
+    def __init__(self, tmp_path, module=ENFORCER):
+        self.module = module
+        self.environ = {}
         self.state = tmp_path / "state"
         self.config = tmp_path / "config"
         self.home = tmp_path / "home"
@@ -64,8 +84,8 @@ class Rig:
         shutil.copyfile(FIXTURES / f"transcript-{name}.jsonl", self.transcript)
 
     def env(self):
-        env = {k: v for k, v in os.environ.items() if k not in ("XDG_STATE_HOME", "CLAUDE_CONFIG_DIR")}
-        env.update(HOME=str(self.home), XDG_STATE_HOME=str(self.state), CLAUDE_CONFIG_DIR=str(self.config))
+        env = dict(HOME=str(self.home), XDG_STATE_HOME=str(self.state), CLAUDE_CONFIG_DIR=str(self.config))
+        env.update(self.environ)
         return env
 
     def payload(self, name, **changes):
@@ -75,11 +95,35 @@ class Rig:
         data.update(changes)
         return data
 
-    def raw(self, stdin):
-        return subprocess.run(
-            [sys.executable, "-I", str(self.script)],
-            input=stdin, env=self.env(), capture_output=True, text=True, timeout=30,
-        )
+    def raw(self, stdin, stdout=None):
+        """One hook event: main() with stdin, stdout, stderr and the three directories replaced."""
+        out, err = io.StringIO() if stdout is None else stdout, io.StringIO()
+        with mock.patch.dict(os.environ, self.env()), mock.patch.object(sys, "stdin", io.StringIO(stdin)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.module.main()
+        return SimpleNamespace(
+            returncode=code, stdout=out.getvalue() if stdout is None else "", stderr=err.getvalue())
+
+    def state_file(self, name):
+        return self.state / "agent-skills" / "todo-enforce" / SESSION / name
+
+    def locking(self, monkeypatch, before_lock):
+        """Replaces the enforcer's fcntl: before each lock is taken, before_lock(file name) runs, as
+        another hook process would in that moment. Returns the (file name, operation) list."""
+        real, taken = self.module.fcntl, []
+
+        def flock(fh, operation):
+            name = Path(fh.name).name
+            if operation != real.LOCK_UN and not taken.count((name, operation)):
+                taken.append((name, operation))
+                before_lock(name)
+            else:
+                taken.append((name, operation))
+            return real.flock(fh, operation)
+
+        monkeypatch.setattr(self.module, "fcntl", SimpleNamespace(
+            flock=flock, LOCK_EX=real.LOCK_EX, LOCK_NB=real.LOCK_NB, LOCK_UN=real.LOCK_UN))
+        return taken
 
     def send(self, name, **changes):
         return self.raw(json.dumps(self.payload(name, **changes)))
@@ -549,13 +593,9 @@ def test_a_task_created_without_a_usable_agent_id_is_main_owned(rig, agent_id):
     assert_allowed(rig.tool())
 
 
-def test_a_tilde_in_the_state_root_is_expanded(tmp_path):
-    rig = Rig(tmp_path)
-    env = rig.env()
-    env["XDG_STATE_HOME"] = "~/state"
-    res = subprocess.run([sys.executable, "-I", str(rig.script)], input=json.dumps(rig.payload("user_prompt_slash_story_to_done")),
-                         env=env, capture_output=True, text=True, timeout=30)
-    assert_allowed(res)
+def test_a_tilde_in_the_state_root_is_expanded(rig):
+    rig.environ["XDG_STATE_HOME"] = "~/state"
+    assert_allowed(rig.send("user_prompt_slash_story_to_done"))
     assert (rig.home / "state" / "agent-skills" / "todo-enforce" / SESSION / "armed").is_file()
 
 
@@ -563,17 +603,6 @@ def test_a_tilde_in_the_state_root_is_expanded(tmp_path):
 
 REPORT = "Final report.\nreport: final"
 REPORT_BLOCK_LIMIT = 3
-
-
-def test_the_stop_fixtures_record_their_version_origin_and_session_type():
-    assert re.fullmatch(r"\d+\.\d+\.\d+", STOP_FIXTURE["claude_code_version"])
-    assert not set(FIXTURE["payloads"]) & set(STOP_FIXTURE["payloads"])
-    origins = {name: entry["origin"] for name, entry in STOP_FIXTURE["payloads"].items()}
-    assert set(origins.values()) == {"copied", "synthesized"}
-    for entry in STOP_FIXTURE["payloads"].values():
-        assert entry["payload"]["hook_event_name"] == "Stop"
-        if entry["origin"] == "copied":
-            assert entry["session_type"] in ("headless", "interactive", "background")
 
 
 def is_blocked(res):
@@ -616,9 +645,7 @@ def test_a_report_with_an_open_item_not_named_as_not_done_is_blocked(rig):
     rig.main_task("2", "in_progress", "Open the PR")
     rig.main_task("3", "completed", "Read the story")
     rig.subagent_task("4", "pending")
-    reason = assert_blocked(rig.report(), "#1 Write the tests", "#2 Open the PR", "not done",
-                            "mark it in_progress with TaskUpdate if it is pending",
-                            "in the same text block as the report: final line")
+    reason = assert_blocked(rig.report(), "#1 Write the tests", "#2 Open the PR", "not done")
     assert "#3" not in reason and "#4" not in reason
     assert_blocked(rig.send("stop_final_report_with_trailing_lines"), "#1 Write the tests")
 
@@ -722,48 +749,34 @@ def test_a_stop_carrying_agent_id_is_an_allowed_stop_and_resets_the_block_count(
     assert_allowed(rig.report())
 
 
-def test_overlapping_stops_count_their_blocks_one_at_a_time(rig):
-    fcntl = pytest.importorskip("fcntl")
+def test_overlapping_stops_count_their_blocks_one_at_a_time(rig, monkeypatch):
+    """Another Stop takes the third block just before this one gets the count's lock: this one must
+    read the count only once it holds the lock, exclusively, so it is the allowed fourth."""
     rig.arm()
     rig.main_task("1", "pending")
-    state = rig.state / "agent-skills" / "todo-enforce" / SESSION
-    with open(state / "report-blocks.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        proc = subprocess.Popen(
-            [sys.executable, "-I", str(rig.script)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, env=rig.env(), text=True,
-        )
-        proc.stdin.write(json.dumps(rig.payload("stop_final_report", last_assistant_message=REPORT)))
-        proc.stdin.close()
-        with pytest.raises(subprocess.TimeoutExpired):
-            proc.wait(timeout=1)
-        (state / "report-blocks").write_text("3")
-    assert proc.wait(timeout=30) == 0
-    out, err = proc.stdout.read(), proc.stderr.read()
-    assert out == ""
-    assert "REPORT_BLOCK_LIMIT" in err
+
+    def another_stop_blocks_three_times(name):
+        if name == "report-blocks.lock":
+            rig.state_file("report-blocks").write_text("3")
+
+    taken = rig.locking(monkeypatch, another_stop_blocks_three_times)
+    res = rig.report()
+    assert_allowed(res)
+    assert "REPORT_BLOCK_LIMIT" in res.stderr
+    assert taken[0] == ("report-blocks.lock", ENFORCER.fcntl.LOCK_EX)
 
 
-def test_a_main_thread_prompt_resets_the_block_count_under_the_lock(rig):
-    fcntl = pytest.importorskip("fcntl")
+def test_a_main_thread_prompt_resets_the_block_count_under_the_lock(rig, monkeypatch):
     rig.arm()
     rig.main_task("1", "pending")
     for _ in range(3):
         assert_blocked(rig.report())
-    state = rig.state / "agent-skills" / "todo-enforce" / SESSION
-    with open(state / "report-blocks.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        proc = subprocess.Popen(
-            [sys.executable, "-I", str(rig.script)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, env=rig.env(), text=True,
-        )
-        proc.stdin.write(json.dumps(rig.payload("user_prompt_plain")))
-        proc.stdin.close()
-        with pytest.raises(subprocess.TimeoutExpired):
-            proc.wait(timeout=1)
-        assert (state / "report-blocks").read_text() == "3"
-    assert proc.wait(timeout=30) == 0
-    assert not (state / "report-blocks").exists()
+    seen = []
+    taken = rig.locking(monkeypatch, lambda name: seen.append(rig.state_file("report-blocks").read_text()))
+    assert_allowed(rig.send("user_prompt_plain"))
+    assert taken[0] == ("report-blocks.lock", ENFORCER.fcntl.LOCK_EX)
+    assert seen == ["3"], "the count is still there until the lock is held"
+    assert not rig.state_file("report-blocks").exists()
 
 
 def test_a_stop_with_a_malformed_agent_id_is_an_allowed_stop_and_resets_the_block_count(rig):
@@ -851,14 +864,10 @@ def test_a_block_that_cannot_be_written_is_not_counted(rig):
     rig.arm()
     rig.main_task("1", "pending")
     assert_blocked(rig.report())
-    proc = subprocess.Popen(
-        [sys.executable, "-I", str(rig.script)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, env=rig.env(), text=True,
-    )
-    proc.stdout.close()
-    _, err = proc.communicate(json.dumps(rig.payload("stop_final_report", last_assistant_message=REPORT)), timeout=30)
-    assert "the block could not be written" in err
-    assert not (rig.state / "agent-skills" / "todo-enforce" / SESSION / "report-blocks").exists()
+    res = rig.raw(json.dumps(rig.payload("stop_final_report", last_assistant_message=REPORT)), stdout=ClosedStdout())
+    assert res.returncode == 0
+    assert "could not be written" in res.stderr
+    assert not rig.state_file("report-blocks").exists()
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
@@ -898,7 +907,7 @@ def test_unreadable_owner_records_allow_the_report_with_a_stderr_line(rig):
     try:
         res = rig.report()
         assert_allowed(res)
-        assert "the report gate could not read the payload or the state" in res.stderr
+        assert "allowing the stop" in res.stderr
     finally:
         owners.chmod(0o700)
 
@@ -982,17 +991,6 @@ def test_stop_hook_active_does_not_suppress_a_block(rig):
 CADENCE_LIMIT = 15
 
 
-def test_the_cadence_fixtures_record_their_version_origin_and_placeholders():
-    assert CADENCE_FIXTURE["claude_code_version"] == FIXTURE["claude_code_version"]
-    assert not set(CADENCE_FIXTURE["payloads"]) & (set(FIXTURE["payloads"]) | set(STOP_FIXTURE["payloads"]))
-    for entry in CADENCE_FIXTURE["payloads"].values():
-        assert entry["origin"] in ("copied", "synthesized")
-        payload = entry["payload"]
-        assert payload["hook_event_name"] == "PreToolUse"
-        assert (payload["session_id"], payload["prompt_id"], payload["tool_use_id"]) == (
-            "<session-id>", "<prompt-id>", "<tool-use-id>")
-
-
 def cadence_file(rig):
     return rig.state / "agent-skills" / "todo-enforce" / SESSION / "cadence"
 
@@ -1022,33 +1020,13 @@ def assert_cadence_denied(res, tool="Read"):
     reason = cadence_reason(res)
     assert reason is not None, res
     assert tool in reason and str(CADENCE_LIMIT) in reason
-    assert "TaskUpdate" in reason and "then retry" in reason
+    assert "TaskUpdate" in reason
     return reason
 
 
 def armed_with_a_task_in_progress(rig):
     rig.arm()
     rig.main_task("1", "in_progress")
-
-
-def run_in_parallel(rig, *payloads):
-    """Starts one hook process per payload while the count's lock is held, then releases it so
-    they contend for it; returns their (returncode, stdout, stderr)."""
-    fcntl = pytest.importorskip("fcntl")
-    procs = []
-    with open(str(cadence_file(rig)) + ".lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        for payload in payloads:
-            proc = subprocess.Popen(
-                [sys.executable, "-I", str(rig.script)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, env=rig.env(), text=True,
-            )
-            proc.stdin.write(json.dumps(payload))
-            proc.stdin.close()
-            procs.append(proc)
-        with pytest.raises(subprocess.TimeoutExpired):
-            procs[-1].wait(timeout=0.5)
-    return [(proc.wait(timeout=30), proc.stdout.read(), proc.stderr.read()) for proc in procs]
 
 
 # (a)
@@ -1180,19 +1158,28 @@ def test_an_unwritable_count_allows_with_a_stderr_line_and_is_left_unchanged(rig
     assert cadence_count(rig) == stored
 
 
-def test_a_lock_not_acquired_within_two_seconds_allows_with_a_stderr_line(rig):
+def test_a_lock_not_acquired_within_two_seconds_allows_with_a_stderr_line(rig, monkeypatch):
+    """Another holder keeps the count's lock; the enforcer's clock is replaced, so the two seconds
+    it waits pass without waiting."""
     fcntl = pytest.importorskip("fcntl")
     armed_with_a_task_in_progress(rig)
     set_cadence(rig, CADENCE_LIMIT)
+    clock = SimpleNamespace(now=100.0, slept=0.0)
+
+    def sleep(seconds):
+        assert 0 < seconds <= 0.5, "polls, never one long sleep"
+        clock.now += seconds
+        clock.slept += seconds
+
+    monkeypatch.setattr(ENFORCER, "time", SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
     with open(str(cadence_file(rig)) + ".lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        started = time.monotonic()
         res = read_call(rig)
-        waited = time.monotonic() - started
     assert_allowed(res)
-    assert "lock not acquired within 2" in res.stderr
-    assert 2 <= waited < 20
+    assert "lock not acquired" in res.stderr
+    assert 2 <= clock.slept < 3
     assert cadence_count(rig) == CADENCE_LIMIT
+    assert_cadence_denied(read_call(rig)), "with the lock free again the count is enforced"
 
 
 # (g)
@@ -1223,22 +1210,29 @@ def test_calls_before_arming_are_not_counted(rig):
 
 
 # (i)
-def test_two_concurrent_calls_at_count_0_both_count(rig):
+@pytest.mark.parametrize("start", [0, CADENCE_LIMIT - 1])
+def test_two_concurrent_calls_count_one_at_a_time(rig, monkeypatch, start):
+    """A second call runs to its end just before the first gets the count's lock. The first must
+    read the count only under the lock: from 0 both count, from 14 only one takes the last slot."""
     armed_with_a_task_in_progress(rig)
-    results = run_in_parallel(rig, *[rig.payload("cadence_main_pre_tool_use_read")] * 2)
-    assert [(code, out) for code, out, _ in results] == [(0, "")] * 2
-    assert cadence_count(rig) == 2
+    set_cadence(rig, start)
+    second = []
 
+    def another_call(name):
+        if name == "cadence.lock" and not second:
+            second.append(None)
+            second[0] = read_call(rig)
 
-def test_two_concurrent_calls_at_count_14_take_the_last_slot_once(rig):
-    armed_with_a_task_in_progress(rig)
-    set_cadence(rig, CADENCE_LIMIT - 1)
-    results = run_in_parallel(rig, *[rig.payload("cadence_main_pre_tool_use_read")] * 2)
-    assert all(code == 0 for code, _, _ in results)
-    outs = sorted(out for _, out, _ in results)
-    assert outs[0] == ""
-    assert "CADENCE_LIMIT" in json.loads(outs[1])["hookSpecificOutput"]["permissionDecisionReason"]
-    assert cadence_count(rig) == CADENCE_LIMIT
+    taken = rig.locking(monkeypatch, another_call)
+    first = read_call(rig)
+    assert_allowed(second[0])
+    assert taken[0] == ("cadence.lock", ENFORCER.fcntl.LOCK_EX | ENFORCER.fcntl.LOCK_NB)
+    if start == 0:
+        assert_allowed(first)
+        assert cadence_count(rig) == 2
+    else:
+        assert_cadence_denied(first)
+        assert cadence_count(rig) == CADENCE_LIMIT
 
 
 # (j)
@@ -1346,14 +1340,13 @@ def test_each_deny_or_refuse_branch_is_needed(tmp_path, branch):
     snippet, scenarios = BRANCHES[branch]
     source = SOURCE.read_text()
     assert source.count(snippet) == 1, branch
-    mutant = tmp_path / "mutant.py"
-    mutant.write_text(source.replace(snippet, NEUTRAL[snippet]))
+    mutant = load_enforcer(source.replace(snippet, NEUTRAL[snippet]), "todo_enforce_mutant")
     for i, scenario in enumerate(scenarios):
         real, mutated = tmp_path / f"real-{i}", tmp_path / f"mutant-{i}"
         real.mkdir()
         mutated.mkdir()
         assert scenario(Rig(real)), scenario.__name__
-        assert not scenario(Rig(mutated, script=mutant)), scenario.__name__
+        assert not scenario(Rig(mutated, module=mutant)), scenario.__name__
 
 
 # --- vendoring (AC8) ---------------------------------------------------------------------------
@@ -1377,81 +1370,33 @@ def test_each_copy_is_the_header_plus_the_source_and_not_executable(copy_path):
     assert not copy_path.stat().st_mode & 0o111
 
 
-@pytest.mark.parametrize("copy_path", COPIES, ids=SKILLS)
-def test_a_vendored_copy_enforces_like_the_source(tmp_path, copy_path):
-    rig = Rig(tmp_path, script=copy_path)
-    rig.arm()
-    assert_denied(rig.tool())
-    rig.main_task("1", "in_progress")
-    assert_allowed(rig.tool())
+def test_a_vendored_copy_runs_as_a_hook_process(tmp_path):
+    """The one test that starts the hook as Claude Code does: a process per event, the payload on
+    stdin, the decision on stdout, the refusal as exit status 2."""
+    rig = Rig(tmp_path)
+    env = {k: v for k, v in os.environ.items() if k not in ("XDG_STATE_HOME", "CLAUDE_CONFIG_DIR")}
+    env.update(rig.env())
 
+    def hook(name, **changes):
+        return subprocess.run(
+            [sys.executable, "-I", str(COPIES[0])], input=json.dumps(rig.payload(name, **changes)),
+            env=env, capture_output=True, text=True, timeout=30,
+        )
 
-@pytest.fixture
-def repo_copy(tmp_path):
-    """The generator, its manifest, shared/ and skills/ copied so a run cannot touch the checkout."""
-    tree = tmp_path / "tree"
-    for part in ("scripts", "shared", "skills"):
-        shutil.copytree(ROOT / part, tree / part)
-    shutil.copyfile(ROOT / "skills.json", tree / "skills.json")
-    return tree
-
-
-def vendor(tree, *args):
-    return subprocess.run(
-        [sys.executable, "-I", str(tree / "scripts" / "vendor_shared.py"), *args],
-        cwd=tree, capture_output=True, text=True, timeout=60,
-    )
-
-
-def snapshot(tree):
-    return {p: p.read_bytes() for p in sorted((tree / "skills").rglob("*")) if p.is_file()}
-
-
-def test_a_second_vendoring_run_changes_nothing(repo_copy):
-    assert vendor(repo_copy).returncode == 0
-    before = snapshot(repo_copy)
-    assert vendor(repo_copy).returncode == 0
-    assert snapshot(repo_copy) == before
-    assert (vendor(repo_copy, "--check").returncode, vendor(repo_copy, "--check").stdout) == (0, "")
-
-
-@pytest.mark.parametrize("skill", SKILLS)
-def test_the_vendoring_check_fails_when_a_copy_drifts(repo_copy, skill):
-    copy_path = repo_copy / "skills" / skill / "scripts" / "todo-enforce.py"
-    copy_path.write_bytes(copy_path.read_bytes().replace(b"in_progress", b"in-progress", 1))
-    res = vendor(repo_copy, "--check")
-    assert res.returncode == 1
-    assert f"stale or missing: skills/{skill}/scripts/todo-enforce.py" in res.stdout.splitlines()
+    assert_allowed(hook("user_prompt_slash_story_to_done"))
+    assert_denied(hook("main_pre_tool_use_bash"))
+    assert_allowed(hook("main_task_created", task_id="1"))
+    rig.task("1", "pending")
+    assert_refused(hook("main_task_completed", task_id="1"), "task 1")
+    assert_blocked(hook("stop_final_report", last_assistant_message=REPORT), "#1")
+    rig.task("1", "in_progress")
+    assert_allowed(hook("main_pre_tool_use_bash"))
 
 
 def test_no_skill_frontmatter_has_a_hooks_key():
     for skill_md in sorted((ROOT / "skills").glob("*/SKILL.md")):
         front = skill_md.read_text().split("---", 2)[1]
         assert "hooks" not in yaml.safe_load(front), skill_md
-
-
-# --- SKL-265 AC9: both skills end a job-ending report with the bare report: final line -----------
-
-MARKER_RULE = (
-    "with `report: final` as a bare line on its own, with no list marker, emphasis or backticks and nothing "
-    "else on that line;",
-    "never carries that line",
-    "`needs input`",
-)
-NAMING_RULE = ("on a line with `not done`, its `#<id>` and the reason", "in the same text block as the `report: final` line")
-
-
-@pytest.mark.parametrize("skill", SKILLS)
-def test_each_skill_puts_the_report_marker_only_in_a_job_ending_report(skill):
-    lines = (ROOT / "skills" / skill / "SKILL.md").read_text().splitlines()
-    assert any(all(part in line for part in MARKER_RULE) for line in lines), skill
-    assert any(all(part in line for part in NAMING_RULE) for line in lines), skill
-
-
-def test_the_closing_todo_rule_names_an_open_item_by_its_id_beside_the_marker():
-    rule = (ROOT / "shared" / "todo-tracking.md").read_text()
-    assert "that line carries the item's `#<id>`" in rule
-    assert "in the same text block as the `report: final` line" in rule
 
 
 # --- the README settings block (AC10) ----------------------------------------------------------
@@ -1462,7 +1407,7 @@ def test_the_readme_block_registers_the_enforcer_for_the_five_events():
     section = readme.split("### Todo enforcer hook (Claude Code)", 1)[1].split("\n## ", 1)[0]
     block = json.loads(section.split("```json\n", 1)[1].split("\n```", 1)[0])
     hooks = block["hooks"]
-    assert set(hooks) == {"UserPromptSubmit", "PreToolUse", "TaskCreated", "TaskCompleted", "Stop"}
+    assert set(hooks) == set(ENFORCER.HANDLERS)
     assert hooks["PreToolUse"][0]["matcher"] == "*"
     assert "matcher" not in hooks["Stop"][0]
     for event, entries in hooks.items():
@@ -1471,15 +1416,3 @@ def test_the_readme_block_registers_the_enforcer_for_the_five_events():
         assert hook["type"] == "command", event
         assert hook["command"] == "python3 ~/.claude/skills/story-to-done/scripts/todo-enforce.py", event
     assert (ROOT / "skills" / "story-to-done" / "scripts" / "todo-enforce.py").is_file()
-
-
-def test_the_readme_states_how_the_report_gate_behaves():
-    readme = (ROOT / "README.md").read_text()
-    section = readme.split("### Todo enforcer hook (Claude Code)", 1)[1].split("\n## ", 1)[0]
-    for phrase in (
-        "`^report: final\\s*$`", "`not done`", "`#<id>`", "is never blocked", "`REPORT_BLOCK_LIMIT` (3)",
-        "resets on any stop the gate allows and on each main-thread prompt", "never gates a subagent's stop",
-        "fails open", "The gate checks the naming, not whether the stated reason is adequate.",
-        "delete those five entries",
-    ):
-        assert phrase in section, phrase

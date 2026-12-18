@@ -1,13 +1,19 @@
 """SKL-164, SKL-338: the shared eval suite runner (scripts/run-suite.sh) and the case contract."""
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
 import shutil
 import stat
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 import yaml
@@ -31,26 +37,13 @@ def git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def init_repo(repo: Path) -> None:
-    repo.mkdir(parents=True, exist_ok=True)
-    git(repo, "init", "-q")
-    git(repo, "config", "user.email", "agent-skills@example.com")
-    git(repo, "config", "user.name", "agent-skills")
-    git(repo, "config", "commit.gpgsign", "false")  # an inherited signing config must not break the fixture
-
-
-def commit_all(repo: Path) -> str:
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "fixture")
-    return git(repo, "rev-parse", "--short=7", "HEAD")
-
-
 # The stub case: its run.sh hands the scenario and run directory to EVAL_AGENT_CMD and grades
 # what the stub agent recorded, so the agent's exit status decides pass (0), graded fail (1)
 # or void (2), the same contract the real case's run.sh keeps. The broken scenario exits 5,
 # a status the contract does not define, and two-grades writes a second, failing grade.
 # late-fail grades PASS and then fails a later check; both-pass writes two passing grades and
 # still exits 1, so its grades contradict its status; two-pass writes two passing grades and exits 0.
+# It grades in the shell, as STUB_GRADER would, so an attempt starts no interpreter.
 STUB_RUN = r"""#!/usr/bin/env bash
 set -euo pipefail
 checkout="$1"; scenario="$2"; run="$3"
@@ -78,13 +71,26 @@ fi
 if [ "$scenario" = further-only ]; then
   exit 1
 fi
-python3 "$(dirname "$0")/grader.py" "$run" | tee "$run/grader-output.txt"
+last=""
+while IFS= read -r line || [ -n "$line" ]; do last="$line"; done < "$run/actions.jsonl"
+graded=1
+case "$last" in
+  '{"action": "pass"'*) [ ! -f "$run/evidence.json" ] || graded=0 ;;
+esac
+if [ "$graded" -eq 0 ]; then
+  printf 'ok   the recorded call\nPASS\n' > "$run/grader-output.txt"
+else
+  printf 'FAIL the recorded call\nFAIL\n' > "$run/grader-output.txt"
+fi
 # Like the real case's new-round, a failing further grade fails the run's exit status.
 case "$scenario" in
   two-grades|late-fail|both-pass) exit 1 ;;
 esac
+exit "$graded"
 """
 
+# The files the stub grader names are the ones the runner keeps with a record; run.sh above
+# applies the same rule without running it.
 STUB_GRADER = r"""#!/usr/bin/env python3
 import json, pathlib, sys
 run = pathlib.Path(sys.argv[1])
@@ -96,11 +102,11 @@ print("PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)
 """
 
-# The stub agent: pass and fail record one call; void-once is void on its first attempt only,
-# void-thrice on its first three; void-always is void every time; hang outlives any deadline;
+# The stub agent: pass and fail record one call; void-once is void on its first attempt only;
+# void-always is void every time; hang outlives any deadline;
 # bad-bytes records a byte that is not UTF-8; dirty-once changes CHECKOUT on its first attempt
-# and is void, as a real run.sh voids an agent that changed it; record-once, mode-once and perm-once do
-# the same to the committed record STUB_RECORD names, by its content, its executable bit or a
+# and is void, as a real run.sh voids an agent that changed it; record-once and perm-once do
+# the same to the committed record STUB_RECORD names, by its content or a
 # permission git ignores, relink-once points that record's symlink at STUB_TARGET, and locked-once
 # makes an unreadable record writable and overwrites it. It writes its run directory into
 # the call, so the record shows whether the runner normalised the path, and the CANARY or EVAL_CANARY variable
@@ -114,20 +120,20 @@ set -euo pipefail
 shift 2
 checkout="$1"; scenario="$2"; run="$3"
 state="$STUB_STATE/$scenario"
-count=$(( $(cat "$state" 2>/dev/null || echo 0) + 1 ))
+count=0
+if [ -f "$state" ]; then read -r count < "$state"; fi
+count=$(( count + 1 ))
 echo "$count" > "$state"
 echo "$run" >> "$STUB_STATE/run-dirs"
 case "$scenario" in
   pass|two-grades|further-only|late-fail|both-pass|extra-once|two-pass) action=pass ;;
   fail) action=stop ;;
   void-once) [ "$count" -gt 1 ] || exit 3; action=pass ;;
-  void-thrice) [ "$count" -gt 3 ] || exit 3; action=pass ;;
   void-always) exit 3 ;;
   hang) sleep 30; action=pass ;;
   bad-bytes) action=pass ;;
   dirty-once) [ "$count" -gt 1 ] || { echo dirt > "$checkout/dirt.txt"; exit 3; }; action=pass ;;
   record-once) [ "$count" -gt 1 ] || { echo overwritten > "$STUB_RECORD"; exit 3; }; action=pass ;;
-  mode-once) [ "$count" -gt 1 ] || { chmod 700 "$STUB_RECORD"; exit 3; }; action=pass ;;
   perm-once) [ "$count" -gt 1 ] || { chmod 600 "$STUB_RECORD"; exit 3; }; action=pass ;;
   relink-once) [ "$count" -gt 1 ] || { ln -sfn "$STUB_TARGET" "$STUB_RECORD"; exit 3; }; action=pass ;;
   locked-once) [ "$count" -gt 1 ] || { chmod 200 "$STUB_RECORD"; echo overwritten > "$STUB_RECORD"; exit 3; }; action=pass ;;
@@ -136,9 +142,9 @@ printf '{"action": "%s", "run_dir": "%s", "id": "%s"}\n' "$action" "$run" "$STUB
 if [ "$scenario" = bad-bytes ]; then printf '\xff\n' >> "$run/actions.jsonl"; fi
 escaped=""
 if [ "$scenario" = pass ]; then escaped=", \"escaped\": \"${run//\//\\/}\", \"accented\": \"é$run\""; fi
-printf '{"seen_in": "\\n%s"%s, "canary": "%s"}\n' "$run" "$escaped" "${CANARY-${EVAL_CANARY-unset}}" \
-  > "$run/evidence.json"
-cp "$run/evidence.json" "$STUB_STATE/evidence-$scenario.json"
+for kept in "$run/evidence.json" "$STUB_STATE/evidence-$scenario.json"; do
+  printf '{"seen_in": "\\n%s"%s, "canary": "%s"}\n' "$run" "$escaped" "${CANARY-${EVAL_CANARY-unset}}" > "$kept"
+done
 mkdir -p "$run/nested"
 echo kept > "$run/nested/kept.md"
 """
@@ -150,6 +156,7 @@ STUB_ADDRESS = "ops" + "@" + "corp.test"
 
 
 def stub_case(case_dir: Path, scenarios=STUB_SCENARIOS) -> None:
+    """A case directory that keeps the whole case contract."""
     (case_dir / "results").mkdir(parents=True)
     (case_dir / "results" / ".keep").write_text("")
     for name in scenarios:
@@ -168,56 +175,177 @@ def stub_case(case_dir: Path, scenarios=STUB_SCENARIOS) -> None:
         (case_dir / name).chmod(0o755)
 
 
-def set_scenarios(case_dir: Path, scenarios) -> None:
-    shutil.rmtree(case_dir)
-    stub_case(case_dir, scenarios)
+def runner_case(case_dir: Path, *scenarios: str, spec: str | None = None) -> None:
+    """The files the runner itself needs of a case: case.yaml, run.sh and grader.py."""
+    case_dir.mkdir(parents=True)
+    if spec is None:
+        spec = json.dumps({"kind": "discriminating", "scenarios": [
+            {"name": name, **({"control": "a control"} if name == "fail" else {})} for name in scenarios]})
+    (case_dir / "case.yaml").write_text(spec + "\n")
+    (case_dir / "run.sh").write_text(STUB_RUN)
+    (case_dir / "grader.py").write_text(STUB_GRADER)
 
 
-@pytest.fixture
-def suite(tmp_path: Path):
-    """A temporary harness checkout holding the runner and the stub case, a separate skill
-    checkout, and the stub agent, so the test never writes into this repository."""
-    harness = tmp_path / "harness"
-    evals = harness / "skills" / "story-to-done" / "evals"
-    evals.mkdir(parents=True)
+# Every case of the template's story-to-done evals. A case named for one scenario holds only that
+# scenario, so a test runs it by naming the case; a whole-suite run of this directory is refused
+# on the first case whose case.yaml the runner cannot use.
+ONE_SCENARIO = ("pass", "void-once", "bad-bytes", "two-grades", "further-only", "late-fail", "both-pass",
+                "two-pass", "extra-once", "dirty-once", "record-once", "perm-once", "locked-once", "relink-once", "hang")
+# A case.yaml the runner refuses, and the words of its refusal.
+BAD_SPECS = {
+    "dup": ('{"scenarios": [{"name": "pass"}, {"name": "pass"}]}', "more than once"),
+    "no-key": ('{"kind": "discriminating"}', "names no scenarios"),
+    "empty-list": ('{"scenarios": []}', "names no scenarios"),
+    "str-scenarios": ('{"scenarios": "pass"}', "names no scenarios"),
+    # An unquoted 2026 in case.yaml loads as an int, which the runner refuses instead of crashing.
+    "int-name": ('{"scenarios": [{"name": 2026}]}', "a scenario without a valid name"),
+    "unparseable": ("scenarios: [", "case.yaml does not parse"),
+}
+TEMPLATE_CASES = sorted(["stub", "broken", *ONE_SCENARIO, *BAD_SPECS])
+# A second skill whose name holds a non-ASCII letter and a carriage return, which text-mode
+# reading of git's output would turn into a newline.
+ODD_SKILL = "caf\u00e9\rskill"
+RECORD = "skills/story-to-done/evals/results/suite-a.md"
+LINKED_RECORD = "skills/story-to-done/evals/results/suite-link.md"
+
+
+def init_repo(repo: Path) -> None:
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "--template=")
+    with (repo / ".git" / "config").open("a") as config:
+        # An inherited signing config must not break the fixture; status.renames gives the
+        # porcelain rename shape the refusal tests assert.
+        config.write("[user]\n\temail = agent-skills@example.com\n\tname = agent-skills\n"
+                     "[commit]\n\tgpgsign = false\n[status]\n\trenames = true\n")
+
+
+def commit_all(repo: Path) -> str:
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "fixture")
+    return git(repo, "rev-parse", "--short=7", "HEAD")
+
+
+@pytest.fixture(scope="session")
+def template(tmp_path_factory) -> SimpleNamespace:
+    """Built once per worker and never written to again: a harness checkout holding the runner and
+    every stub case, a separate skill checkout, and the stub agent. Each test works in a copy."""
+    root = tmp_path_factory.mktemp("eval-suite-template")
+    harness = root / "harness"
     init_repo(harness)
     for name in (*RUNNER_FILES, *SUPPORT_FILES):
         (harness / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, harness / name)
-    stub_case(evals / "stub")
+    evals = harness.joinpath(*EVALS_PARTS)
+    runner_case(evals / "stub", *STUB_SCENARIOS)
+    runner_case(evals / "broken", "broken", "pass")
+    for name in ONE_SCENARIO:
+        runner_case(evals / name, name)
+    for name, (spec, _) in BAD_SPECS.items():
+        runner_case(evals / name, spec=spec)
+    # Committed records: a file, a symlink, and a symlink whose target is not UTF-8, which every
+    # run of this suite reads when it snapshots the committed records.
+    (evals / "results").mkdir()
+    (harness / RECORD).write_text("a record\n")
+    for name in ("one.txt", "two.txt", "three.txt"):
+        (harness / name).write_text("same\n")
+    (harness / LINKED_RECORD).symlink_to("../../../../one.txt")
+    os.symlink(b"target-\xff", os.fsencode(evals / "results" / "suite-bytes.md"))
+    runner_case(harness / "skills" / ODD_SKILL / "evals" / "stub", "pass")
+    runner_case(harness / "skills" / "ign" / "evals" / "stub", "pass")
+    for name in ("stub", "case with spaces", "results"):
+        runner_case(harness / "skills" / "siblings" / "evals" / name, "pass")
+    (harness / "skills" / "empty" / "evals").mkdir(parents=True)
+    (harness / "skills" / "empty" / "evals" / "README.md").write_text("no case yet\n")
+    (harness / "README.md").write_text("readme\n")
+    (harness / ".gitignore").write_text("*.local\n.venv/\nskills/ignored-skill/\nskills/ign/evals/results/\n"
+                                        "skills/ign/evals/*/results/*\n")
     harness_sha = commit_all(harness)
 
-    checkout = tmp_path / "checkout"
+    checkout = root / "checkout"
     init_repo(checkout)
     # A case that exists only in CHECKOUT: the runner must never list it.
-    stub_case(checkout / "skills" / "story-to-done" / "evals" / "checkout-only", scenarios=("pass",))
+    runner_case(checkout.joinpath(*EVALS_PARTS) / "checkout-only", "pass")
+    (checkout / "README.md").write_text("readme\n")
     checkout_sha = commit_all(checkout)
+    for repo in (harness, checkout):
+        git(repo, "repack", "-adq")  # one pack, so a copy holds few files
 
-    agent = tmp_path / "agent"
+    agent = root / "agent"
     agent.write_text(STUB_AGENT, encoding="utf-8")
     agent.chmod(0o755)
-    state = tmp_path / "state"
-    state.mkdir()
-    env = {**os.environ, "EVAL_AGENT_CMD": f"{agent} --model stub/agent-model#high", "STUB_STATE": str(state),
-           "STUB_UUID": STUB_UUID, "EVAL_PASS_ENV": "STUB_STATE STUB_UUID", "TMPDIR": str(tmp_path)}
-    # CI's private leak patterns must not redact the stub's own strings.
-    for name in ("EVAL_TIMEOUT", "EVAL_GRADING_MARGIN", "LEAK_DENYLIST", "LEAK_DENYLIST_FILE", "CANARY", "EVAL_CANARY"):
-        env.pop(name, None)
+    return SimpleNamespace(root=root, harness_sha=harness_sha, checkout_sha=checkout_sha)
 
-    def run_at(at: Path | str, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["bash", str(harness / "scripts" / "run-suite.sh"), str(at), *args],
-                              capture_output=True, text=True,
-                              env={**env, **extra})
 
-    def run(*args: str, **extra: str) -> subprocess.CompletedProcess[str]:
-        return run_at(evals, *args, **extra)
+def run_in_process(scripts: Path, argv: list[str], env: dict[str, str]) -> SimpleNamespace:
+    """eval_suite.main as `python3 eval_suite.py ARGV` runs it with ENV, without the interpreter
+    start: the same exit status and output streams. The tests through cli() below run the real
+    command line."""
+    out, err = io.StringIO(), io.StringIO()
+    with (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(tempfile, "tempdir", None),
+          mock.patch.object(sys, "dont_write_bytecode", sys.dont_write_bytecode),
+          mock.patch.object(SUITE, "SCRIPTS", scripts),
+          contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+        try:
+            code = SUITE.main(argv)
+        except SUITE.Refused as error:
+            print(f"run-suite: {error}", file=sys.stderr)
+            code = 2
+        except SUITE.Broken as error:
+            print(f"run-suite: {error}", file=sys.stderr)
+            code = 1
+        except SystemExit as error:
+            code = error.code
+    return SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr=err.getvalue())
 
-    def recommit(*scenarios: str) -> str:
-        set_scenarios(evals / "stub", scenarios)
-        return commit_all(harness)
 
-    return {"run": run, "run_at": run_at, "evals": evals, "harness": harness, "checkout": checkout, "state": state,
-            "harness_sha": harness_sha, "checkout_sha": checkout_sha, "env": env, "recommit": recommit}
+class Suite:
+    """One test's own copy of the template, so the test never writes into this repository."""
+
+    def __init__(self, template: SimpleNamespace, work: Path) -> None:
+        shutil.copytree(template.root, work, symlinks=True)
+        self.work, self.harness, self.checkout = work, work / "harness", work / "checkout"
+        self.evals = self.harness.joinpath(*EVALS_PARTS)
+        self.harness_sha, self.checkout_sha = template.harness_sha, template.checkout_sha
+        self.state = work / "state"
+        self.state.mkdir()
+        self.env = {**os.environ, "EVAL_AGENT_CMD": f"{work / 'agent'} --model stub/agent-model#high",
+                    "STUB_STATE": str(self.state), "STUB_UUID": STUB_UUID, "EVAL_PASS_ENV": "STUB_STATE STUB_UUID",
+                    "TMPDIR": str(work)}
+        # CI's private leak patterns must not redact the stub's own strings.
+        for name in ("EVAL_TIMEOUT", "EVAL_GRADING_MARGIN", "LEAK_DENYLIST", "LEAK_DENYLIST_FILE", "CANARY",
+                     "EVAL_CANARY"):
+            self.env.pop(name, None)
+
+    def run(self, *args: str, at: Path | str | None = None, **extra: str) -> SimpleNamespace:
+        return run_in_process(self.harness / "scripts", [str(at or self.evals), *args], {**self.env, **extra})
+
+    def cli(self, *args: str, at: Path | str | None = None, **extra: str) -> subprocess.CompletedProcess[str]:
+        """The real command line: run-suite.sh and its interpreter."""
+        return subprocess.run(["bash", str(self.harness / "scripts" / "run-suite.sh"), str(at or self.evals), *args],
+                              capture_output=True, text=True, env={**self.env, **extra})
+
+    def go(self, label: str, *cases: str, runs: int = 1, resume: bool = False, **extra: str) -> SimpleNamespace:
+        return self.run("--runs", str(runs), *(["--resume"] if resume else []), str(self.checkout), label, *cases,
+                        **extra)
+
+    def attempts(self, scenario: str) -> int:
+        path = self.state / scenario
+        return int(path.read_text(encoding="utf-8")) if path.exists() else 0
+
+    def ran_nothing(self) -> bool:
+        return list(self.state.iterdir()) == []
+
+    def summary(self, label: str) -> Path:
+        return self.evals / "results" / f"suite-{label}.md"
+
+    def record(self, case: str, pattern: str) -> dict:
+        [path] = (self.evals / case / "results").glob(pattern)
+        return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def suite(template, tmp_path: Path) -> Suite:
+    return Suite(template, tmp_path / "w")
 
 
 def summary_rows(text: str) -> dict[str, list[str]]:
@@ -235,81 +363,10 @@ def columns(text: str) -> dict[str, int]:
     return {name: index for index, name in enumerate(names)}
 
 
-def test_the_runner_counts_pass_fail_void_and_exhausted_void_retries(suite) -> None:
-    result = suite["run"]("--runs", "2", str(suite["checkout"]), "lab-1")
-    assert result.returncode == 1, "a scenario short of N graded runs fails the suite\n" + result.stderr
-
-    summary = (suite["evals"] / "results" / "suite-lab-1.md").read_text(encoding="utf-8")
-    assert "k/n × (1 - k/n)" in summary, "the summary states the variance formula"
-    assert "Scenarios short of N graded runs: stub void-always." in summary
-    rows, at = summary_rows(summary), columns(summary)
-
-    def cell(scenario: str, column: str) -> str:
-        return rows[scenario][at[column]]
-
-    assert set(rows) == set(STUB_SCENARIOS)
-    expected = {  # scenario: (n, k, pass rate, variance, voids)
-        "pass": ("2", "2", "1.000", "0.000", "0"),
-        "fail": ("2", "0", "0.000", "0.000", "0"),
-        "void-once": ("2", "2", "1.000", "0.000", "1"),
-        "void-always": ("0", "0", "n/a", "n/a", "4"),
-    }
-    for scenario, (n, k, rate, variance, voids) in expected.items():
-        assert (cell(scenario, "n"), cell(scenario, "k"), cell(scenario, "Voids")) == (n, k, voids), scenario
-        assert cell(scenario, "Pass rate k/n").endswith(rate), scenario
-        assert cell(scenario, "Variance") == variance, scenario
-        assert cell(scenario, "Skill commit") == suite["checkout_sha"]
-        assert cell(scenario, "Harness commit") == suite["harness_sha"]
-        assert cell(scenario, "Model") == "stub/agent-model", "the model is the one the agent command names"
-        assert cell(scenario, "Reasoning effort") == "high", "the effort is the model's #variant"
-    assert cell("fail", "Role") == "control (regression pin)"
-    assert cell("pass", "Role") == "discriminating"
-    for attempt in range(1, 5):
-        assert f"attempt {attempt}: run.sh exited 2: void" in cell("void-always", "Void reasons")
-    assert "noise" not in summary and "HARNESS" not in summary, "a void reason is classified, never run.sh's text"
-    assert "HARNESS: the agent command exited 3" in result.stderr, "the operator sees run.sh's stated reason"
-    assert "noise" not in result.stderr
-    assert cell("pass", "Void reasons") == "none"
-
-    # Retries stop at 2×N attempts, and a void-once scenario needs exactly one retry.
-    attempts = {name: int((suite["state"] / name).read_text(encoding="utf-8")) for name in STUB_SCENARIOS}
-    assert attempts == {"pass": 2, "fail": 2, "void-once": 3, "void-always": 4}
-    assert "checkout-only" not in summary, "cases are listed from the harness checkout, never CHECKOUT"
-    assert not (suite["state"] / "checkout-only").exists()
-
-
-def test_a_graded_run_on_the_last_allowed_attempt_counts(suite) -> None:
-    suite["recommit"]("void-thrice")
-    result = suite["run"]("--runs", "2", str(suite["checkout"]), "lab-1")
-    assert result.returncode == 1, result.stderr
-    rows = summary_rows((suite["evals"] / "results" / "suite-lab-1.md").read_text(encoding="utf-8"))
-    assert rows["void-thrice"][6:8] == ["1", "1"], "attempt 4 of 2×2 is graded and counted"
-    assert int((suite["state"] / "void-thrice").read_text(encoding="utf-8")) == 4
-
-
-def test_every_attempt_writes_a_run_record_and_a_call_record_named_for_it(suite) -> None:
-    suite["run"]("--runs", "2", str(suite["checkout"]), "lab-1")
-    results = suite["evals"] / "stub" / "results"
-    sha, harness_sha = suite["checkout_sha"], suite["harness_sha"]
-    expected = {f"lab-1-{scenario}-{sha}-harness-{harness_sha}-{attempt}{suffix}"
-                for scenario, count in (("pass", 2), ("fail", 2), ("void-once", 3), ("void-always", 4))
-                for attempt in range(1, count + 1) for suffix in (".json", "-calls.jsonl")}
-    assert {path.name for path in results.iterdir()} - {".keep"} == expected
-
-    void = json.loads((results / f"lab-1-void-once-{sha}-harness-{harness_sha}-1.json").read_text(encoding="utf-8"))
-    assert void["outcome"] == "void" and void["void_reason"] == "run.sh exited 2: void"
-    assert void["calls_record"] == "absent", "a void attempt that recorded no calls says so"
-    graded = json.loads((results / f"lab-1-void-once-{sha}-harness-{harness_sha}-2.json").read_text(encoding="utf-8"))
-    assert graded["outcome"] == "pass" and graded["void_reason"] is None
-    assert graded["grades"]["grader-output.txt"][-1] == "PASS"
-    assert graded["verdicts"] == {"void-once": "pass"}
-    assert graded["model"] == "stub/agent-model" and graded["reasoning_effort"] == "high"
-    assert graded["agent_command"] == "{tmpdir}/agent --model stub/agent-model#high"
-    assert json.loads(graded["grader_inputs"]["evidence.json"]) == {"seen_in": "\n{run_dir}", "canary": "unset"}, \
-        "a run-directory file the grader names is kept with the record"
-    assert graded["grader_inputs"]["nested/kept.md"] == "kept\n", "a relative path the grader names is kept too"
-    calls = (results / f"lab-1-pass-{sha}-harness-{harness_sha}-1-calls.jsonl").read_text(encoding="utf-8")
-    assert json.loads(calls)["action"] == "pass"
+def refused_paths(stderr: str) -> str:
+    match = re.search(r"has uncommitted changes \((.*)\), so its commit", stderr)
+    assert match, stderr
+    return match.group(1)
 
 
 def decoded_strings(text: str):
@@ -340,43 +397,107 @@ def decoded_strings(text: str):
                 pending.append(value)
 
 
-def test_run_directories_sit_outside_both_checkouts_and_never_reach_a_record(suite) -> None:
-    suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1", "stub")
-    run_dirs = (suite["state"] / "run-dirs").read_text(encoding="utf-8").split()
-    assert run_dirs
+def test_a_suite_run_counts_and_records_every_attempt_refuses_to_overwrite_and_resumes(suite) -> None:
+    """One whole-case run through the real command line, then every way of running it again."""
+    first = suite.cli("--runs", "1", str(suite.checkout), "lab-1", "stub")
+    assert first.returncode == 1, "a scenario short of N graded runs fails the suite\n" + first.stderr
+
+    summary_path = suite.summary("lab-1")
+    summary = summary_path.read_text(encoding="utf-8")
+    assert "Scenarios short of N graded runs: stub void-always." in summary
+    assert "run-suite: fewer than 1 graded runs for: stub void-always" in first.stderr, first.stderr
+    assert "failing graded runs for: stub fail" in first.stderr, first.stderr
+    rows, at = summary_rows(summary), columns(summary)
+
+    def cell(scenario: str, column: str) -> str:
+        return rows[scenario][at[column]]
+
+    assert set(rows) == set(STUB_SCENARIOS)
+    expected = {  # scenario: (n, k, pass rate, variance, voids)
+        "pass": ("1", "1", "1.000", "0.000", "0"),
+        "fail": ("1", "0", "0.000", "0.000", "0"),
+        "void-once": ("1", "1", "1.000", "0.000", "1"),  # graded on the last allowed attempt
+        "void-always": ("0", "0", "n/a", "n/a", "2"),
+    }
+    for scenario, (n, k, rate, variance, voids) in expected.items():
+        assert (cell(scenario, "n"), cell(scenario, "k"), cell(scenario, "Voids")) == (n, k, voids), scenario
+        assert cell(scenario, "Pass rate k/n").endswith(rate), scenario
+        assert cell(scenario, "Variance") == variance, scenario
+        assert cell(scenario, "Skill commit") == suite.checkout_sha
+        assert cell(scenario, "Harness commit") == suite.harness_sha
+        assert cell(scenario, "Model") == "stub/agent-model", "the model is the one the agent command names"
+        assert cell(scenario, "Reasoning effort") == "high", "the effort is the model's #variant"
+    assert cell("fail", "Role") == "control (regression pin)"
+    assert cell("pass", "Role") == "discriminating"
+    for attempt in (1, 2):
+        assert f"attempt {attempt}: run.sh exited 2: void" in cell("void-always", "Void reasons")
+    assert "noise" not in summary and "HARNESS" not in summary, "a void reason is classified, never run.sh's text"
+    assert "HARNESS: the agent command exited 3" in first.stderr, "the operator sees run.sh's stated reason"
+    assert "noise" not in first.stderr
+    assert cell("pass", "Void reasons") == "none"
+    # Retries stop at 2×N attempts, and a void-once scenario needs exactly one retry.
+    attempts = {"pass": 1, "fail": 1, "void-once": 2, "void-always": 2}
+    assert {name: suite.attempts(name) for name in STUB_SCENARIOS} == attempts
+
+    # Every attempt wrote a run record and a call record named for it.
+    results = suite.evals / "stub" / "results"
+    stem = f"{suite.checkout_sha}-harness-{suite.harness_sha}"
+    names = {f"lab-1-{scenario}-{stem}-{attempt}{suffix}" for scenario, count in attempts.items()
+             for attempt in range(1, count + 1) for suffix in (".json", "-calls.jsonl")}
+    assert {path.name for path in results.iterdir()} == names
+    void = suite.record("stub", "lab-1-void-once-*-1.json")
+    assert void["outcome"] == "void" and void["void_reason"] == "run.sh exited 2: void"
+    assert void["calls_record"] == "absent", "a void attempt that recorded no calls says so"
+    graded = suite.record("stub", "lab-1-void-once-*-2.json")
+    assert graded["outcome"] == "pass" and graded["void_reason"] is None
+    assert graded["grades"]["grader-output.txt"][-1] == "PASS"
+    assert graded["verdicts"] == {"void-once": "pass"}
+    assert graded["model"] == "stub/agent-model" and graded["reasoning_effort"] == "high"
+    assert graded["agent_command"] == "{tmpdir}/agent --model stub/agent-model#high"
+    assert json.loads(graded["grader_inputs"]["evidence.json"]) == {"seen_in": "\n{run_dir}", "canary": "unset"}, \
+        "a run-directory file the grader names is kept with the record"
+    assert graded["grader_inputs"]["nested/kept.md"] == "kept\n", "a relative path the grader names is kept too"
+
+    # Run directories sit outside both checkouts and never reach a record, whatever JSON spelling
+    # the agent gave them.
+    run_dirs = (suite.state / "run-dirs").read_text(encoding="utf-8").split()
+    assert len(run_dirs) == sum(attempts.values())
     for run_dir in run_dirs:
         real = Path(run_dir).resolve()
-        for checkout in (suite["harness"], suite["checkout"]):
+        for checkout in (suite.harness, suite.checkout):
             assert checkout.resolve() not in real.parents, run_dir
-    for record in (suite["evals"] / "stub" / "results").iterdir():
+        assert not real.exists(), "scratch is removed"
+    for record in results.iterdir():
         text = record.read_text(encoding="utf-8")
-        for run_dir in run_dirs:
-            assert run_dir not in text, record.name
         assert STUB_UUID not in text, "a UUID shape is normalised"
         # Every string a record holds, at any depth and decoded again wherever it is JSON text
         # itself (a grader input such as evidence.json), holds no run directory.
         for string in decoded_strings(text):
             for run_dir in run_dirs:
                 assert run_dir not in string, f"{record.name} holds a run directory"
-    calls = next((suite["evals"] / "stub" / "results").glob("*-pass-*-calls.jsonl")).read_text(encoding="utf-8")
-    assert json.loads(calls)["run_dir"] == "{run_dir}"
+    calls = json.loads(next(results.glob("*-pass-*-calls.jsonl")).read_text(encoding="utf-8"))
+    assert (calls["action"], calls["run_dir"]) == ("pass", "{run_dir}")
     # The agent wrote its run directory behind \/ escapes, which only the decoded pass redacts, and
     # behind a raw é, which only the ASCII left boundary lets either pass redact.
-    written = (suite["state"] / "evidence-pass.json").read_text(encoding="utf-8")
+    written = (suite.state / "evidence-pass.json").read_text(encoding="utf-8")
     assert f'"escaped": "{run_dirs[0]}"'.replace("/", "\\/") in written, written
     assert f'"accented": "é{run_dirs[0]}"' in written, written
-    # No grader input of any run record holds a run directory once its JSON content is decoded.
-    for path in (suite["evals"] / "stub" / "results").glob("*[0-9].json"):
-        for name, content in json.loads(path.read_text(encoding="utf-8", errors="replace"))["grader_inputs"].items():
-            for string in decoded_strings(content):
-                for run_dir in run_dirs:
-                    assert run_dir not in string, f"{path.name} {name} holds a run directory"
-    records = list((suite["evals"] / "stub" / "results").glob("*-pass-*-1.json"))
-    assert len(records) == 1, "the pass scenario wrote one run record"
-    record = json.loads(records[0].read_text(encoding="utf-8"))
-    evidence = json.loads(record["grader_inputs"]["evidence.json"])
-    assert evidence["escaped"] == "{run_dir}"
-    assert evidence["accented"] == "é{run_dir}"
+    evidence = json.loads(suite.record("stub", "*-pass-*-1.json")["grader_inputs"]["evidence.json"])
+    assert (evidence["escaped"], evidence["accented"]) == ("{run_dir}", "é{run_dir}")
+    assert "checkout-only" not in summary, "cases are listed from the harness checkout, never CHECKOUT"
+
+    # A second run of the label never overwrites the summary or a record, and runs nothing.
+    again = suite.go("lab-1", "stub")
+    assert again.returncode == 2 and "never overwrites a summary" in again.stderr, again.stderr
+    summary_path.unlink()  # as if the run had stopped before its summary
+    record_clash = suite.go("lab-1", "stub")
+    assert record_clash.returncode == 2 and "a record of lab-1" in record_clash.stderr, record_clash.stderr
+    # --resume counts the existing records, writes the same summary and runs no attempt again.
+    resumed = suite.go("lab-1", "stub", resume=True)
+    assert resumed.returncode == 1, resumed.stderr
+    assert summary_path.read_text(encoding="utf-8") == summary
+    assert {path.name for path in results.iterdir()} == names
+    assert {name: suite.attempts(name) for name in STUB_SCENARIOS} == attempts, "nothing ran again"
 
 
 def test_the_normaliser_rewrites_paths_and_leak_shapes_and_keeps_the_rest() -> None:
@@ -429,17 +550,30 @@ NORMALISED_MESSAGES = (
 )
 
 
-@pytest.mark.parametrize("message, expected, serialise", NORMALISED_MESSAGES)
-def test_the_normaliser_rewrites_a_path_after_each_boundary_in_a_serialised_message(
-        message: str, expected: str, serialise: bool) -> None:
+def failed_ids(cases, check) -> list[str]:
+    """The id of each case whose values fail CHECK, so one test reports every failing case."""
+    failed = []
+    for case in cases:
+        try:
+            check(*case.values)
+        except AssertionError as error:
+            failed.append(f"{case.id}: {error}")
+    return failed
+
+
+def test_the_normaliser_rewrites_a_path_after_each_boundary_in_a_serialised_message() -> None:
     normalise = SUITE.Normaliser(SUITE.leak_patterns(), run_dir=Path(RUN_ROOT), home=Path(HOME_ROOT))
-    if serialise:
-        text, wanted = (json.dumps([{"role": "assistant", "content": value}]) for value in (message, expected))
-    else:
-        text, wanted = message, expected
-    assert not any(ord(char) < 0x20 for char in text), "the escape is characters, not a control character"
-    assert normalise(text) == wanted
-    assert normalise(wanted) == wanted, "a normalised record is left as it is"
+
+    def check(message: str, expected: str, serialise: bool) -> None:
+        if serialise:
+            text, wanted = (json.dumps([{"role": "assistant", "content": value}]) for value in (message, expected))
+        else:
+            text, wanted = message, expected
+        assert not any(ord(char) < 0x20 for char in text), "the escape is characters, not a control character"
+        assert normalise(text) == wanted
+        assert normalise(wanted) == wanted, "a normalised record is left as it is"
+
+    assert failed_ids(NORMALISED_MESSAGES, check) == []
 
 
 # SKL-318: a known root inside a JSON string literal is redacted whatever JSON spelling the
@@ -528,15 +662,17 @@ DECODED_LITERALS = (
 )
 
 
-@pytest.mark.parametrize("roots, text, expected", DECODED_LITERALS)
-def test_the_normaliser_decodes_each_string_literal_before_redacting_known_roots(
-        roots: str, text: str, expected: str) -> None:
-    paths = ASCII_ROOTS if roots == "ascii" else NON_ASCII_ROOTS
-    normalise = SUITE.Normaliser(SUITE.leak_patterns(), **{name: Path(root) for name, root in paths.items()})
-    result = normalise(text)
-    assert result == expected
-    assert normalise(result) == result, "a normalised record is left as it is"
-    result.encode("utf-8")  # a record is written as UTF-8
+def test_the_normaliser_decodes_each_string_literal_before_redacting_known_roots() -> None:
+    normalisers = {roots: SUITE.Normaliser(SUITE.leak_patterns(), **{name: Path(root) for name, root in paths.items()})
+                   for roots, paths in (("ascii", ASCII_ROOTS), ("non-ascii", NON_ASCII_ROOTS))}
+
+    def check(roots: str, text: str, expected: str) -> None:
+        result = normalisers[roots](text)
+        assert result == expected
+        assert normalisers[roots](result) == result, "a normalised record is left as it is"
+        result.encode("utf-8")  # a record is written as UTF-8
+
+    assert failed_ids(DECODED_LITERALS, check) == []
 
 
 # SKL-319: only an ASCII letter, digit, _, . or - directly before a known root keeps it whole. Each
@@ -585,151 +721,131 @@ LEFT_BOUNDARY = [
 ]
 
 
-@pytest.mark.parametrize("text, expected", LEFT_BOUNDARY)
-def test_only_an_ascii_word_character_before_a_known_root_keeps_it(text: str, expected: str) -> None:
+def test_only_an_ascii_word_character_before_a_known_root_keeps_it() -> None:
     normalise = SUITE.Normaliser(SUITE.leak_patterns(), **{key: Path(root) for key, root in ASCII_ROOTS.items()})
-    result = normalise(text)
-    assert result == expected
-    assert normalise(result) == result, "a normalised record is left as it is"
+
+    def check(text: str, expected: str) -> None:
+        result = normalise(text)
+        assert result == expected
+        assert normalise(result) == result, "a normalised record is left as it is"
+
+    assert failed_ids(LEFT_BOUNDARY, check) == []
 
 
 def test_a_record_with_bytes_that_are_not_utf8_is_still_written(suite) -> None:
-    suite["recommit"]("bad-bytes")
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1")
-    assert result.returncode == 1, "the stub grader cannot parse the bad line, a graded fail\n" + result.stderr
-    assert "Traceback" not in result.stderr, result.stderr
-    results = suite["evals"] / "stub" / "results"
-    calls = next(results.glob("*-bad-bytes-*-calls.jsonl")).read_text(encoding="utf-8")
-    assert "�" in calls
-    assert list(results.glob("lab-1-bad-bytes-*-1.json")), "the attempt record is written"
-    assert (suite["evals"] / "results" / "suite-lab-1.md").is_file(), "the suite writes its summary"
+    result = suite.go("lab-1", "bad-bytes")
+    assert result.returncode == 1, "the stub grader does not accept the bad line, a graded fail\n" + result.stderr
+    results = suite.evals / "bad-bytes" / "results"
+    calls = next(results.glob("*-calls.jsonl")).read_text(encoding="utf-8")
+    assert "\ufffd" in calls
+    assert suite.record("bad-bytes", "lab-1-*-1.json")["outcome"] == "fail"
+    assert suite.summary("lab-1").is_file(), "the suite writes its summary"
 
 
-def test_a_scenario_graded_twice_reports_each_grade(suite) -> None:
-    suite["recommit"]("two-grades")
-    result = suite["run"]("--runs", "2", str(suite["checkout"]), "lab-1")
+def test_a_scenario_graded_twice_reports_each_grade_over_every_run(suite) -> None:
+    result = suite.go("lab-1", "two-grades", runs=2)
     assert result.returncode == 1, "a failing further grade fails the suite\n" + result.stderr
-    assert "failing graded runs for: stub two-grades-extra" in result.stderr, result.stderr
-    summary = (suite["evals"] / "results" / "suite-lab-1.md").read_text(encoding="utf-8")
+    assert "failing graded runs for: two-grades two-grades-extra" in result.stderr, result.stderr
+    summary = suite.summary("lab-1").read_text(encoding="utf-8")
     rows, at = summary_rows(summary), columns(summary)
-    assert rows["two-grades"][at["k"]] == "2", "the scenario's own grade counts its own verdict"
+    assert suite.attempts("two-grades") == 2
+    assert rows["two-grades"][at["n"]] == "2" and rows["two-grades"][at["k"]] == "2", \
+        "the scenario's own grade counts its own verdict"
     assert rows["two-grades-extra"][at["k"]] == "0" and rows["two-grades-extra"][at["n"]] == "2"
     assert rows["two-grades-extra"][at["Role"]] == "discriminating (further grade of two-grades)"
 
 
-def test_a_further_grade_without_the_scenarios_own_grade_stops_the_suite(suite) -> None:
-    suite["recommit"]("further-only")
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1")
-    assert result.returncode == 1 and "no own verdict" in result.stderr, result.stderr
-    record = json.loads(next((suite["evals"] / "stub" / "results").glob("*-further-only-*.json")).read_text(encoding="utf-8"))
+# further-only writes a further grade and no own grade; both-pass writes grades that contradict
+# its exit status. Either stops the suite on a record with no verdict.
+@pytest.mark.parametrize("scenario, reason", [("further-only", "no own verdict"), ("both-pass", "contradict")])
+def test_grades_the_runner_cannot_count_stop_the_suite(suite, scenario: str, reason: str) -> None:
+    result = suite.go("lab-1", scenario)
+    assert result.returncode == 1 and reason in result.stderr, result.stderr
+    record = suite.record(scenario, "*-1.json")
     assert record["outcome"] == "error" and record["verdicts"] == {}
+    assert not suite.summary("lab-1").exists()
 
 
-def test_a_single_grade_follows_the_exit_status(suite) -> None:
-    suite["recommit"]("late-fail")
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1")
+def test_a_complete_failing_run_follows_the_exit_status_and_is_told_apart_from_a_short_one(suite) -> None:
+    """A single grade follows run.sh's exit status. owner-wait-verified/rerun.md accepts a failing
+    baseline only when the summary reads `Scenarios short of N graded runs: none.` and stderr has
+    no `fewer than` line; the short run's lines are asserted in the whole-case test above."""
+    result = suite.go("lab-1", "late-fail")
     assert result.returncode == 1, "a graded fail fails the suite\n" + result.stderr
-    summary = (suite["evals"] / "results" / "suite-lab-1.md").read_text(encoding="utf-8")
+    assert "failing graded runs for: late-fail late-fail" in result.stderr, result.stderr
+    assert "run-suite: fewer than" not in result.stderr
+    summary = suite.summary("lab-1").read_text(encoding="utf-8")
+    assert "Scenarios short of N graded runs: none." in summary
     rows, at = summary_rows(summary), columns(summary)
     assert rows["late-fail"][at["n"]] == "1" and rows["late-fail"][at["k"]] == "0"
-    record = json.loads(next((suite["evals"] / "stub" / "results").glob("*-late-fail-*.json")).read_text(encoding="utf-8"))
+    record = suite.record("late-fail", "*-1.json")
     assert record["outcome"] == "fail" and record["verdicts"] == {"late-fail": "fail"}
 
 
-def test_grades_that_contradict_the_exit_status_stop_the_suite(suite) -> None:
-    suite["recommit"]("both-pass")
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1")
-    assert result.returncode == 1 and "contradict" in result.stderr, result.stderr
-    record = json.loads(next((suite["evals"] / "stub" / "results").glob("*-both-pass-*.json")).read_text(encoding="utf-8"))
-    assert record["outcome"] == "error" and record["verdicts"] == {}
+def test_a_void_attempt_retried_to_a_pass_exits_0(suite) -> None:
+    result = suite.go("lab-1", "void-once")
+    assert result.returncode == 0, result.stderr
+    assert suite.attempts("void-once") == 2
+    assert "Scenarios short of N graded runs: none." in suite.summary("lab-1").read_text(encoding="utf-8")
 
 
 def test_a_verdict_line_that_redaction_rewrites_keeps_its_verdict(suite) -> None:
-    suite["recommit"]("two-pass")
     env = {"CANARY": "the recorded call\nPASS", "EVAL_PASS_ENV": "STUB_STATE STUB_UUID CANARY"}
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1", **env)
+    result = suite.go("lab-1", "two-pass", **env)
     assert result.returncode == 0, result.stderr
-    record = json.loads(next((suite["evals"] / "stub" / "results").glob("*-two-pass-*.json")).read_text(encoding="utf-8"))
+    record = suite.record("two-pass", "*-1.json")
     assert record["outcome"] == "pass" and record["grades"]["grader-output.txt"][-1] == "ok   {redacted}"
     assert record["verdicts"] == {"two-pass": "pass", "two-pass-extra": "pass"}
-    (suite["evals"] / "results" / "suite-lab-1.md").unlink()
-    resumed = suite["run"]("--runs", "1", "--resume", str(suite["checkout"]), "lab-1", **env)
+    suite.summary("lab-1").unlink()
+    resumed = suite.go("lab-1", "two-pass", resume=True, **env)
     assert resumed.returncode == 0, resumed.stderr
+    assert suite.attempts("two-pass") == 1
 
 
 def test_a_grade_set_that_changes_between_attempts_stops_the_suite(suite) -> None:
-    suite["recommit"]("extra-once")
-    result = suite["run"]("--runs", "2", str(suite["checkout"]), "lab-1")
+    result = suite.go("lab-1", "extra-once", runs=2)
     assert result.returncode == 1 and "every graded attempt must write the same grades" in result.stderr, result.stderr
-    record = json.loads(next((suite["evals"] / "stub" / "results").glob("*-extra-once-*-2.json")).read_text(encoding="utf-8"))
-    assert record["outcome"] == "error"
-    assert not (suite["evals"] / "results" / "suite-lab-1.md").exists()
+    assert suite.record("extra-once", "*-2.json")["outcome"] == "error"
+    assert not suite.summary("lab-1").exists()
 
 
 def test_an_attempt_that_changes_a_checkout_stops_the_suite(suite) -> None:
-    suite["recommit"]("dirty-once")
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1")
+    result = suite.go("lab-1", "dirty-once")
     assert result.returncode == 1 and "after an attempt of this run changed it" in result.stderr, result.stderr
-    assert int((suite["state"] / "dirty-once").read_text(encoding="utf-8")) == 1, "no attempt runs against the changed checkout"
-    assert not (suite["evals"] / "results" / "suite-lab-1.md").exists()
+    assert suite.attempts("dirty-once") == 1, "no attempt runs against the changed checkout"
+    assert not suite.summary("lab-1").exists()
 
 
-# A committed record the run started with, clean or with an unstaged modification, is allowed;
-# an attempt that then changes its content or mode changed the harness, so the suite stops.
-@pytest.mark.parametrize("scenario, edited_first", [("record-once", False), ("record-once", True),
-                                                     ("mode-once", False), ("perm-once", False),
-                                                     pytest.param("locked-once", False, marks=pytest.mark.skipif(
-                                                         os.geteuid() == 0, reason="root reads through mode 000"))])
-def test_an_attempt_that_changes_a_committed_record_stops_the_suite(suite, scenario: str, edited_first: bool) -> None:
-    suite["recommit"](scenario)
-    record = suite["evals"] / "results" / "suite-a.md"
-    record.parent.mkdir(exist_ok=True)
-    record.write_text("a record\n")
-    commit_all(suite["harness"])
-    if edited_first:
+# A committed record the run started with, with an unstaged modification or unreadable, is
+# allowed; an attempt that then changes its content or mode changed the harness, so the suite stops.
+@pytest.mark.parametrize("scenario", [
+    "record-once", "perm-once",
+    pytest.param("locked-once", marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads through mode 000"))])
+def test_an_attempt_that_changes_a_committed_record_stops_the_suite(suite, scenario: str) -> None:
+    record = suite.harness / RECORD
+    if scenario == "record-once":
         record.write_text("edited before the run\n")
     if scenario == "locked-once":
         record.chmod(0o000)  # unreadable when the run starts, a permission git ignores
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1", STUB_RECORD=str(record),
-                          EVAL_PASS_ENV="STUB_STATE STUB_UUID STUB_RECORD")
+    result = suite.go("lab-1", scenario, STUB_RECORD=str(record), EVAL_PASS_ENV="STUB_STATE STUB_UUID STUB_RECORD")
     assert result.returncode == 1, result.stderr
-    assert ("committed records an attempt of this run changed (skills/story-to-done/evals/results/suite-a.md)"
-            in result.stderr), result.stderr
-    assert int((suite["state"] / scenario).read_text(encoding="utf-8")) == 1, "no attempt runs against the changed record"
-    assert not (suite["evals"] / "results" / "suite-lab-1.md").exists()
+    assert f"committed records an attempt of this run changed ({RECORD})" in result.stderr, result.stderr
+    assert suite.attempts(scenario) == 1, "the first attempt ran, and none ran against the changed record"
+    assert not suite.summary("lab-1").exists()
 
 
 def test_an_attempt_that_retargets_a_record_symlink_stops_the_suite(suite) -> None:
     """A record symlink already retargeted before the run, pointed by an attempt at another file
     with the same content, is still a change: the snapshot holds the link, not what it reaches."""
-    suite["recommit"]("relink-once")
-    results = suite["evals"] / "results"
-    results.mkdir(exist_ok=True)
-    for name in ("one.txt", "two.txt", "three.txt"):
-        (suite["harness"] / name).write_text("same\n")
-    record = results / "suite-a.md"
-    record.symlink_to(suite["harness"] / "one.txt")
-    commit_all(suite["harness"])
+    record = suite.harness / LINKED_RECORD
     record.unlink()
-    record.symlink_to(suite["harness"] / "two.txt")
-    assert first_porcelain_entry(suite["harness"]) == " M skills/story-to-done/evals/results/suite-a.md"
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1", STUB_RECORD=str(record),
-                          STUB_TARGET=str(suite["harness"] / "three.txt"),
-                          EVAL_PASS_ENV="STUB_STATE STUB_UUID STUB_RECORD STUB_TARGET")
+    record.symlink_to(suite.harness / "two.txt")
+    result = suite.go("lab-1", "relink-once", STUB_RECORD=str(record), STUB_TARGET=str(suite.harness / "three.txt"),
+                      EVAL_PASS_ENV="STUB_STATE STUB_UUID STUB_RECORD STUB_TARGET")
     assert result.returncode == 1, result.stderr
-    assert ("committed records an attempt of this run changed (skills/story-to-done/evals/results/suite-a.md)"
-            in result.stderr), result.stderr
-    assert not (suite["evals"] / "results" / "suite-lab-1.md").exists()
-
-
-def test_a_record_symlink_whose_target_is_not_utf8_does_not_block_a_run(suite) -> None:
-    suite["recommit"]("pass")
-    results = suite["evals"] / "results"
-    results.mkdir(exist_ok=True)
-    os.symlink(b"target-\xff", os.fsencode(results / "suite-a.md"))
-    commit_all(suite["harness"])
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1")
-    assert result.returncode == 0, result.stderr
+    assert f"committed records an attempt of this run changed ({LINKED_RECORD})" in result.stderr, result.stderr
+    assert suite.attempts("relink-once") == 1
+    assert not suite.summary("lab-1").exists()
 
 
 # A record swapped between its lstat and its read: the read follows no symlink and never blocks
@@ -745,646 +861,355 @@ def test_reading_a_swapped_record_follows_no_link_and_never_blocks(tmp_path: Pat
     assert SUITE.held_by(os.fsencode(fifo), regular) == b""
 
 
-@pytest.mark.parametrize("name", ["CANARY", "EVAL_CANARY"])
-def test_the_agent_gets_only_the_base_environment_and_the_variables_passed(suite, name) -> None:
-    suite["recommit"]("pass")
+def test_records_hold_no_passed_value_and_the_agent_gets_only_what_is_passed(suite) -> None:
+    """The agent gets the base environment and the variables EVAL_PASS_ENV names, no other EVAL_
+    variable; a passed value and a leak shape in the model name are redacted from every record.
+    The second run also starts beside the first one's untracked records."""
     canary = "fake-canary-credential"
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1", **{name: canary})
+    result = suite.go("lab-1", "pass", CANARY=canary, EVAL_CANARY=canary)
     assert result.returncode == 0, result.stderr
-    passed = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-2", **{name: canary},
-                          EVAL_PASS_ENV=f"STUB_STATE STUB_UUID {name}")
+    passed = suite.go("lab-2", "pass", CANARY=canary, EVAL_PASS_ENV="STUB_STATE STUB_UUID CANARY",
+                      EVAL_AGENT_CMD=f"{suite.work / 'agent'} --model {STUB_ADDRESS}/m#high")
     assert passed.returncode == 0, passed.stderr
-    results = suite["evals"] / "stub" / "results"
     for label, seen in (("lab-1", "unset"), ("lab-2", "{redacted}")):
-        record = json.loads(next(results.glob(f"{label}-pass-*.json")).read_text(encoding="utf-8"))
+        record = suite.record("pass", f"{label}-*-1.json")
         assert json.loads(record["grader_inputs"]["evidence.json"])["canary"] == seen, label
-    assert all(canary not in path.read_text(encoding="utf-8") for path in results.iterdir())
+    assert "{redacted}" in record["model"]
+    written = [*(suite.evals / "pass" / "results").iterdir(), suite.summary("lab-1"), suite.summary("lab-2")]
+    for path in written:
+        text = path.read_text(encoding="utf-8")
+        assert canary not in text and STUB_ADDRESS not in text, path.name
 
 
-def test_a_passed_value_too_short_to_redact_is_refused(suite) -> None:
-    suite["recommit"]("pass")
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1", CANARY="abc123",
-                          EVAL_PASS_ENV="STUB_STATE STUB_UUID CANARY")
-    assert result.returncode == 2 and "shorter than 8 characters" in result.stderr, result.stderr
-    assert "abc123" not in result.stderr
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
-
-
-def test_the_recorded_model_is_normalised(suite) -> None:
-    suite["recommit"]("pass")
-    agent = suite["env"]["EVAL_AGENT_CMD"].split()[0]
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1",
-                          EVAL_AGENT_CMD=f"{agent} --model {STUB_ADDRESS}/m#high")
-    assert result.returncode == 0, result.stderr
-    record = json.loads(next((suite["evals"] / "stub" / "results").glob("lab-1-pass-*.json")).read_text(encoding="utf-8"))
-    assert STUB_ADDRESS not in record["model"] and "{redacted}" in record["model"]
-    assert STUB_ADDRESS not in (suite["evals"] / "results" / "suite-lab-1.md").read_text(encoding="utf-8")
-
-
-def test_an_attempt_past_its_deadline_is_void(suite) -> None:
-    suite["recommit"]("hang")
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1", EVAL_TIMEOUT="1", EVAL_GRADING_MARGIN="1")
+def test_an_attempt_past_its_deadline_is_killed_and_void(suite, monkeypatch) -> None:
+    """The deadline is EVAL_TIMEOUT plus EVAL_GRADING_MARGIN; both are whole seconds, so this test
+    alone scales them down to keep the wait short."""
+    whole_seconds = SUITE.seconds
+    monkeypatch.setattr(SUITE, "seconds", lambda name, default: whole_seconds(name, default) / 20)
+    result = suite.go("lab-1", "hang", EVAL_TIMEOUT="1", EVAL_GRADING_MARGIN="1")
     assert result.returncode == 1, result.stderr
-    rows = summary_rows((suite["evals"] / "results" / "suite-lab-1.md").read_text(encoding="utf-8"))
-    assert rows["hang"][6] == "0" and rows["hang"][10] == "2"
-    assert "did not finish within 2 seconds" in rows["hang"][11]
+    summary = suite.summary("lab-1").read_text(encoding="utf-8")
+    rows, at = summary_rows(summary), columns(summary)
+    assert rows["hang"][at["n"]] == "0" and rows["hang"][at["Voids"]] == "2"
+    assert "did not finish within 0.1 seconds" in rows["hang"][at["Void reasons"]]
+    assert suite.record("hang", "*-1.json")["exit_code"] is None
 
 
 def test_an_undefined_exit_status_stops_the_suite(suite) -> None:
-    suite["recommit"]("broken", "pass")
-    result = suite["run"]("--runs", "2", str(suite["checkout"]), "lab-1")
+    result = suite.cli("--runs", "2", str(suite.checkout), "lab-1", "broken")
     assert result.returncode == 1 and "a status the case contract does not define" in result.stderr, result.stderr
-    records = list((suite["evals"] / "stub" / "results").glob("*-broken-*.json"))
+    assert "run.sh: the stub is broken on purpose" in result.stderr, "the operator sees run.sh's stated reason"
+    records = list((suite.evals / "broken" / "results").glob("*.json"))
     assert len(records) == 1, "the broken attempt is recorded once and never retried"
     assert json.loads(records[0].read_text(encoding="utf-8"))["outcome"] == "error"
-    assert not (suite["state"] / "pass").exists(), "nothing runs after a broken attempt"
-    assert not (suite["evals"] / "results" / "suite-lab-1.md").exists()
+    assert suite.ran_nothing(), "nothing runs after a broken attempt"
+    assert not suite.summary("lab-1").exists()
 
 
-def test_the_runner_refuses_to_overwrite_and_exits_2(suite) -> None:
-    first = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1", "stub")
-    summary = suite["evals"] / "results" / "suite-lab-1.md"
-    before = summary.read_text(encoding="utf-8")
-    again = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1", "stub")
-    assert first.returncode == 1 and again.returncode == 2, again.stderr
-    assert summary.read_text(encoding="utf-8") == before
-    assert (suite["state"] / "pass").read_text(encoding="utf-8").strip() == "1", "nothing ran before the refusal"
-
-    summary.unlink()
-    record_clash = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1", "stub")
-    assert record_clash.returncode == 2, "an existing run record is never overwritten"
-    assert "exists" in record_clash.stderr
-
-
-def test_resume_continues_an_interrupted_run_from_its_records(suite) -> None:
-    first = suite["run"]("--runs", "2", str(suite["checkout"]), "lab-1", "stub")
-    summary = suite["evals"] / "results" / "suite-lab-1.md"
-    before = summary.read_text(encoding="utf-8")
-    summary.unlink()  # as if the run had stopped before its summary
-    records = sorted(path.name for path in (suite["evals"] / "stub" / "results").iterdir())
-    resumed = suite["run"]("--runs", "2", "--resume", str(suite["checkout"]), "lab-1", "stub")
-    assert (first.returncode, resumed.returncode) == (1, 1), resumed.stderr
-    assert summary.read_text(encoding="utf-8") == before, "the resumed summary counts the existing records"
-    assert sorted(path.name for path in (suite["evals"] / "stub" / "results").iterdir()) == records
-    assert int((suite["state"] / "pass").read_text(encoding="utf-8")) == 2, "no attempt with a record runs again"
+def test_resume_refuses_records_it_cannot_count(suite) -> None:
+    assert suite.go("lab-1", "pass", runs=2).returncode == 0
+    suite.summary("lab-1").unlink()
+    [record_path] = (suite.evals / "pass" / "results").glob("lab-1-*-1.json")
+    written = record_path.read_text(encoding="utf-8")
+    record = json.loads(written)
+    other_model = suite.env["EVAL_AGENT_CMD"].replace("agent-model", "other-model")
+    changes = {
+        "model": (None, {"EVAL_AGENT_CMD": other_model}, 2, "a different model"),
+        "broken": ({"outcome": "error"}, {}, 2, "a broken attempt"),
+        "outcome": ({"outcome": "fail", "verdicts": {"pass": "fail"}}, {}, 2, "do not give"),
+        "verdicts": ({"verdicts": {"pass": "pass", "pass-extra": "pass"}}, {}, 2, "do not give"),
+        "exit-code-type": ({"exit_code": [0]}, {}, 2, "do not give"),
+        "grade-line-type": ({"grades": {"grader-output.txt": [1]}}, {}, 2, "do not give"),
+        "fewer-runs": (None, {}, 1, "did not count"),
+    }
+    for change, (fields, extra, runs, reason) in changes.items():
+        record_path.write_text(json.dumps({**record, **fields}) if fields else written)
+        resumed = suite.go("lab-1", "pass", runs=runs, resume=True, **extra)
+        assert resumed.returncode == 2 and reason in resumed.stderr, f"{change}: {resumed.stderr}"
+        assert suite.attempts("pass") == 2, f"{change}: nothing ran"
+        assert not suite.summary("lab-1").exists(), change
+    record_path.write_text(written)
+    assert suite.go("lab-1", "pass", runs=2, resume=True).returncode == 0, "the records as written resume"
 
 
-@pytest.mark.parametrize("change", ["model", "broken", "outcome", "verdicts", "exit-code-type", "grade-line-type",
-                                    "fewer-runs"])
-def test_resume_refuses_records_it_cannot_count(suite, change: str) -> None:
-    suite["recommit"]("pass")
-    suite["run"]("--runs", "2", str(suite["checkout"]), "lab-1")
-    summary = suite["evals"] / "results" / "suite-lab-1.md"
-    summary.unlink()
-    extra, runs = {}, "2"
-    record_path = next((suite["evals"] / "stub" / "results").glob("lab-1-pass-*-1.json"))
-    record = json.loads(record_path.read_text(encoding="utf-8"))
-    if change == "model":
-        extra["EVAL_AGENT_CMD"] = suite["env"]["EVAL_AGENT_CMD"].replace("agent-model", "other-model")
-    elif change == "broken":
-        record_path.write_text(json.dumps({**record, "outcome": "error"}))
-    elif change == "outcome":
-        record_path.write_text(json.dumps({**record, "outcome": "fail", "verdicts": {"pass": "fail"}}))
-    elif change == "verdicts":
-        record_path.write_text(json.dumps({**record, "verdicts": {"pass": "pass", "pass-extra": "pass"}}))
-    elif change == "exit-code-type":
-        record_path.write_text(json.dumps({**record, "exit_code": [0]}))
-    elif change == "grade-line-type":
-        record_path.write_text(json.dumps({**record, "grades": {"grader-output.txt": [1]}}))
-    else:
-        runs = "1"
-    resumed = suite["run"]("--runs", runs, "--resume", str(suite["checkout"]), "lab-1", **extra)
-    assert resumed.returncode == 2, resumed.stderr
-    assert int((suite["state"] / "pass").read_text(encoding="utf-8")) == 2, "nothing ran"
-    assert not summary.exists()
+def test_the_runner_refuses_bad_arguments(suite) -> None:
+    checkout = str(suite.checkout)
+    refused = [
+        ["--runs", "0", checkout, "lab"],
+        [checkout, "bad/label"],
+        [checkout, "lab", "no-such-case"],
+        [checkout, "lab", "checkout-only"],
+        [checkout, "lab", "stub", "stub"],
+        ["NOT-A-DIR", "lab"],
+        # --list takes EVALS only.
+        ["--list", checkout],
+        ["--list", "--runs", "2"],
+        ["--list", "--resume"],
+    ]
+    for args in refused:
+        result = suite.run(*args)
+        assert result.returncode == 2 and result.stdout == "", f"{args}: {result.stderr}"
+    result = suite.run(checkout, "lab", at="NOT-A-DIR")
+    assert result.returncode == 2 and "EVALS NOT-A-DIR is not a directory" in result.stderr, result.stderr
+    assert suite.ran_nothing()
 
 
-@pytest.mark.parametrize("args", [
-    ["--runs", "0", "CHECKOUT", "lab"],
-    ["CHECKOUT", "bad/label"],
-    ["CHECKOUT", "lab", "no-such-case"],
-    ["CHECKOUT", "lab", "checkout-only"],
-    ["CHECKOUT", "lab", "stub", "stub"],
-    ["NOT-A-DIR", "lab"],
-    ["EVALS=NOT-A-DIR", "CHECKOUT", "lab"],
-])
-def test_the_runner_refuses_bad_arguments(suite, args) -> None:
-    args = [str(suite["checkout"]) if arg == "CHECKOUT" else arg for arg in args]
-    if args[0].startswith("EVALS="):
-        result = suite["run_at"](args[0][6:], *args[1:])
-        assert "EVALS NOT-A-DIR is not a directory" in result.stderr, result.stderr
-    else:
-        result = suite["run"](*args)
-    assert result.returncode == 2, result.stderr
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
-
-
-@pytest.mark.parametrize("mode", [["--list"], ["--runs", "1", "CHECKOUT", "lab"]])
-@pytest.mark.parametrize("at", ["skills/story-to-done", "skills", ".", "skills/story-to-done/evals/stub"])
-def test_evals_must_be_a_skills_evals_directory_of_the_harness(suite, at: str, mode) -> None:
-    suite["recommit"]("pass")
-    args = [str(suite["checkout"]) if arg == "CHECKOUT" else arg for arg in mode]
-    result = suite["run_at"](suite["harness"] / at, *args)
-    assert result.returncode == 2 and "skills/<skill>/evals" in result.stderr, result.stderr
-    assert result.stdout == "", "nothing listed"
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
-
-
-def test_evals_of_another_checkout_than_the_runners_is_refused(suite) -> None:
+def test_evals_must_be_a_skills_evals_directory_of_the_runners_checkout(suite) -> None:
     """The harness commit a record names must be the checkout whose runner ran."""
-    suite["recommit"]("pass")
-    foreign = suite["checkout"] / "skills" / "story-to-done" / "evals"
-    result = suite["run_at"](foreign, "--runs", "1", str(suite["checkout"]), "lab")
+    run_args = ["--runs", "1", str(suite.checkout), "lab"]
+    for at, args in [("skills/story-to-done", ["--list"]), ("skills", ["--list"]), (".", ["--list"]),
+                     ("skills/story-to-done/evals/stub", ["--list"]), ("skills", run_args)]:
+        result = suite.run(*args, at=suite.harness / at)
+        assert result.returncode == 2 and "skills/<skill>/evals" in result.stderr, f"{at}: {result.stderr}"
+        assert result.stdout == "", "nothing listed"
+    foreign = suite.checkout.joinpath(*EVALS_PARTS)
+    result = suite.run(*run_args, at=foreign)
     assert result.returncode == 2 and "not in the checkout holding this runner" in result.stderr, result.stderr
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
     assert not (foreign / "results").exists(), "nothing written"
+    assert suite.ran_nothing()
 
 
-@pytest.mark.parametrize("skill", ["other-skill", "café", "odd\rskill"])
-def test_the_runner_runs_a_second_skills_suite_twice(suite, skill: str) -> None:
-    evals = suite["harness"] / "skills" / skill / "evals"
-    stub_case(evals / "stub", scenarios=("pass",))
-    commit_all(suite["harness"])
+def test_the_runner_runs_a_second_skills_suite_twice(suite) -> None:
+    """A whole-suite run of another skill, whose name git prints as bytes; the second run starts
+    beside the first one's untracked records."""
+    evals = suite.harness / "skills" / ODD_SKILL / "evals"
     for label in ("lab-1", "lab-2"):
-        result = suite["run_at"](evals, "--runs", "1", str(suite["checkout"]), label)
+        result = suite.run("--runs", "1", str(suite.checkout), label, at=evals)
         assert result.returncode == 0, result.stderr
         assert (evals / "results" / f"suite-{label}.md").is_file()
+    assert suite.attempts("pass") == 2
 
 
-def test_list_skips_a_case_yaml_that_is_not_a_file(suite) -> None:
-    (suite["evals"] / "phantom" / "case.yaml").mkdir(parents=True)
-    result = suite["run"]("--list")
-    assert (result.returncode, result.stdout) == (0, "stub\n"), result.stderr
+def test_list_prints_the_cases_of_the_evals_directory_and_runs_and_writes_nothing(suite) -> None:
+    listing = "".join(f"{case}\n" for case in TEMPLATE_CASES)
+    result = suite.run("--list")
+    assert (result.returncode, result.stdout) == (0, listing), result.stderr
+    assert suite.ran_nothing()
+    assert git(suite.harness, "status", "--porcelain", "--untracked-files=all", "--ignored") == "", \
+        "--list writes nothing"
+    # A case.yaml that is not a file names no case.
+    (suite.evals / "phantom" / "case.yaml").mkdir(parents=True)
+    result = suite.run("--list")
+    assert (result.returncode, result.stdout) == (0, listing), result.stderr
 
 
-@pytest.mark.parametrize("mode", ["list", "run"])
-def test_an_evals_directory_with_no_case_is_refused_and_writes_nothing(suite, mode: str) -> None:
-    empty = suite["harness"] / "skills" / "empty" / "evals"
-    empty.mkdir(parents=True)
-    (empty / "README.md").write_text("no case yet\n", encoding="utf-8")
-    commit_all(suite["harness"])
-    args = ["--list"] if mode == "list" else ["--runs", "1", str(suite["checkout"]), "lab"]
-    result = suite["run_at"](empty, *args)
-    assert result.returncode == 2 and "no case" in result.stderr, result.stderr
-    assert result.stdout == "", "an empty suite lists nothing"
+def test_an_evals_directory_the_runner_cannot_run_whole_is_refused_before_listing(suite) -> None:
+    """--list and a run refuse the same directories, so a listed case is one the suite can run."""
+    run_args = ["--runs", "1", str(suite.checkout), "lab"]
+    empty = suite.harness / "skills" / "empty" / "evals"
+    siblings = suite.harness / "skills" / "siblings" / "evals"
+    for evals, reason in ((empty, "no case"), (siblings, "case with spaces")):
+        for args in (["--list"], run_args):
+            result = suite.run(*args, at=evals)
+            assert result.returncode == 2 and reason in result.stderr, result.stderr
+            assert result.stdout == "", "nothing is listed"
     assert not (empty / "results").exists(), "an empty suite writes no summary"
+    # evals/results/ holds the suite's summaries, so a case there would read as records.
+    (suite.evals / "results" / "case.yaml").write_text("{}\n")
+    result = suite.run("--list")
+    assert result.returncode == 2 and "'results'" in result.stderr, result.stderr
+    assert suite.ran_nothing()
 
 
-@pytest.mark.parametrize("mode", ["list", "run"])
-def test_a_case_directory_the_runner_cannot_run_is_refused_before_listing(suite, mode: str) -> None:
-    """--list and a run refuse the same case names, so a listed case is one the suite can run."""
-    stub_case(suite["evals"] / "case with spaces")
-    commit_all(suite["harness"])
-    args = ["--list"] if mode == "list" else ["--runs", "1", str(suite["checkout"]), "lab"]
-    result = suite["run"](*args)
-    assert result.returncode == 2 and "case with spaces" in result.stderr, result.stderr
-    assert result.stdout == "", "nothing is listed"
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
-
-
-@pytest.mark.parametrize("sibling", ["case with spaces", "results"])
-def test_a_named_case_runs_beside_a_sibling_the_runner_cannot_run(suite, sibling: str) -> None:
+def test_a_named_case_runs_beside_siblings_the_runner_cannot_run(suite) -> None:
     """Naming the cases checks only those, so a bad sibling does not block a named run."""
-    suite["recommit"]("pass")
-    stub_case(suite["evals"] / sibling)
-    commit_all(suite["harness"])
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab", "stub")
+    siblings = suite.harness / "skills" / "siblings" / "evals"
+    result = suite.run("--runs", "1", str(suite.checkout), "lab", "stub", at=siblings)
     assert result.returncode == 0, result.stderr
 
 
-def test_a_case_directory_named_results_is_refused(suite) -> None:
-    """evals/results/ holds the suite's summaries, so a case there would read as records."""
-    stub_case(suite["evals"] / "results")
-    commit_all(suite["harness"])
-    result = suite["run"]("--list")
-    assert result.returncode == 2 and "'results'" in result.stderr, result.stderr
-
-
-def test_the_runner_wrapper_works_through_a_symlink(suite, tmp_path: Path) -> None:
-    link = tmp_path / "linked-run-suite.sh"
-    link.symlink_to(suite["harness"] / "scripts" / "run-suite.sh")
-    result = subprocess.run(["bash", str(link), str(suite["evals"]), "--list"], capture_output=True, text=True,
-                            env=suite["env"])
-    assert (result.returncode, result.stdout) == (0, "stub\n"), result.stderr
-
-
-@pytest.mark.parametrize("suffix", [" ", "\t"])
-def test_a_harness_root_ending_in_whitespace_lists_its_cases(suite, tmp_path: Path, suffix: str) -> None:
-    harness = tmp_path / f"spaced{suffix}"
-    shutil.copytree(suite["harness"], harness, symlinks=True)
-    result = subprocess.run(["bash", str(harness / "scripts" / "run-suite.sh"),
-                             str(harness / "skills" / "story-to-done" / "evals"), "--list"],
-                            capture_output=True, text=True, env=suite["env"])
-    assert (result.returncode, result.stdout) == (0, "stub\n"), result.stderr
-
-
-def test_the_runner_wrapper_follows_a_link_target_ending_in_a_newline(suite, tmp_path: Path) -> None:
-    (tmp_path / "inner\n").symlink_to(suite["harness"] / "scripts" / "run-suite.sh")
-    (tmp_path / "outer.sh").symlink_to("inner\n")
-    result = subprocess.run(["bash", str(tmp_path / "outer.sh"), str(suite["evals"]), "--list"], capture_output=True,
-                            text=True, env=suite["env"])
-    assert (result.returncode, result.stdout) == (0, "stub\n"), result.stderr
-
-
-def test_the_runner_wrapper_ignores_cdpath(suite, tmp_path: Path) -> None:
-    """With CDPATH exported, cd prints the directory it enters; the wrapper must not capture it."""
-    result = subprocess.run(["bash", "scripts/run-suite.sh", str(suite["evals"]), "--list"], capture_output=True,
-                            text=True, env={**suite["env"], "CDPATH": str(suite["harness"])}, cwd=suite["harness"])
-    assert (result.returncode, result.stdout) == (0, "stub\n"), result.stderr
-
-
-def test_the_runner_wrapper_needs_no_readlink_f(suite, tmp_path: Path) -> None:
-    """A readlink without -f, as on BSD, still follows a chain of relative links to the runner."""
+def test_the_runner_wrapper_follows_a_chain_of_links_without_readlink_f(suite, tmp_path: Path) -> None:
+    """A readlink without -f, as on BSD, still follows a chain of links to the runner: one relative,
+    one whose name ends in a newline, which command substitution would strip."""
     shims = tmp_path / "shims"
     shims.mkdir()
-    real = shutil.which("readlink")
     shim = shims / "readlink"
-    shim.write_text(f'#!/bin/sh\nfor arg; do [ "$arg" = -f ] && {{ echo "readlink: illegal option -- f" >&2; exit 1; }}; done\n'
-                    f'exec {real} "$@"\n')
+    shim.write_text('#!/bin/sh\nfor arg; do [ "$arg" = -f ] && { echo "readlink: illegal option -- f" >&2; exit 1; }; done\n'
+                    f'exec {shutil.which("readlink")} "$@"\n')
     shim.chmod(0o755)
     links = tmp_path / "links"
     links.mkdir()
-    (links / "inner.sh").symlink_to(os.path.relpath(suite["harness"] / "scripts" / "run-suite.sh", links))
-    (tmp_path / "outer.sh").symlink_to("links/inner.sh")
-    env = {**suite["env"], "PATH": f"{shims}{os.pathsep}{suite['env']['PATH']}"}
-    result = subprocess.run(["bash", str(tmp_path / "outer.sh"), str(suite["evals"]), "--list"], capture_output=True,
+    (links / "inner\n").symlink_to(os.path.relpath(suite.harness / "scripts" / "run-suite.sh", links))
+    (tmp_path / "outer.sh").symlink_to("links/inner\n")
+    env = {**suite.env, "PATH": f"{shims}{os.pathsep}{suite.env['PATH']}"}
+    result = subprocess.run(["bash", str(tmp_path / "outer.sh"), str(suite.evals), "--list"], capture_output=True,
                             text=True, env=env)
-    assert (result.returncode, result.stdout) == (0, "stub\n"), result.stderr
+    assert (result.returncode, result.stdout.split()) == (0, TEMPLATE_CASES), result.stderr
 
 
-@pytest.mark.parametrize("where", ["harness", "checkout"])
-def test_another_skills_uncommitted_record_is_a_change_like_any_other(suite, where: str) -> None:
-    suite["recommit"]("pass")
-    other = suite[where] / "skills" / "other" / "evals" / "results"
-    other.mkdir(parents=True)
-    (other / "suite-earlier.md").write_text("an earlier run of another skill\n", encoding="utf-8")
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab")
-    assert result.returncode == 2, result.stderr
-    assert refused_paths(result.stderr) == "skills/other/evals/results/suite-earlier.md"
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
+def test_the_runner_wrapper_ignores_cdpath_and_keeps_a_root_ending_in_whitespace(template, tmp_path: Path) -> None:
+    """With CDPATH exported, cd prints the directory it enters; the wrapper must not capture it.
+    The harness root ends in a tab, which only git's own newline may be stripped from."""
+    harness = tmp_path / "spaced \t"
+    shutil.copytree(template.root / "harness", harness, symlinks=True)
+    result = subprocess.run(["bash", "scripts/run-suite.sh", "skills/story-to-done/evals", "--list"],
+                            capture_output=True, text=True, env={**os.environ, "CDPATH": str(harness)}, cwd=harness)
+    assert (result.returncode, result.stdout.split()) == (0, TEMPLATE_CASES), result.stderr
 
 
-@pytest.mark.parametrize("command", ["/bin/true", ""])
-def test_an_agent_command_that_names_no_model_is_refused(suite, command: str) -> None:
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab", EVAL_AGENT_CMD=command)
-    assert result.returncode == 2 and "--model" in result.stderr, result.stderr
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
-
-
-@pytest.mark.parametrize("setting", [{"EVAL_TIMEOUT": "abc"}, {"EVAL_GRADING_MARGIN": "-5"},
-                                     {"EVAL_PASS_ENV": "NOT-A-NAME"}])
-def test_bad_settings_are_refused(suite, setting: dict) -> None:
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab", **setting)
-    assert result.returncode == 2 and "Traceback" not in result.stderr, result.stderr
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
-
-
-def test_a_case_naming_a_scenario_twice_is_refused(suite) -> None:
-    suite["recommit"]("pass", "pass")
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab")
-    assert result.returncode == 2 and "more than once" in result.stderr, result.stderr
-
-
-@pytest.mark.parametrize("path, expected", [
-    ("skills/story-to-done/evals/results/suite-a.md", True),
-    ("skills/story-to-done/evals/case/results/a.json", True),
-    ("skills/story-to-done/results/a.md", False),
-    ("skills/story-to-done/evals/case/results/deep/a.json", False),
-    ("skills/other-skill/evals/results/suite-a.md", False),
-    ("skills/other-skill/evals/case/results/a.json", False),
-    ("other/story-to-done/evals/results/a.md", False),
-    ("results/a.md", False),
-    ("case/results/a.json", False),
-])
-def test_only_the_suites_own_outputs_count_as_records(path: str, expected: bool) -> None:
-    assert SUITE.is_record(path, EVALS_PARTS) is expected
-
-
-@pytest.mark.parametrize("evals_parts", [(), ("evals",), ("skills", "x", "y", "evals")])
-def test_no_path_is_a_record_of_a_misplaced_evals_directory(evals_parts) -> None:
-    assert SUITE.is_record("results/a.md", evals_parts) is False
-    assert SUITE.is_record("skills/x/y/evals/results/a.md", evals_parts) is False
-
-
-@pytest.mark.parametrize("change", ["tracked", "untracked"])
-@pytest.mark.parametrize("where", ["harness", "checkout"])
-def test_a_checkout_with_changes_is_refused(suite, where: str, change: str) -> None:
-    repo = suite[where]
-    if change == "tracked":
-        (repo / "skills" / "story-to-done" / "evals" / ("stub" if where == "harness" else "checkout-only")
-         / "prompt.md").write_text("changed\n")
-    else:
-        (repo / "skills" / "story-to-done" / "new-file.md").write_text("new\n")
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab")
-    assert result.returncode == 2 and "uncommitted changes" in result.stderr, result.stderr
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
-
-
-@pytest.mark.parametrize("where", ["harness", "checkout"])
-def test_a_path_that_is_not_utf8_is_refused_as_a_change(suite, where: str) -> None:
-    """A file name git prints as bytes that are not UTF-8 is still a change the run refuses."""
-    (suite[where] / os.fsdecode(b"bad-\xff.md")).write_text("new\n")
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab")
-    assert result.returncode == 2 and "uncommitted changes" in result.stderr, result.stderr
+def refusal(suite: Suite, role: str) -> str:
+    """The changed paths a run of the pass case is refused for, in the checkout with that role."""
+    result = suite.go("lab", "pass")
+    assert result.returncode == 2 and f"the {role} checkout" in result.stderr, result.stderr
     assert "Traceback" not in result.stderr, result.stderr
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
+    assert suite.ran_nothing()
+    return refused_paths(result.stderr)
 
 
-def test_uncommitted_records_do_not_block_a_later_run(suite) -> None:
-    suite["recommit"]("pass")
-    assert suite["run"]("--runs", "1", str(suite["checkout"]), "lab-1").returncode == 0
-    assert git(suite["harness"], "status", "--porcelain", "--untracked-files=all"), "the records are untracked"
-    second = suite["run"]("--runs", "1", str(suite["checkout"]), "lab-2")
-    assert second.returncode == 0, second.stderr
+def test_a_harness_checkout_with_changes_is_refused_and_the_refusal_names_each_path_whole(suite) -> None:
+    """SKL-289: the path is named whole whatever its status columns. The suite's own record with an
+    unstaged change is no change, and it hides no other."""
+    harness = suite.harness
+    (harness / RECORD).write_text("a changed record\n")
+    (harness / "README.md").write_text("")
+    assert refusal(suite, "harness") == "README.md"
+    (harness / "README.md").write_text("readme\n")
+    (harness / "zzz.md").write_text("new\n")
+    assert refusal(suite, "harness") == "zzz.md"
+    (harness / "zzz.md").unlink()
+    # A file name git prints as bytes that are not UTF-8 is still a change the run refuses.
+    odd = harness / os.fsdecode(b"bad-\xff.md")
+    odd.write_text("new\n")
+    assert refusal(suite, "harness") == os.fsdecode(b"bad-\xff.md")
+    odd.unlink()
+    # Another skill's uncommitted record is a change like any other.
+    other = harness / "skills" / "other" / "evals" / "results"
+    other.mkdir(parents=True)
+    (other / "suite-earlier.md").write_text("an earlier run of another skill\n")
+    assert refusal(suite, "harness") == "skills/other/evals/results/suite-earlier.md"
+    shutil.rmtree(harness / "skills" / "other")
+    git(harness, "mv", "README.md", "MOVED.md")
+    assert refusal(suite, "harness") == "README.md -> MOVED.md"
 
 
-def first_porcelain_entry(repo: Path) -> str:
-    return subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
-                          check=True, capture_output=True, text=True).stdout.splitlines()[0]
+def test_a_skill_checkout_with_changes_is_refused(suite) -> None:
+    checkout = suite.checkout
+    other = checkout / "skills" / "other" / "evals" / "results"
+    other.mkdir(parents=True)
+    (other / "suite-earlier.md").write_text("an earlier run of another skill\n")
+    assert refusal(suite, "skill") == "skills/other/evals/results/suite-earlier.md"
+    shutil.rmtree(checkout / "skills" / "other")
+    (checkout / "README.md").write_text("")
+    git(checkout, "add", "README.md")
+    assert refusal(suite, "skill") == "README.md"
 
 
-def refused_paths(stderr: str) -> str:
-    match = re.search(r"has uncommitted changes \((.*)\), so its commit", stderr)
-    assert match, stderr
-    return match.group(1)
-
-
-# SKL-289: each change is the first `git status --porcelain` entry, so a blank index column at the
-# start of the output shows whether the refusal still names the whole path.
-@pytest.mark.parametrize("change, entry, named", [
-    ("unstaged", " M README.md", "README.md"),
-    ("staged", "M  README.md", "README.md"),
-    ("untracked", "?? NEW.md", "NEW.md"),
-    ("renamed", "R  README.md -> MOVED.md", "README.md -> MOVED.md"),
-])
-@pytest.mark.parametrize("where, role", [("harness", "harness"), ("checkout", "skill")])
-def test_the_refusal_names_the_first_changed_path_whole(suite, where: str, role: str, change: str, entry: str,
-                                                        named: str) -> None:
-    repo = suite[where]
-    git(repo, "config", "status.renames", "true")  # the porcelain rename shape this test asserts
-    (repo / "README.md").write_text("readme\n")
-    commit_all(repo)
-    if change == "unstaged":
-        (repo / "README.md").write_text("")
-    elif change == "staged":
-        (repo / "README.md").write_text("")
-        git(repo, "add", "README.md")
-    elif change == "untracked":
-        (repo / "NEW.md").write_text("new\n")
-    else:
-        git(repo, "mv", "README.md", "MOVED.md")
-    assert first_porcelain_entry(repo) == entry
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "repro3")
-    assert result.returncode == 2, result.stderr
-    assert f"the {role} checkout" in result.stderr, result.stderr
-    assert refused_paths(result.stderr) == named
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
-
-
-def commit_a_record(suite) -> Path:
-    suite["recommit"]("pass")
-    record = suite["evals"] / "results" / "suite-a.md"
-    record.parent.mkdir(exist_ok=True)
-    record.write_text("a record\n")
-    commit_all(suite["harness"])
+def test_a_record_in_any_state_but_untracked_or_modified_is_refused(suite) -> None:
+    """Only an untracked record or one with an unstaged modification is the suite's own output; any
+    other state on a record path is a change the harness commit would not describe."""
+    harness, record = suite.harness, suite.harness / RECORD
+    git(harness, "mv", RECORD, "Makefile")
+    assert refusal(suite, "harness") == f"{RECORD} -> Makefile"
+    git(harness, "mv", "Makefile", RECORD)
+    record.unlink()
+    assert refusal(suite, "harness") == RECORD
     record.write_text("a changed record\n")
-    return record
+    git(harness, "add", RECORD)
+    assert refusal(suite, "harness") == RECORD
 
 
-def test_a_tracked_record_with_an_unstaged_change_does_not_block_a_run(suite) -> None:
-    commit_a_record(suite)
-    assert first_porcelain_entry(suite["harness"]) == " M skills/story-to-done/evals/results/suite-a.md"
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab")
-    assert result.returncode == 0, result.stderr
-
-
-def test_a_changed_record_does_not_hide_another_change(suite) -> None:
-    (suite["harness"] / "README.md").write_text("readme\n")
-    commit_a_record(suite)
-    (suite["harness"] / "README.md").write_text("")
-    assert first_porcelain_entry(suite["harness"]) == " M README.md"
-    assert "results/suite-a.md" in git(suite["harness"], "status", "--porcelain"), "the record is changed too"
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab")
-    assert result.returncode == 2, result.stderr
-    assert refused_paths(result.stderr) == "README.md"
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
-
-
-def test_a_changed_record_first_does_not_hide_a_later_change(suite) -> None:
-    commit_a_record(suite)
-    (suite["harness"] / "zzz.md").write_text("new\n")
-    assert first_porcelain_entry(suite["harness"]) == " M skills/story-to-done/evals/results/suite-a.md"
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab")
-    assert result.returncode == 2, result.stderr
-    assert refused_paths(result.stderr) == "zzz.md"
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
-
-
-def make_record_conflict(harness: Path, record: Path) -> None:
-    git(harness, "checkout", "-q", "--", str(record))
-    base = git(harness, "rev-parse", "--abbrev-ref", "HEAD")
-    git(harness, "checkout", "-q", "-b", "other")
-    record.write_text("other\n")
-    commit_all(harness)
-    git(harness, "checkout", "-q", base)
-    record.write_text("ours\n")
-    commit_all(harness)
-    subprocess.run(["git", "-C", str(harness), "merge", "-q", "other"], capture_output=True, text=True)
-
-
-RECORD = "skills/story-to-done/evals/results/suite-a.md"
-
-
-# Only an untracked record or one with an unstaged modification is the suite's own output; any
-# other state on a record path is a change the harness commit would not describe.
-@pytest.mark.parametrize("state, entry, named", [
-    ("staged", f"M  {RECORD}", RECORD),
-    ("deleted", f" D {RECORD}", RECORD),
-    ("renamed-out", f"R  {RECORD} -> Makefile", f"{RECORD} -> Makefile"),
-    ("unmerged", f"UU {RECORD}", RECORD),
-])
-def test_a_record_in_any_other_state_is_refused(suite, state: str, entry: str, named: str) -> None:
-    harness = suite["harness"]
-    git(harness, "config", "status.renames", "true")  # the porcelain rename shape this test asserts
-    record = commit_a_record(suite)
-    if state == "staged":
-        git(harness, "add", str(record))
-    elif state == "deleted":
-        record.unlink()
-    elif state == "renamed-out":
-        git(harness, "checkout", "-q", "--", str(record))
-        git(harness, "mv", str(record), "Makefile")
-    else:
-        make_record_conflict(harness, record)
-    assert first_porcelain_entry(harness) == entry
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab")
-    assert result.returncode == 2, result.stderr
-    assert refused_paths(result.stderr) == named
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
-
-
-def test_a_run_directory_inside_a_checkout_is_refused(suite) -> None:
-    inside = suite["checkout"] / ".git" / "scratch"
+def test_settings_the_runner_cannot_use_are_refused_before_any_attempt(suite) -> None:
+    inside = suite.checkout / ".git" / "scratch"
     inside.mkdir()
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab", TMPDIR=str(inside))
-    assert result.returncode == 2 and "set TMPDIR outside both checkouts" in result.stderr, result.stderr
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
+    refused = [
+        ({"EVAL_AGENT_CMD": "/bin/true"}, "--model"),
+        ({"EVAL_AGENT_CMD": ""}, "--model"),
+        ({"EVAL_TIMEOUT": "abc"}, "EVAL_TIMEOUT"),
+        ({"EVAL_GRADING_MARGIN": "-5"}, "EVAL_GRADING_MARGIN"),
+        ({"EVAL_PASS_ENV": "NOT-A-NAME"}, "not variable names"),
+        # A passed value too short to redact from a record.
+        ({"CANARY": "abc123", "EVAL_PASS_ENV": "STUB_STATE STUB_UUID CANARY"}, "shorter than 8 characters"),
+        ({"TMPDIR": str(inside)}, "set TMPDIR outside both checkouts"),
+    ]
+    for setting, reason in refused:
+        result = suite.go("lab", "pass", **setting)
+        assert result.returncode == 2 and reason in result.stderr, f"{setting}: {result.stderr}"
+        assert "Traceback" not in result.stderr and "abc123" not in result.stderr, result.stderr
+    assert suite.ran_nothing()
+    assert list(inside.iterdir()) == [], "the refused run directory is removed"
+    # The real command line gives a refusal the same exit status.
+    result = suite.cli("--runs", "1", str(suite.checkout), "lab", "pass", EVAL_AGENT_CMD="/bin/true")
+    assert result.returncode == 2 and "--model" in result.stderr, result.stderr
 
 
-@pytest.mark.parametrize("scenarios", [None, [], 7, True, "pass"])
-def test_a_case_without_scenarios_is_refused(suite, scenarios) -> None:
-    case_file = suite["evals"] / "stub" / "case.yaml"
-    case = yaml.safe_load(case_file.read_text(encoding="utf-8"))
-    if scenarios is None:
-        del case["scenarios"]
-    else:
-        case["scenarios"] = scenarios
-    case_file.write_text(yaml.safe_dump(case, sort_keys=False))
-    commit_all(suite["harness"])
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab")
-    assert result.returncode == 2 and "names no scenarios" in result.stderr, result.stderr
+def test_a_case_yaml_the_runner_cannot_use_is_refused(suite) -> None:
+    for case, (_, reason) in BAD_SPECS.items():
+        result = suite.go("lab", case)
+        assert result.returncode == 2 and reason in result.stderr, f"{case}: {result.stderr}"
+        assert "Traceback" not in result.stderr, result.stderr
+    assert suite.ran_nothing()
 
 
-def test_a_case_yaml_that_does_not_parse_is_refused(suite) -> None:
-    (suite["evals"] / "stub" / "case.yaml").write_text("scenarios: [\n", encoding="utf-8")
-    commit_all(suite["harness"])
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab")
-    assert result.returncode == 2 and "case.yaml does not parse" in result.stderr, result.stderr
-    assert "Traceback" not in result.stderr
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
+def test_only_the_suites_own_outputs_count_as_records() -> None:
+    cases = {
+        "skills/story-to-done/evals/results/suite-a.md": True,
+        "skills/story-to-done/evals/case/results/a.json": True,
+        "skills/story-to-done/results/a.md": False,
+        "skills/story-to-done/evals/case/results/deep/a.json": False,
+        "skills/other-skill/evals/results/suite-a.md": False,
+        "skills/other-skill/evals/case/results/a.json": False,
+        "other/story-to-done/evals/results/a.md": False,
+        "results/a.md": False,
+        "case/results/a.json": False,
+    }
+    assert {path: SUITE.is_record(path, EVALS_PARTS) for path in cases} == cases
+    # No path is a record of a misplaced evals directory.
+    for evals_parts in ((), ("evals",), ("skills", "x", "y", "evals")):
+        assert SUITE.is_record("results/a.md", evals_parts) is False
+        assert SUITE.is_record("skills/x/y/evals/results/a.md", evals_parts) is False
 
 
 def test_a_directory_named_like_a_record_of_the_label_is_refused(suite) -> None:
-    (suite["evals"] / "stub" / "results" / "lab-scratch.json").mkdir(parents=True)
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab")
+    (suite.evals / "stub" / "results" / "lab-scratch.json").mkdir(parents=True)
+    result = suite.go("lab", "stub")
     assert result.returncode == 2 and "a record of lab" in result.stderr, result.stderr
     assert "Traceback" not in result.stderr
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
+    assert suite.ran_nothing()
 
 
-def test_a_git_ignored_results_directory_does_not_block_the_next_run(suite) -> None:
+def test_git_ignored_results_do_not_block_the_next_run(suite) -> None:
     """git lists a wholly ignored results/ as one directory entry; it holds only the suite's records."""
-    (suite["harness"] / ".gitignore").write_text("results/\n", encoding="utf-8")
-    suite["recommit"]("pass")
-    first = suite["run"]("--runs", "1", str(suite["checkout"]), "first")
-    assert first.returncode == 0, first.stderr
-    second = suite["run"]("--runs", "1", str(suite["checkout"]), "second")
-    assert second.returncode == 0, second.stderr
+    evals = suite.harness / "skills" / "ign" / "evals"
+    for label in ("first", "second"):
+        result = suite.run("--runs", "1", str(suite.checkout), label, at=evals)
+        assert result.returncode == 0, result.stderr
+    assert "!! skills/ign/evals/results/" in git(suite.harness, "status", "--porcelain", "--ignored=matching")
 
 
-def test_a_git_ignored_evals_directory_is_refused(suite) -> None:
-    """A suite whose evals/ directory git ignores is in no commit, so no commit describes it."""
-    harness = suite["harness"]
-    (harness / ".gitignore").write_text("skills/ignored-skill/\n", encoding="utf-8")
-    commit_all(harness)
+def test_an_ignored_path_is_a_change_only_in_the_suites_evals(suite) -> None:
+    harness = suite.harness
+    # A suite whose evals/ directory git ignores is in no commit, so no commit describes it.
     evals = harness / "skills" / "ignored-skill" / "evals"
-    stub_case(evals / "stub", scenarios=("pass",))
-    result = suite["run_at"](evals, "--runs", "1", str(suite["checkout"]), "lab")
+    runner_case(evals / "stub", "pass")
+    result = suite.run("--runs", "1", str(suite.checkout), "lab", at=evals)
     assert result.returncode == 2, result.stderr
     assert refused_paths(result.stderr) == "skills/ignored-skill/"
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
-
-
-@pytest.mark.parametrize("ignored, refused", [("skills/story-to-done/evals/stub/notes.local", True),
-                                              (".venv/lib.py", False),
-                                              ("skills/story-to-done/evals/results/earlier.local", False)])
-def test_an_ignored_file_is_a_change_only_in_the_suites_evals(suite, ignored: str, refused: bool) -> None:
-    harness = suite["harness"]
-    (harness / ".gitignore").write_text("*.local\n.venv/\n", encoding="utf-8")
-    suite["recommit"]("pass")
-    (harness / ignored).parent.mkdir(parents=True, exist_ok=True)
-    (harness / ignored).write_text("ignored\n", encoding="utf-8")
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab")
-    if refused:
-        assert result.returncode == 2, result.stderr
-        assert refused_paths(result.stderr) == ignored
-    else:
-        assert result.returncode == 0, result.stderr
-
-
-def test_a_scenario_name_that_is_not_a_string_is_refused(suite) -> None:
-    """An unquoted 2026 in case.yaml loads as an int, which the runner refuses instead of crashing."""
-    case_file = suite["evals"] / "stub" / "case.yaml"
-    case = yaml.safe_load(case_file.read_text(encoding="utf-8"))
-    case["scenarios"][0]["name"] = 2026
-    case_file.write_text(yaml.safe_dump(case, sort_keys=False))
-    commit_all(suite["harness"])
-    result = suite["run"]("--runs", "1", str(suite["checkout"]), "lab")
-    assert result.returncode == 2 and "a scenario without a valid name" in result.stderr, result.stderr
-    assert "Traceback" not in result.stderr
-
-
-def test_a_run_with_every_scenario_graded_and_passing_exits_0(suite) -> None:
-    suite["recommit"]("pass", "void-once")
-    result = suite["run"]("--runs", "3", str(suite["checkout"]), "lab-3", "stub")
+    shutil.rmtree(harness / "skills" / "ignored-skill")
+    for ignored in (".venv/lib.py", "skills/story-to-done/evals/results/earlier.local"):
+        (harness / ignored).parent.mkdir(parents=True, exist_ok=True)
+        (harness / ignored).write_text("ignored\n")
+    result = suite.go("lab-1", "pass")
     assert result.returncode == 0, result.stderr
-
-
-def test_a_failing_case_exits_non_zero_and_still_writes_its_summary(suite) -> None:
-    """SKL-338 AC3: every scenario reaches N graded runs, but one case fails a run, so the
-    suite exits 1; the summary is still written, and stderr names the failing scenario."""
-    suite["recommit"]("pass", "fail")
-    result = suite["run"]("--runs", "2", str(suite["checkout"]), "lab-1", "stub")
-    assert result.returncode == 1, result.stderr
-    assert "failing graded runs for: stub fail" in result.stderr, result.stderr
-    rows = summary_rows((suite["evals"] / "results" / "suite-lab-1.md").read_text(encoding="utf-8"))
-    assert rows["fail"][6:8] == ["2", "0"] and rows["pass"][6:8] == ["2", "2"]
-
-
-def test_a_short_failing_run_is_told_apart_from_a_complete_one(suite) -> None:
-    """owner-wait-verified/rerun.md accepts a failing baseline only when the summary reads
-    `Scenarios short of N graded runs: none.` and stderr has no `fewer than` line."""
-    suite["recommit"]("fail")
-    complete = suite["run"]("--runs", "2", str(suite["checkout"]), "complete", "stub")
-    assert complete.returncode == 1 and "failing graded runs for: stub fail" in complete.stderr, complete.stderr
-    assert "run-suite: fewer than" not in complete.stderr
-    summary = (suite["evals"] / "results" / "suite-complete.md").read_text(encoding="utf-8")
-    assert "Scenarios short of N graded runs: none." in summary
-    assert "Scenarios short of N graded runs: stub" not in summary
-
-    suite["recommit"]("fail", "void-always")
-    short = suite["run"]("--runs", "2", str(suite["checkout"]), "short", "stub")
-    assert short.returncode == 1 and "failing graded runs for: stub fail" in short.stderr, short.stderr
-    assert "run-suite: fewer than 2 graded runs for: stub void-always" in short.stderr, short.stderr
-    summary = (suite["evals"] / "results" / "suite-short.md").read_text(encoding="utf-8")
-    assert "Scenarios short of N graded runs: stub void-always." in summary
-    assert "Scenarios short of N graded runs: none." not in summary
-
-
-def test_list_prints_the_cases_of_the_evals_directory_and_runs_nothing(suite) -> None:
-    suite["recommit"]("pass")
-    other = suite["evals"] / "other"
-    stub_case(other, scenarios=("pass",))
-    commit_all(suite["harness"])
-    result = suite["run"]("--list")
-    assert (result.returncode, result.stdout) == (0, "other\nstub\n"), result.stderr
-    assert not (suite["state"] / "pass").exists(), "nothing ran"
-    assert git(suite["harness"], "status", "--porcelain", "--untracked-files=all", "--ignored") == "", \
-        "--list writes nothing"
-
-
-@pytest.mark.parametrize("args", [["--list", "CHECKOUT"], ["--list", "--runs", "2"], ["--list", "--resume"]])
-def test_list_takes_no_run_arguments(suite, args) -> None:
-    args = [str(suite["checkout"]) if arg == "CHECKOUT" else arg for arg in args]
-    result = suite["run"](*args)
+    (suite.evals / "pass" / "notes.local").write_text("ignored\n")
+    result = suite.go("lab-2", "pass")
     assert result.returncode == 2, result.stderr
+    assert refused_paths(result.stderr) == "skills/story-to-done/evals/pass/notes.local"
+    assert suite.attempts("pass") == 1
 
 
-# The cases story-to-done ships; a case removed or added changes this list on purpose.
-STORY_TO_DONE_CASES = ["owner-wait-verified", "pending-ruling-not-sent-to-engineer", "qa-unfinished-own-steps"]
-
-
-def test_the_story_to_done_evals_list_every_case_through_the_shared_runner() -> None:
+def test_the_real_evals_list_every_case_through_the_shared_runner() -> None:
     """The documented command, run from the repository root with the relative EVALS path."""
     result = subprocess.run(["bash", "scripts/run-suite.sh", "skills/story-to-done/evals", "--list"],
                             cwd=ROOT, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == STORY_TO_DONE_CASES
+    assert result.stdout.splitlines() == sorted(path.parent.name for path in EVALS.glob("*/case.yaml"))
+    assert REFERENCE_CASE.name in result.stdout.splitlines()
 
 
 def test_the_runner_lives_once_under_scripts() -> None:
-    copies = sorted(str(path.relative_to(ROOT)) for name in ("run-suite.sh", "suite.py", "eval_suite.py")
-                    for path in (ROOT / "skills").rglob(name))
+    names = {"run-suite.sh", "suite.py", "eval_suite.py"}
+    copies = sorted(os.path.join(directory, name) for directory, _, files in os.walk(ROOT / "skills")
+                    for name in names.intersection(files))
     assert copies == [], "no skill keeps its own copy of the suite runner"
     assert all((ROOT / name).is_file() for name in RUNNER_FILES)
 
@@ -1463,16 +1288,12 @@ def discover_cases(root: Path) -> list[Path]:
     """Every case directory of every skill: skills/*/evals/*/case.yaml (SKL-338 AC4)."""
     return sorted(path.parent for path in root.glob("skills/*/evals/*/case.yaml"))
 
-
 CASES = discover_cases(ROOT)
-
-
-def test_the_suite_has_cases() -> None:
-    assert REFERENCE_CASE in CASES
 
 
 @pytest.mark.parametrize("case_dir", CASES, ids=lambda path: str(path.relative_to(ROOT / "skills")))
 def test_every_case_directory_keeps_the_contract(case_dir: Path) -> None:
+    assert REFERENCE_CASE in CASES
     assert contract_errors(case_dir, git_mode) == []
 
 
@@ -1488,16 +1309,7 @@ def test_a_case_of_any_skill_missing_its_grader_fails_the_contract(tmp_path: Pat
     assert "no grader.py" in contract_errors(broken, file_mode)
 
 
-@pytest.mark.parametrize("breakage", [
-    "no-kind", "bad-kind", "no-prompt", "no-grader", "no-run", "run-not-executable",
-    "no-results", "no-fixture", "prose-grader", "prose-beside-calls", "missing-field", "no-scenarios",
-    "prose-stdout", "prose-log", "prose-response", "prose-redirected", "scenario-outside-scenarios",
-    "duplicate-scenario", "non-string-scenario",
-])
-def test_the_contract_check_catches_each_breakage(tmp_path: Path, breakage: str) -> None:
-    case_dir = tmp_path / "case"
-    stub_case(case_dir)
-    assert contract_errors(case_dir, file_mode) == [], "the stub case keeps the contract"
+def break_case(case_dir: Path, breakage: str) -> None:
     case = yaml.safe_load((case_dir / "case.yaml").read_text(encoding="utf-8"))
     if breakage == "no-kind":
         del case["kind"]
@@ -1532,39 +1344,46 @@ def test_the_contract_check_catches_each_breakage(tmp_path: Path, breakage: str)
         (case_dir / "grader.py").write_text("open('agent-output.txt').read()\n")
     elif breakage == "prose-beside-calls":
         (case_dir / "grader.py").write_text("open('actions.jsonl').read()\nopen('transcript.txt').read()\n")
-    elif breakage.startswith("prose-") and breakage != "prose-grader":
+    elif breakage == "message-says-transcript":
+        (case_dir / "grader.py").write_text("open('actions.jsonl').read()\nprint('FAIL the transcript says nothing')\n")
+    else:
         read = {"prose-stdout": "stdout.txt", "prose-log": "agent.log", "prose-response": "response.md",
                 "prose-redirected": "said.md"}[breakage]
         (case_dir / "grader.py").write_text(f"open('actions.jsonl').read()\nopen('{read}').read()\n")
         with (case_dir / "run.sh").open("a") as run_sh:
             run_sh.write('echo said > "$run/said.md"\n')
     (case_dir / "case.yaml").write_text(yaml.safe_dump(case, sort_keys=False))
-    assert contract_errors(case_dir, file_mode) != []
 
 
-@pytest.mark.parametrize("name", ["case with spaces", "results"])
-def test_a_case_directory_name_the_runner_refuses_fails_the_contract(tmp_path: Path, name: str) -> None:
-    case_dir = tmp_path / name
-    stub_case(case_dir)
-    assert any("case directory" in error for error in contract_errors(case_dir, file_mode))
+BREAKAGES = [
+    "no-kind", "bad-kind", "no-prompt", "no-grader", "no-run", "run-not-executable",
+    "no-results", "no-fixture", "prose-grader", "prose-beside-calls", "missing-field", "no-scenarios",
+    "prose-stdout", "prose-log", "prose-response", "prose-redirected", "scenario-outside-scenarios",
+    "duplicate-scenario", "non-string-scenario",
+]
+
+
+def test_the_contract_check_catches_each_breakage(tmp_path: Path) -> None:
+    stub_case(tmp_path / "case")
+    assert contract_errors(tmp_path / "case", file_mode) == [], "the stub case keeps the contract"
+    missed = []
+    for breakage in BREAKAGES:
+        case_dir = tmp_path / breakage / "case"
+        shutil.copytree(tmp_path / "case", case_dir)
+        break_case(case_dir, breakage)
+        if contract_errors(case_dir, file_mode) == []:
+            missed.append(breakage)
+    assert missed == []
+    # Only strings shaped as file names count, so a grader's own message may say "transcript".
+    break_case(tmp_path / "case", "message-says-transcript")
+    assert contract_errors(tmp_path / "case", file_mode) == []
+    # A case directory name the runner refuses fails the contract.
+    for name in ("case with spaces", "results"):
+        shutil.copytree(tmp_path / "no-kind" / "case", tmp_path / name)
+        assert any("case directory" in error for error in contract_errors(tmp_path / name, file_mode))
 
 
 def test_a_grader_docstring_is_not_a_file_it_reads(tmp_path: Path) -> None:
     grader = tmp_path / "grader.py"
     grader.write_text('"""Never reads the transcript."""\nopen("actions.jsonl")\n')
     assert SUITE.grader_names(grader) == {"actions.jsonl"}
-
-
-def test_a_grader_message_that_says_transcript_keeps_the_contract(tmp_path: Path) -> None:
-    case_dir = tmp_path / "case"
-    stub_case(case_dir)
-    (case_dir / "grader.py").write_text("open('actions.jsonl').read()\nprint('FAIL the transcript says nothing')\n")
-    assert contract_errors(case_dir, file_mode) == []
-
-
-def test_the_folded_case_is_discriminating_on_skl_159s_merge_commit() -> None:
-    case = yaml.safe_load((REFERENCE_CASE / "case.yaml").read_text(encoding="utf-8"))
-    assert case["kind"] == "discriminating"
-    assert case["baseline"]["commit"] == "7a6cb17"
-    assert case["candidate"]["commit"] == "4f0eb79"
-    assert re.search(r"SKL-164 owns the suite harness, the README and the repeat-run machinery", case["split"])

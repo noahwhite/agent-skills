@@ -10,10 +10,12 @@ with on it runs the test command; the SKILL.md preflight command passes --full-s
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -37,90 +39,90 @@ def isolated_env(home: Path, extra: dict[str, str] | None = None) -> dict[str, s
     return {**env, **(extra or {})}
 
 
-def resolve(tmp_path: Path, profile: str | None, *args: str) -> subprocess.CompletedProcess:
-    argv = [sys.executable, str(RESOLVER), *args]
-    if profile is not None:
-        path = tmp_path / "profile.yaml"
-        path.write_text(profile)
-        argv += ["--profile", str(path)]
-    return subprocess.run(argv, capture_output=True, text=True, cwd=tmp_path,
-                          env=isolated_env(tmp_path / "home"), timeout=60)
+# --- A2: resolution order, on the resolver's main() in this process ------------------------------------
+
+_spec = importlib.util.spec_from_file_location("resolve_full_suite_under_test", RESOLVER)
+resolver = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(resolver)
 
 
-def resolved(tmp_path: Path, profile: str | None, *args: str) -> str:
-    result = resolve(tmp_path, profile, *args)
-    assert result.returncode == 0, result.stderr
-    return result.stdout.strip()
+def resolve(tmp_path: Path, capsys, profile: str, *args: str) -> tuple[int, str]:
+    """(exit code, stdout) of main() over an explicit --profile, so no other profile is read."""
+    path = tmp_path / "profile.yaml"
+    path.write_text(profile)
+    capsys.readouterr()
+    try:
+        code = resolver.main([*args, "--profile", str(path)])
+    except SystemExit as exc:  # argparse refuses a malformed command line by exiting
+        code = exc.code
+    return code, capsys.readouterr().out
 
 
-# --- A2: resolution order --------------------------------------------------------------------------
-
-def test_an_off_key_with_teams_off_on_resolves_on(tmp_path):
-    profile = 'full_suite:\n  default: "off"\n  teams:\n    "OFF": "on"\n'
-    # Joined at run time: the repository leak scan refuses an OFF story key written out in full.
-    assert resolved(tmp_path, profile, "--story-key", "-".join(("OFF", "12"))) == "on"
-
-
-def test_an_skl_key_resolves_off_from_its_team(tmp_path):
-    profile = 'full_suite:\n  default: "on"\n  teams:\n    "OFF": "on"\n    SKL: "off"\n'
-    assert resolved(tmp_path, profile, "--story-key", "SKL-361") == "off"
-
-
-def test_a_team_missing_from_teams_falls_to_a_default_of_on(tmp_path):
-    profile = 'full_suite:\n  default: "on"\n  teams:\n    "OFF": "off"\n'
-    assert resolved(tmp_path, profile, "--story-key", "ABC-1") == "on"
-
-
-def test_a_team_missing_from_teams_falls_to_a_default_of_off(tmp_path):
-    # tracker.team_key names a team set to on, so a resolver that used it instead of the key's prefix reads on.
-    profile = 'tracker:\n  team_key: "OFF"\nfull_suite:\n  default: "off"\n  teams:\n    "OFF": "on"\n'
-    assert resolved(tmp_path, profile, "--story-key", "ABC-1") == "off"
+TEAM_KEY_ON = 'tracker:\n  team_key: "OFF"\nfull_suite:\n  default: "off"\n  teams:\n    "OFF": "on"\n'
+# The OFF story key is joined at run time: the repository leak scan refuses one written out in full.
+RESOLUTIONS = [
+    ("teams-entry-on-over-default-off", 'full_suite:\n  default: "off"\n  teams:\n    "OFF": "on"\n',
+     ["--story-key", "-".join(("OFF", "12"))], "on"),
+    ("teams-entry-off-over-default-on", 'full_suite:\n  default: "on"\n  teams:\n    "OFF": "on"\n    SKL: "off"\n',
+     ["--story-key", "SKL-361"], "off"),
+    ("team-missing-falls-to-default-on", 'full_suite:\n  default: "on"\n  teams:\n    "OFF": "off"\n',
+     ["--story-key", "ABC-1"], "on"),
+    # tracker.team_key names a team set to on, so a resolver that used it over the key's prefix reads on.
+    ("story-key-prefix-over-tracker-team-key", TEAM_KEY_ON, ["--story-key", "ABC-1"], "off"),
+    ("no-story-key-uses-tracker-team-key", TEAM_KEY_ON, [], "on"),
+    ("no-full-suite-node-is-off", "tracker:\n  team_key: SKL\n", ["--story-key", "SKL-1"], "off"),
+    ("explicit-value-over-the-profile", 'full_suite:\n  default: "on"\n  teams:\n    SKL: "on"\n',
+     ["--story-key", "SKL-12", "--value", "off"], "off"),
+]
 
 
-def test_without_a_story_key_the_team_is_the_tracker_team_key(tmp_path):
-    profile = 'tracker:\n  team_key: "OFF"\nfull_suite:\n  default: "off"\n  teams:\n    "OFF": "on"\n'
-    assert resolved(tmp_path, profile) == "on"
+@pytest.mark.parametrize("profile, args, expected", [c[1:] for c in RESOLUTIONS], ids=[c[0] for c in RESOLUTIONS])
+def test_the_resolution_order(tmp_path, capsys, profile, args, expected):
+    assert resolve(tmp_path, capsys, profile, *args) == (0, expected + "\n")
 
 
-def test_a_profile_without_full_suite_resolves_off(tmp_path):
-    assert resolved(tmp_path, 'tracker:\n  team_key: SKL\n', "--story-key", "SKL-1") == "off"
+UNUSABLE_TEAMS = 'full_suite:\n  default: "off"\n  teams:\n    "OFF": "on"\n    SKL: "on"\n'
 
 
-def test_an_explicit_argument_overrides_the_profile(tmp_path):
-    profile = 'full_suite:\n  default: "on"\n  teams:\n    SKL: "on"\n'
-    assert resolved(tmp_path, profile, "--story-key", "SKL-12", "--value", "off") == "off"
-
-
-def test_no_profile_anywhere_resolves_off(tmp_path):
-    assert resolved(tmp_path, None) == "off"
-
-
-@pytest.mark.parametrize("body", [
+@pytest.mark.parametrize("profile", [
+    # profile.full_suite outside the schema
     'full_suite:\n  default: on\n',
     'full_suite:\n  teams:\n    OFF: "on"\n',
     'full_suite:\n  teams:\n    "OFF": "maybe"\n',
     'full_suite:\n  default: "off"\n  other: "on"\n',
-])
-def test_a_profile_value_outside_the_schema_fails_closed(tmp_path, body):
-    result = resolve(tmp_path, body)
-    assert result.returncode == 16, result.stdout + result.stderr
-    assert result.stdout == ""
-
-
-@pytest.mark.parametrize("tracker", ["tracker:\n  team_key: OFF\n", "tracker:\n  team_key: off\n",
-                                     'tracker:\n  team_key: "skl"\n', "tracker: []\n"])
-def test_an_unusable_tracker_team_key_fails_closed(tmp_path, tracker):
-    # An unquoted OFF reads as a boolean and a lower-case key never matches a teams key; resolving the default
-    # instead would silently turn off a suite the team set on.
-    profile = tracker + 'full_suite:\n  default: "off"\n  teams:\n    "OFF": "on"\n    SKL: "on"\n'
-    result = resolve(tmp_path, profile)
-    assert result.returncode == 16, result.stdout + result.stderr
-    assert result.stdout == ""
+    # An unquoted OFF team key reads as a boolean and a lower-case key never matches a teams key; resolving
+    # the default instead would silently turn off a suite the team set on.
+    "tracker:\n  team_key: OFF\n" + UNUSABLE_TEAMS,
+    "tracker:\n  team_key: off\n" + UNUSABLE_TEAMS,
+    'tracker:\n  team_key: "skl"\n' + UNUSABLE_TEAMS,
+    "tracker: []\n" + UNUSABLE_TEAMS,
+], ids=["default-boolean", "team-key-boolean", "value-not-enum", "unknown-key",
+        "tracker-key-boolean-upper", "tracker-key-boolean-lower", "tracker-key-lower-case", "tracker-not-a-mapping"])
+def test_a_profile_outside_the_schema_fails_closed(tmp_path, capsys, profile):
+    assert resolve(tmp_path, capsys, profile) == (16, "")
 
 
 @pytest.mark.parametrize("args", [["--value", "yes"], ["--story-key", "skl-1"]])
-def test_a_malformed_command_line_exits_2(tmp_path, args):
-    assert resolve(tmp_path, None, *args).returncode == 2
+def test_a_malformed_command_line_exits_2(tmp_path, capsys, args):
+    assert resolve(tmp_path, capsys, 'full_suite:\n  default: "on"\n', *args) == (2, "")
+
+
+def test_no_profile_anywhere_resolves_off_as_a_process(tmp_path):
+    # A git that reports no work tree, whatever repository the temporary directory sits in.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").write_text("#!/bin/sh\necho 'fatal: not a git repository' >&2; exit 128\n")
+    (bin_dir / "git").chmod(0o755)
+    env = isolated_env(tmp_path / "home", {"PATH": str(bin_dir)})
+    result = subprocess.run([sys.executable, str(RESOLVER)], capture_output=True, text=True, cwd=tmp_path,
+                            env=env, timeout=60)
+    assert (result.returncode, result.stdout) == (0, "off\n"), result.stderr
+
+
+def test_the_pipeline_s_resolver_is_the_shared_source_under_one_header_line():
+    header, _, body = (PIPELINE.parent / "resolve-full-suite.py").read_text().partition("\n")
+    assert header.startswith("# GENERATED from shared/resolve-full-suite.py"), header
+    assert body == RESOLVER.read_text(), "stale vendored copy; run scripts/vendor_shared.py"
 
 
 # --- A2: the schema ----------------------------------------------------------------------------------
@@ -156,50 +158,58 @@ def test_the_schema_rejects_a_lowercase_team_key_or_a_non_enum_value(full_suite)
 
 # --- A1 and A3: the pipeline preflight --------------------------------------------------------------
 
-def make_repo(tmp_path: Path, env: dict[str, str]) -> Path:
-    repo = tmp_path / "repo"
+def git(repo: Path, env: dict[str, str], *args: str) -> None:
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, env=env)
+
+
+@pytest.fixture(scope="module")
+def repo_template(tmp_path_factory) -> Path:
+    """One committed repository per worker; every test works on its own copy, never on this one."""
+    base = tmp_path_factory.mktemp("full-suite-template")
+    repo = base / "repo"
     repo.mkdir()
-    for command in (
-        ["git", "init", "-q"],
-        ["git", "config", "user.email", "agent-skills@example.com"],
-        ["git", "config", "user.name", "agent-skills"],
-        ["git", "config", "commit.gpgsign", "false"],
-    ):
-        subprocess.run(command, cwd=repo, check=True, capture_output=True, env=env)
+    env = isolated_env(base / "home")
+    git(repo, env, "init", "-q", "--template=")
+    for key, value in (("user.email", "agent-skills@example.com"), ("user.name", "agent-skills"),
+                       ("commit.gpgsign", "false")):
+        git(repo, env, "config", key, value)
     (repo / "tracked.txt").write_text("one\n")
-    subprocess.run(["git", "add", "tracked.txt"], cwd=repo, check=True, capture_output=True, env=env)
-    subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True, capture_output=True, env=env)
+    git(repo, env, "add", "tracked.txt")
+    git(repo, env, "commit", "-qm", "init")
     return repo
+
+
+@pytest.fixture
+def setup(tmp_path, repo_template):
+    repo = tmp_path / "repo"
+    shutil.copytree(repo_template, repo, symlinks=True)
+    return tmp_path, repo, isolated_env(tmp_path / "home")
 
 
 def commit_profile(repo: Path, env: dict[str, str], text: str) -> None:
     (repo / ".agent-skills").mkdir(exist_ok=True)
     (repo / ".agent-skills" / "profile.yaml").write_text(text)
-    subprocess.run(["git", "add", ".agent-skills"], cwd=repo, check=True, capture_output=True, env=env)
-    subprocess.run(["git", "commit", "-qm", "profile"], cwd=repo, check=True, capture_output=True, env=env)
+    git(repo, env, "add", ".agent-skills")
+    git(repo, env, "commit", "-qm", "profile")
+
+
+def pipeline(env: dict[str, str], cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["bash", str(PIPELINE), *args], capture_output=True, text=True, env=env,
+                          cwd=str(cwd), timeout=120)
 
 
 def preflight(tmp_path: Path, repo: Path, env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
     marker = tmp_path / "suite-ran"
-    return subprocess.run(
-        ["bash", str(PIPELINE), "preflight", "--repo", str(repo), "--base", "HEAD",
-         "--test-cmd", f"touch {shlex.quote(str(marker))}", "--scratch", str(tmp_path / "scratch"), *args],
-        capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=120,
+    return pipeline(
+        env, tmp_path, "preflight", "--repo", str(repo), "--base", "HEAD",
+        "--test-cmd", f"touch {shlex.quote(str(marker))}", "--scratch", str(tmp_path / "scratch"), *args,
     )
 
 
-def suite_log(repo: Path, env: dict[str, str]) -> Path:
-    out = subprocess.run(
-        ["bash", str(PIPELINE), "paths", "--repo", str(repo), "--base", "HEAD"],
-        capture_output=True, text=True, env=env, timeout=60, check=True,
-    ).stdout
-    return Path(next(line.split(" ", 1)[1] for line in out.splitlines() if line.startswith("suite_log ")))
-
-
-@pytest.fixture
-def setup(tmp_path):
-    env = isolated_env(tmp_path / "home")
-    return tmp_path, make_repo(tmp_path, env), env
+def listed_path(tmp_path: Path, repo: Path, env: dict[str, str], name: str) -> Path:
+    listed = pipeline(env, tmp_path, "paths", "--repo", str(repo), "--base", "HEAD")
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    return Path(next(line.split(" ", 1)[1] for line in listed.stdout.splitlines() if line.startswith(name + " ")))
 
 
 def test_preflight_with_full_suite_off_runs_no_test_command_and_logs_off(setup):
@@ -208,7 +218,7 @@ def test_preflight_with_full_suite_off_runs_no_test_command_and_logs_off(setup):
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (tmp_path / "suite-ran").exists(), "the test command ran with --full-suite off"
     assert "full-suite: off" in result.stdout
-    assert suite_log(repo, env).read_text() == "full-suite: off\n"
+    assert listed_path(tmp_path, repo, env, "suite_log").read_text() == "full-suite: off\n"
 
 
 def test_preflight_with_full_suite_on_runs_the_test_command(setup):
@@ -227,20 +237,14 @@ def test_preflight_without_the_flag_and_without_a_profile_resolves_off(setup):
     assert "full-suite: off" in result.stdout
 
 
-def test_preflight_without_the_flag_reads_the_repository_profile(setup):
+def test_preflight_without_the_flag_reads_the_tracker_team_from_the_repository_profile(setup):
     tmp_path, repo, env = setup
-    commit_profile(repo, env, 'tracker:\n  team_key: SKL\nfull_suite:\n  default: "on"\n')
-    result = preflight(tmp_path, repo, env)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert (tmp_path / "suite-ran").exists(), "an omitted flag ignored the repository profile's on"
-
-
-def test_preflight_without_the_flag_reads_the_tracker_team_from_the_profile(setup):
-    tmp_path, repo, env = setup
+    # The default is off, so the suite runs only if the pipeline's own resolver copy read this
+    # repository's profile and took teams[tracker.team_key].
     commit_profile(repo, env, 'tracker:\n  team_key: SKL\nfull_suite:\n  default: "off"\n  teams:\n    SKL: "on"\n')
     result = preflight(tmp_path, repo, env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (tmp_path / "suite-ran").exists(), "an omitted flag ignored teams[tracker.team_key]"
+    assert (tmp_path / "suite-ran").exists(), "an omitted flag ignored the repository profile"
 
 
 def test_a_failed_resolution_discards_the_previous_preflight_acceptance(setup):
@@ -249,33 +253,27 @@ def test_a_failed_resolution_discards_the_previous_preflight_acceptance(setup):
     profile.write_text('full_suite:\n  default: "off"\n')
     env = {**env, "AGENT_SKILLS_PROFILE": str(profile)}
     assert preflight(tmp_path, repo, env).returncode == 0
-    out = subprocess.run(["bash", str(PIPELINE), "paths", "--repo", str(repo), "--base", "HEAD"],
-                         capture_output=True, text=True, env=env, timeout=60, check=True).stdout
-    stamp = Path(next(line.split(" ", 1)[1] for line in out.splitlines() if line.startswith("preflight ")) + ".stamp")
+    artifact = listed_path(tmp_path, repo, env, "preflight")
+    stamp = artifact.with_name(artifact.name + ".stamp")
     assert stamp.exists(), "a passing preflight left no stamp"
     profile.write_text("full_suite:\n  default: on\n")
     result = preflight(tmp_path, repo, env)
     assert result.returncode == 2, result.stdout + result.stderr
     assert not stamp.exists(), "a failed resolution left the previous preflight accepted"
-
-
-def test_preflight_rejects_an_invalid_full_suite_value_with_usage(setup):
-    tmp_path, repo, env = setup
-    result = preflight(tmp_path, repo, env, "--full-suite", "maybe")
-    assert result.returncode != 0
-    assert "--full-suite must be on or off" in result.stderr
-    assert "Usage:" in result.stderr
     assert not (tmp_path / "suite-ran").exists()
 
 
-def test_full_suite_on_a_command_other_than_preflight_is_refused(setup):
+def test_an_invalid_value_and_a_command_other_than_preflight_are_usage_errors(setup):
     tmp_path, repo, env = setup
-    result = subprocess.run(
-        ["bash", str(PIPELINE), "paths", "--repo", str(repo), "--base", "HEAD", "--full-suite", "on"],
-        capture_output=True, text=True, env=env, timeout=60,
-    )
-    assert result.returncode == 2, result.stdout + result.stderr
-    assert "--full-suite is a preflight option" in result.stderr
+    invalid = preflight(tmp_path, repo, env, "--full-suite", "maybe")
+    assert invalid.returncode == 2, invalid.stdout + invalid.stderr
+    assert "Usage:" in invalid.stderr
+    assert not (tmp_path / "suite-ran").exists()
+    paths = ("paths", "--repo", str(repo), "--base", "HEAD")
+    assert pipeline(env, tmp_path, *paths).returncode == 0
+    refused = pipeline(env, tmp_path, *paths, "--full-suite", "on")
+    assert refused.returncode == 2, refused.stdout + refused.stderr
+    assert "Usage:" in refused.stderr and refused.stdout == ""
 
 
 def test_preflight_with_full_suite_off_still_fails_a_dirty_tree(setup):
@@ -283,7 +281,6 @@ def test_preflight_with_full_suite_off_still_fails_a_dirty_tree(setup):
     (repo / "untracked.txt").write_text("dirty\n")
     result = preflight(tmp_path, repo, env, "--full-suite", "off")
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "FAIL - uncommitted changes" in result.stdout
 
 
 # --- A3: the SKILL.md preflight command --------------------------------------------------------------

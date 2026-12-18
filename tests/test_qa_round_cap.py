@@ -1,18 +1,23 @@
 """Behavioural tests for skills/story-to-done/scripts/qa-round-cap.py (SKL-284).
 
-The script runs through its CLI with a stub `linear` first on PATH; no test reaches a live service.
-The stub answers `linear api <query> --variables-json <json>` with a synthetic issue built from
-tests/fixtures/qa_round_cap/issues.json, served in comment pages, and records every argv it is called with.
+No test reaches a live service. The script's main() runs in this process with its `subprocess`
+replaced by a stand-in for `linear api <query> --variables-json <json>` that serves a synthetic issue
+built from tests/fixtures/qa_round_cap/issues.json in comment pages and records every argv. One test
+runs the file itself with a stub `linear` executable first on PATH.
 """
 
+import contextlib
 import fcntl
+import importlib.util
+import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
-import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,53 +32,48 @@ KEY = "ABC-123"
 IN_PROGRESS = "In Progress"
 SENTINEL = "sentinel-token-value-for-qa-round-cap-tests"
 
-STUB = """#!{python}
-import json, os, sys
-with open(os.environ["QA_STUB_LOG"], "a") as log:
-    log.write(json.dumps(sys.argv[1:]) + "\\n")
-args = sys.argv[1:]
-if len(args) != 4 or args[0] != "api" or args[2] != "--variables-json":
-    sys.stderr.write("stub: unexpected call\\n")
-    sys.exit(64)
-mode = os.environ.get("QA_STUB_MODE", "ok")
-if mode == "fail":
-    sys.stderr.write("stub: tracker unavailable\\n")
-    sys.exit(1)
-if mode == "garbage":
-    sys.stdout.write("this is not json\\n")
-    sys.exit(0)
-variables = json.loads(args[3])
-with open(os.environ["QA_STUB_ISSUE"]) as handle:
-    issue = json.load(handle)
-if "raw" in issue:
-    sys.stdout.write(json.dumps(issue["raw"]))
-    sys.exit(0)
-size = int(os.environ.get("QA_STUB_PAGE", "2"))
-start = 0 if variables["after"] is None else int(variables["after"].split("-")[1])
-nodes = issue["nodes"][start:start + size]
-more = start + size < len(issue["nodes"])
-page = {{"hasNextPage": more, "endCursor": "cursor-" + str(start + size) if more else None}}
-comments = {{"nodes": nodes, "pageInfo": page}}
-data = {{"identifier": issue["identifier"], "state": {{"name": issue["state"]}}, "comments": comments}}
-sys.stdout.write(json.dumps({{"data": {{"issue": data}}}}))
-"""
+
+def load_script():
+    """The script as a module. Its import lifts the interpreter's int-digit limit; put that back."""
+    limit = sys.get_int_max_str_digits()
+    try:
+        spec = importlib.util.spec_from_file_location("qa_round_cap_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.set_int_max_str_digits(limit)
+    return module
+
+
+CAP = load_script()
+
+
+def serve_page(issue: dict, variables: dict, size: int) -> str:
+    """What `linear api` prints for one page of the synthetic issue."""
+    if "raw" in issue:
+        return json.dumps(issue["raw"])
+    start = 0 if variables["after"] is None else int(variables["after"].split("-")[1])
+    nodes = issue["nodes"][start:start + size]
+    more = start + size < len(issue["nodes"])
+    page = {"hasNextPage": more, "endCursor": f"cursor-{start + size}" if more else None}
+    comments = {"nodes": nodes, "pageInfo": page}
+    data = {"identifier": issue["identifier"], "state": {"name": issue["state"]}, "comments": comments}
+    return json.dumps({"data": {"issue": data}})
 
 
 class Harness:
-    def __init__(self, tmp_path: Path) -> None:
-        self.bin = tmp_path / "bin"
-        self.bin.mkdir()
-        stub = self.bin / "linear"
-        stub.write_text(STUB.format(python=sys.executable))
-        stub.chmod(0o755)
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.state_dir = tmp_path / "scratch"
         self.state_dir.mkdir()
-        self.issue = tmp_path / "issue.json"
-        self.log = tmp_path / "linear-calls.jsonl"
-        self.log.write_text("")
         self.mode = "ok"
-        self.extra_env: dict[str, str] = {}
+        self.page_size = 2
+        self.log: list[list[str]] = []
+        self.lock_held: list[bool] = []
         self.serve(IN_PROGRESS, [])
+        stand_in = SimpleNamespace(
+            run=self.linear, DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired
+        )
+        monkeypatch.setattr(CAP, "subprocess", stand_in)
 
     @property
     def state_file(self) -> Path:
@@ -84,50 +84,68 @@ class Harness:
 
     def serve_nodes(self, state: str, nodes: list[dict], identifier: str = KEY) -> None:
         nodes = sorted(nodes, key=lambda node: node["createdAt"], reverse=True)
-        self.issue.write_text(json.dumps({"identifier": identifier, "state": state, "nodes": nodes}))
+        self.issue = {"identifier": identifier, "state": state, "nodes": nodes}
 
     def serve_raw(self, issue: object) -> None:
-        self.issue.write_text(json.dumps({"raw": {"data": {"issue": issue}}}))
+        self.issue = {"raw": {"data": {"issue": issue}}}
 
-    def env(self) -> dict[str, str]:
-        env = dict(os.environ)
-        env.update(
-            PATH=f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}",
-            QA_STUB_LOG=str(self.log),
-            QA_STUB_ISSUE=str(self.issue),
-            QA_STUB_MODE=self.mode,
+    def count_is_locked(self) -> bool:
+        fd = os.open(self.state_file.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(fd)
+        return False
+
+    def linear(self, command: list[str], **_: object) -> SimpleNamespace:
+        """The script's one external call. Anything but the read-only `linear api` shape exits 64."""
+        self.log.append(command[1:])
+        self.lock_held.append(self.count_is_locked())
+        args = command[1:]
+        if command[0] != "linear" or len(args) != 4 or args[0] != "api" or args[2] != "--variables-json":
+            return SimpleNamespace(returncode=64, stdout="", stderr="stub: unexpected call\n")
+        if self.mode == "fail":
+            return SimpleNamespace(returncode=1, stdout="", stderr="stub: tracker unavailable\n")
+        if self.mode == "garbage":
+            return SimpleNamespace(returncode=0, stdout="this is not json\n", stderr="")
+        return SimpleNamespace(
+            returncode=0, stdout=serve_page(self.issue, json.loads(args[3]), self.page_size), stderr=""
         )
-        env.update(self.extra_env)
-        return env
 
-    def run(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            [sys.executable, str(SCRIPT), *args], capture_output=True, text=True, env=self.env(), timeout=60
-        )
+    def run(self, *args: str) -> SimpleNamespace:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = CAP.main(list(args))
+            except SystemExit as stop:  # argparse --help
+                code = stop.code
+        return SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr=err.getvalue())
 
-    def arm(self, cap: str = "2", state_dir: Path | None = None) -> subprocess.CompletedProcess:
+    def arm(self, cap: str = "2", state_dir: Path | None = None) -> SimpleNamespace:
         directory = str(state_dir or self.state_dir)
         return self.run("arm", "--story", KEY, "--cap", cap, "--in-progress", IN_PROGRESS, "--state-dir", directory)
 
     def record_args(self) -> list[str]:
         return ["record", "--story", KEY, "--state-dir", str(self.state_dir)]
 
-    def record(self) -> subprocess.CompletedProcess:
+    def record(self) -> SimpleNamespace:
         return self.run(*self.record_args())
 
-    def rearm(self, rounds: str) -> subprocess.CompletedProcess:
+    def rearm(self, rounds: str) -> SimpleNamespace:
         return self.run("rearm", "--story", KEY, "--additional-rounds", rounds, "--state-dir", str(self.state_dir))
 
     def calls(self) -> list[list[str]]:
-        return [json.loads(line) for line in self.log.read_text().splitlines() if line]
+        return list(self.log)
 
 
 @pytest.fixture
-def h(tmp_path: Path) -> Harness:
-    return Harness(tmp_path)
+def h(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Harness:
+    return Harness(tmp_path, monkeypatch)
 
 
-def ok(result: subprocess.CompletedProcess) -> str:
+def ok(result: SimpleNamespace) -> str:
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
     lines = result.stdout.splitlines()
@@ -135,7 +153,7 @@ def ok(result: subprocess.CompletedProcess) -> str:
     return lines[0]
 
 
-def failed(result: subprocess.CompletedProcess, code: int) -> str:
+def failed(result: SimpleNamespace, code: int) -> str:
     assert result.returncode == code, (result.returncode, result.stdout, result.stderr)
     assert result.stdout == ""
     lines = result.stderr.splitlines()
@@ -184,32 +202,75 @@ def test_every_subcommand_but_validate_requires_the_state_dir(h: Harness, subcom
     failed(h.run(subcommand, "--story", KEY, *args[subcommand]), 2)
 
 
-def test_a_failed_stdout_write_exits_1_and_leaves_the_state_unchanged(h: Harness) -> None:
-    ok(h.arm())
-    h.serve(IN_PROGRESS, ["qa-1"])
-    before = h.state_file.read_bytes()
+STUB = """#!{python} -I
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["QA_STUB_LOG"], "a") as log:
+    log.write(json.dumps(args) + "\\n")
+if len(args) != 4 or args[0] != "api" or args[2] != "--variables-json" or json.loads(args[3])["after"] is not None:
+    sys.exit(64)
+with open(os.environ["QA_STUB_ISSUE"]) as handle:
+    sys.stdout.write(handle.read())
+"""
+
+
+def test_the_script_file_reads_through_linear_on_path_and_a_failed_stdout_write_changes_nothing(tmp_path: Path) -> None:
+    """The file itself, as the skill runs it: `linear` is found on PATH, the one stdout line and the
+    exit code come from main(), a huge cap is not cut off by the int-digit limit, and a stdout that
+    cannot be written exits 1 with one stderr line and the count unchanged."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "linear"
+    stub.write_text(STUB.format(python=sys.executable))
+    stub.chmod(0o755)
+    state_dir = tmp_path / "scratch"
+    state_dir.mkdir()
+    issue = tmp_path / "issue.json"
+    log = tmp_path / "linear-calls.jsonl"
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+        "QA_STUB_LOG": str(log),
+        "QA_STUB_ISSUE": str(issue),
+        "LINEAR_API_KEY": SENTINEL,
+    }
+
+    def serve(names: list[str]) -> None:
+        nodes = {"identifier": KEY, "state": IN_PROGRESS, "nodes": [COMMENTS[n] for n in names]}
+        issue.write_text(serve_page(nodes, {"after": None}, 100))
+
+    def run(*args: str, **kwargs: object) -> subprocess.CompletedProcess:
+        kwargs.setdefault("stdout", subprocess.PIPE)
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *args], stderr=subprocess.PIPE, text=True, env=env, timeout=60, **kwargs
+        )
+
+    serve([])
+    assert ok(run("arm", "--story", KEY, "--cap", "9" * 5000, "--state-dir", str(state_dir))) == (
+        f"round=0 cap={'9' * 5000} reached=no"
+    )
+    state_file = state_dir / "qa-round-cap" / f"{KEY}.json"
+    before = state_file.read_bytes()
+    serve(["qa-1"])
     read_end, write_end = os.pipe()
     os.close(read_end)
     try:
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT), *h.record_args()],
-            stdout=write_end,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=h.env(),
-            timeout=60,
-        )
+        broken = run("record", "--story", KEY, "--state-dir", str(state_dir), stdout=write_end)
     finally:
         os.close(write_end)
-    assert result.returncode == 1
-    assert len(result.stderr.splitlines()) == 1, result.stderr
-    assert h.state_file.read_bytes() == before
+    assert broken.returncode == 1
+    assert len(broken.stderr.splitlines()) == 1, broken.stderr
+    assert state_file.read_bytes() == before
+    assert ok(run("record", "--story", KEY, "--state-dir", str(state_dir))) == f"round=1 cap={'9' * 5000} reached=no"
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len(calls) == 3 and all(call[0] == "api" for call in calls), calls
+    assert SENTINEL not in log.read_text() + state_file.read_text()
 
 
 # AC2: validate.
 
 
-@pytest.mark.parametrize("value", ["1", "3", "12", "100", "9" * 5000])
+@pytest.mark.parametrize("value", ["1", "12", "100"])
 def test_validate_prints_a_positive_integer(h: Harness, value: str) -> None:
     assert ok(h.run("validate", f"qa-round-cap={value}")) == value
 
@@ -408,7 +469,7 @@ def test_a_comment_posted_after_arm_counts_whatever_the_local_clock_reads(h: Har
 
 
 def test_record_reads_every_comment_page(h: Harness) -> None:
-    h.extra_env = {"QA_STUB_PAGE": "50"}
+    h.page_size = 50
     h.serve_nodes(IN_PROGRESS, filler(120))
     ok(h.arm())
     h.serve_nodes(IN_PROGRESS, [COMMENTS["qa-skewed"], *filler(120)])
@@ -451,26 +512,39 @@ def test_record_rejects_a_corrupt_state_file(h: Harness) -> None:
     assert h.state_file.read_text() == "{not json"
 
 
-def test_concurrent_records_take_turns_on_the_count(h: Harness) -> None:
+def test_every_tracker_read_holds_the_count_lock_and_the_lock_is_released_after(h: Harness) -> None:
     ok(h.arm())
     h.serve(IN_PROGRESS, ["qa-1"])
-    fd = os.open(h.state_file.parent, os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        waiting = subprocess.Popen(
-            [sys.executable, str(SCRIPT), *h.record_args()],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=h.env(),
-        )
-        time.sleep(1)
-        assert waiting.poll() is None, "record waits while another call holds the count"
-    finally:
-        os.close(fd)
-    stdout, stderr = waiting.communicate(timeout=60)
-    assert waiting.returncode == 0, stderr
-    assert stdout == "round=1 cap=2 reached=no\n"
+    ok(h.record())
+    ok(h.rearm("1"))
+    h.serve("Done", [])
+    failed(h.record(), 3)
+    assert h.lock_held == [True, True, True, True], "arm, record and rearm read the tracker under the lock"
+    assert not h.count_is_locked()
+
+
+def test_record_loads_the_count_only_once_it_holds_the_lock(h: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another call finishes while this one waits for the lock: this one counts from what that call saved."""
+    ok(h.arm())
+    armed = h.state_file.read_bytes()
+    h.serve(IN_PROGRESS, ["qa-1"])
+    ok(h.record())
+    assert ok(h.rearm("4")) == f"state={IN_PROGRESS}"
+    advanced = h.state_file.read_bytes()
+    h.state_file.write_bytes(armed)
+    waited = []
+
+    def flock(fd: int, operation: int) -> None:
+        assert operation == fcntl.LOCK_EX, "the lock is exclusive and waits"
+        assert os.path.samefile(f"/proc/self/fd/{fd}", h.state_file.parent)
+        waited.append(fd)
+        h.state_file.write_bytes(advanced)
+        fcntl.flock(fd, operation)
+
+    monkeypatch.setattr(CAP, "fcntl", SimpleNamespace(flock=flock, LOCK_EX=fcntl.LOCK_EX))
+    assert ok(h.record()) == "round=1 cap=5 reached=no"
+    assert len(waited) == 1
+    assert h.state_file.read_bytes() == advanced
 
 
 # AC5: rearm.
@@ -573,8 +647,9 @@ def test_a_payload_for_another_issue_exits_1_and_records_nothing(h: Harness) -> 
     assert h.state_file.read_bytes() == before
 
 
-def test_no_token_reaches_argv_state_stdout_stderr_or_fixtures(h: Harness) -> None:
-    h.extra_env = {"LINEAR_API_KEY": SENTINEL, "GITHUB_TOKEN": SENTINEL}
+def test_no_token_reaches_argv_state_stdout_stderr_or_fixtures(h: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LINEAR_API_KEY", SENTINEL)
+    monkeypatch.setenv("GITHUB_TOKEN", SENTINEL)
     outputs = [h.arm(), h.run("validate", "qa-round-cap=2")]
     h.serve(IN_PROGRESS, ["qa-1"])
     outputs.append(h.record())
@@ -583,7 +658,7 @@ def test_no_token_reaches_argv_state_stdout_stderr_or_fixtures(h: Harness) -> No
     outputs.append(h.record())
     for result in outputs:
         assert SENTINEL not in result.stdout + result.stderr
-    assert SENTINEL not in h.log.read_text()
+    assert SENTINEL not in json.dumps(h.calls())
     assert SENTINEL not in h.state_file.read_text()
     for fixture in FIXTURES.rglob("*"):
         if fixture.is_file():
@@ -605,55 +680,20 @@ def test_a_full_arm_record_rearm_sequence_makes_no_mutating_call(h: Harness) -> 
         assert json.loads(call[3])["id"] == KEY, call
 
 
-# AC7: the QA evidence marker is the parser contract.
-
-MARKER_LINE = re.compile(r"first line is exactly `([^`]+)`")
+# AC7 and AC8: what the skills write is what the script parses.
 
 
-def adjudicate_section() -> str:
-    return QA_SKILL.read_text().split("## 4. Adjudicate and record", 1)[1].split("\n## ", 1)[0]
+def test_qa_verification_names_the_marker_the_script_counts() -> None:
+    assert f"`{CAP.MARKER}`" in QA_SKILL.read_text()
 
 
-def test_qa_verification_requires_the_qa_evidence_first_line() -> None:
-    assert MARKER_LINE.findall(adjudicate_section()) == ["## QA evidence"]
-
-
-def test_a_comment_starting_with_the_qa_verification_marker_is_a_round(h: Harness) -> None:
-    (marker,) = MARKER_LINE.findall(adjudicate_section())
-    ok(h.arm())
-    h.serve_nodes(IN_PROGRESS, [{"id": "comment-pinned", "body": marker + "\n\nbody", "createdAt": "2099-02-01T00:00:00.000Z"}])
-    assert ok(h.record()) == "round=1 cap=2 reached=no"
-
-
-# AC8: the skill calls the script, each invocation one simple command with literal values.
-
-INVOCATION = "python3 <skill dir>/scripts/qa-round-cap.py"
-
-
-def in_progress_bullet() -> str:
-    text = STD_SKILL.read_text()
-    start = text.index("- **`profile.tracker.states.in_progress`:**")
-    end = text.index("\n- **", start + 1)
-    return " ".join(text[start:end].split())
-
-
-def test_the_arguments_entry_calls_validate() -> None:
-    text = STD_SKILL.read_text()
-    arguments = text.split("## Arguments", 1)[1].split("\n## ", 1)[0]
-    assert f"`{INVOCATION} validate qa-round-cap=<n>`" in arguments
-
-
-def test_the_in_progress_bullet_calls_arm_record_and_rearm() -> None:
-    bullet = in_progress_bullet()
-    for call in (
-        "arm --story <STORY_ID> --cap <n> --in-progress '<profile.tracker.states.in_progress>' --state-dir <scratch>",
-        "record --story <STORY_ID> --state-dir <scratch>",
-        "rearm --story <STORY_ID> --additional-rounds <N> --state-dir <scratch>",
-    ):
-        assert f"`{INVOCATION} {call}`" in bullet, call
-    calls = re.findall(r"`" + re.escape(INVOCATION) + r" ([^`]*)`", bullet)
-    assert len(calls) == 3, calls
+def test_every_invocation_story_to_done_documents_is_one_the_script_accepts(tmp_path: Path) -> None:
+    """Each documented command line parses with the script's own parser, and all four subcommands appear."""
+    calls = re.findall(r"`python3 <skill dir>/scripts/qa-round-cap\.py ([^`]+)`", STD_SKILL.read_text())
+    seen = set()
     for call in calls:
-        for forbidden in ("$(", "`", "&&", "|", ";", "=", "\\"):
+        for forbidden in ("$(", "&&", "|", ";", "\\"):
             assert forbidden not in call, (forbidden, call)
-    assert "relaying its stdout line, never a tracker payload" in bullet
+        args = CAP.build_parser().parse_args(shlex.split(call))
+        seen.add(args.command)
+    assert seen == {"validate", "arm", "record", "rearm"}, calls

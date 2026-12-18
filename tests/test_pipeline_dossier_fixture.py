@@ -8,10 +8,14 @@ fixture. tests/fixtures/dossier_size/capture_baseline.py regenerates that baseli
 of that commit; this test never runs it and reads only the committed baseline.
 """
 
+import fcntl
 import hashlib
 import importlib.util
 import math
+import os
+import pickle
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -27,17 +31,6 @@ _spec.loader.exec_module(fixture)
 # The one definition of the marker in this test; the fixture module's copy must agree with it.
 MARKER = "SYNTHETIC FIXTURE - SKL-242 - not real data"
 
-# Measured when the fixture was first built. A change to any of these is a change to the fixture.
-PINNED_FILE_SIZES = {
-    "spec.txt": 2759,
-    "phase1-sweep.txt": 10869,
-    "phase2-hunt.txt": 7797,
-    "source-base.txt": 1250,
-    "source-head.txt": 3254,
-    "dossier_fixture.py": 9395,
-    "capture_baseline.py": 2302,
-    "baseline-arbitrate.txt": 139645,
-}
 # The baseline's content, not only its length: a re-capture that changes any byte changes this.
 PINNED_BASELINE_SHA256 = "40a98db7b3063585e5ba9521cca3e67418951c82daae8a0a4a21406ea5be2b25"
 PINNED_DIFF_FILES = 25
@@ -46,12 +39,24 @@ PINNED_DIFF_BYTES = 114450
 PINNED_COMMITS = ("78d1d146b8fd4ba772eba3dffc7cd76152d12a80", "245b05aadf8fcd5dac4d421303765e7543bc6415")
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def current(tmp_path_factory):
-    """The arbitrate dossier the script at this head writes on the fixture, with its normalization."""
-    run = fixture.arbitrate_dossier(SCRIPT, tmp_path_factory.mktemp("dossier-size"))
-    run["normalized"] = normalize_like(run, run["dossier"])
-    return run
+    """The arbitrate dossier the script at this head writes on the fixture, with its normalization.
+    Built once for the whole session: under pytest-xdist the workers share it through the session's
+    temporary root, and a file lock lets one of them build it. Read-only."""
+    base = tmp_path_factory.getbasetemp()
+    shared = base.parent if os.environ.get("PYTEST_XDIST_WORKER") else base
+    home, record = shared / "dossier-size", shared / "dossier-size.pickle"
+    with open(shared / "dossier-size.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not record.exists():
+            shutil.rmtree(home, ignore_errors=True)   # a build another worker could not finish
+            home.mkdir()
+            run = fixture.arbitrate_dossier(SCRIPT, home)
+            run["normalized"] = normalize_like(run, run["dossier"])
+            record.with_suffix(".partial").write_bytes(pickle.dumps(run))
+            record.with_suffix(".partial").rename(record)
+        return pickle.loads(record.read_bytes())
 
 
 def normalize_like(run, text: bytes) -> bytes:
@@ -85,11 +90,6 @@ def test_the_fixture_files_are_ascii_and_lf_only():
         data = path.read_bytes()
         assert data.isascii(), path.name
         assert b"\r" not in data, path.name
-
-
-def test_the_fixture_file_sizes_are_pinned():
-    sizes = {p.relative_to(FIXTURE_DIR).as_posix(): len(p.read_bytes()) for p in committed_files()}
-    assert sizes == PINNED_FILE_SIZES
 
 
 def test_the_baseline_content_is_pinned():

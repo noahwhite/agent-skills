@@ -8,12 +8,16 @@ inside $(...), backticks or an unquoted here-document, and a value holding a spa
 backslash, `;` or a newline is never parsed as shell code.
 """
 
+import contextlib
+import importlib.util
+import io
 import os
 import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -42,15 +46,46 @@ UNQUOTED = (
 STDOUT = "cat < {prompt_file} > /dev/null && printf 'REVIEW-RAN: yes\\nprompt=%s\\ncheckout=%s\\n' \"{prompt_file}\" {checkout}"
 
 
-def fill(template: str, *pairs: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [sys.executable, "-I", str(HELPER), *pairs], input=template, capture_output=True, text=True,
-    )
+REF_P = '${P+"${P}"}'
+
+
+def load_helper():
+    spec = importlib.util.spec_from_file_location("fill_command_placeholders_under_test", HELPER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+HELPER_MODULE = load_helper()
+
+
+def fill(template: str, *pairs: str) -> SimpleNamespace:
+    """The helper's main() on `template` as stdin, in this process; one test below runs the file itself."""
+    out, err = io.StringIO(), io.StringIO()
+    stdin = sys.stdin
+    sys.stdin = io.StringIO(template)
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = HELPER_MODULE.main(list(pairs))
+    finally:
+        sys.stdin = stdin
+    return SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr=err.getvalue())
+
+
+def test_the_helper_file_fills_stdin_to_stdout_and_exits_2_on_a_refusal():
+    def run(template: str, *pairs: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-I", str(HELPER), *pairs], input=template, capture_output=True, text=True,
+        )
+
+    filled = run("cat {prompt_file} {other}", "prompt_file=P")
+    assert (filled.returncode, filled.stdout, filled.stderr) == (0, f"cat {REF_P} {{other}}", "")
+    refused = run("cat a\\{prompt_file}", "prompt_file=P")
+    assert (refused.returncode, refused.stdout) == (2, "")
+    assert len(refused.stderr.splitlines()) == 1
 
 
 # The helper itself.
-
-REF_P = '${P+"${P}"}'
 
 
 @pytest.mark.parametrize(("template", "expected"), [
@@ -147,7 +182,8 @@ def test_a_backslash_before_an_unlisted_name_is_left_alone():
 
 @pytest.mark.parametrize("pairs", [[], ["prompt_file"], ["prompt_file=lower"], ["Bad=P"], ["a=P;x"]])
 def test_the_helper_refuses_a_malformed_mapping(pairs):
-    assert fill("cat {prompt_file}", *pairs).returncode == 2
+    result = fill("cat {prompt_file}", *pairs)
+    assert (result.returncode, result.stdout) == (2, "")
 
 
 @pytest.mark.parametrize("template", [QUOTED, ASSIGNED, UNQUOTED, STDOUT])
@@ -172,28 +208,33 @@ def test_a_filled_template_passes_any_value_through_unchanged_and_runs_nothing_i
 
 # The pipeline, end to end.
 
+GIT_IDENTITY = {
+    "GIT_AUTHOR_NAME": "agent-skills", "GIT_AUTHOR_EMAIL": "agent-skills@example.com",
+    "GIT_COMMITTER_NAME": "agent-skills", "GIT_COMMITTER_EMAIL": "agent-skills@example.com",
+    "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "commit.gpgsign", "GIT_CONFIG_VALUE_0": "false",
+}
+
+
 def make_repo(path: Path) -> Path:
     path.mkdir(parents=True)
+    env = {**os.environ, **GIT_IDENTITY}
+    (path / "f.txt").write_text("one\n")
     for command in (
         ["git", "init", "-q", "-b", "main"],
-        ["git", "config", "user.email", "agent-skills@example.com"],
-        ["git", "config", "user.name", "agent-skills"],
-        ["git", "config", "commit.gpgsign", "false"],
+        ["git", "add", "f.txt"],
+        ["git", "commit", "-qm", "base"],
+        ["git", "branch", "base"],
     ):
-        subprocess.run(command, cwd=path, check=True, capture_output=True)
-    (path / "f.txt").write_text("one\n")
-    subprocess.run(["git", "add", "f.txt"], cwd=path, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-qm", "base"], cwd=path, check=True, capture_output=True)
-    subprocess.run(["git", "branch", "base"], cwd=path, check=True, capture_output=True)
+        subprocess.run(command, cwd=path, check=True, capture_output=True, env=env)
     (path / "f.txt").write_text("two\n")
-    subprocess.run(["git", "commit", "-qam", "head"], cwd=path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-qam", "head"], cwd=path, check=True, capture_output=True, env=env)
     return path
 
 
 def env_for(tmp_path: Path, **extra: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("ADVERSARIAL_", "REVIEW_", "BATCHED_REVIEW_"))}
-    return {**env, "PWN": str(tmp_path / "pwned"), **extra}
+    return {**env, **GIT_IDENTITY, "PWN": str(tmp_path / "pwned"), **extra}
 
 
 def pipeline(repo: Path, *args: str, env: dict[str, str]) -> subprocess.CompletedProcess:
@@ -203,41 +244,49 @@ def pipeline(repo: Path, *args: str, env: dict[str, str]) -> subprocess.Complete
     )
 
 
-@pytest.fixture
-def gated(tmp_path):
-    """A repository whose path and session scratch directory both carry NASTY, preflight passed."""
+def test_the_pipeline_fills_agent_and_probe_templates_under_any_path(tmp_path):
+    """One repository whose path and session scratch directory both carry NASTY, preflight passed
+    once, then three sweep runs: a template with every placeholder unquoted that writes its own
+    output file, a template whose stdout is the report together with a probe template holding a
+    quoted {model}, and a ;-list template whose cd into the checkout fails."""
     repo = make_repo(tmp_path / NASTY / "repo")
     scratch = tmp_path / NASTY / "scratch"
     scratch.mkdir()
     env = env_for(tmp_path)
     pre = pipeline(repo, "preflight", "--full-suite", "off", "--scratch", str(scratch), env=env)
     assert pre.returncode == 0, pre.stderr
-    return repo, scratch, env
+    artifact = repo / ".git" / "adversarial-pipeline" / "runs"
 
+    def report_names_the_real_paths() -> str:
+        [report] = artifact.glob("*/phase1-sweep.md")
+        text = report.read_text()
+        # The agent saw the real dossier path and the real checkout path, byte for byte.
+        head = f"REVIEW-RAN: yes\nprompt={scratch}/"
+        assert text.startswith(head), text
+        run_dir, sep, checkout = text[len(head):].partition("/sweep-dossier.md\ncheckout=")
+        assert sep and run_dir.startswith("run.") and "/" not in run_dir, text
+        assert checkout.startswith(f"{scratch}/{run_dir}/") and checkout.endswith("\n"), text
+        assert not (tmp_path / "pwned").exists(), "a path was executed as shell code"
+        return text
 
-@pytest.mark.parametrize("template", [QUOTED, ASSIGNED, UNQUOTED, STDOUT])
-def test_the_pipeline_fills_quoted_and_unquoted_templates_under_any_path(tmp_path, gated, template):
-    repo, scratch, env = gated
     run = pipeline(repo, "run", "sweep", "--scratch", str(scratch), "--timeout", "120",
-                   "--agent-cmd", template, env=env)
+                   "--agent-cmd", UNQUOTED, env=env)
     assert run.returncode == 0, run.stderr
-    [artifact] = (repo / ".git" / "adversarial-pipeline" / "runs").glob("*/phase1-sweep.md")
-    text = artifact.read_text()
-    # The agent saw the real dossier path and the real checkout path, byte for byte.
-    head = f"REVIEW-RAN: yes\nprompt={scratch}/"
-    assert text.startswith(head), text
-    run_dir, sep, checkout = text[len(head):].partition("/sweep-dossier.md\ncheckout=")
-    assert sep and run_dir.startswith("run.") and "/" not in run_dir, text
-    assert checkout.startswith(f"{scratch}/{run_dir}/") and checkout.endswith("\n"), text
-    assert not (tmp_path / "pwned").exists(), "a path was executed as shell code"
+    first = report_names_the_real_paths()
 
+    seen = tmp_path / "probe-saw"
+    model = "vendor/m o$d`e\"l;x"
+    run = pipeline(repo, "run", "sweep", "--scratch", str(scratch), "--timeout", "120",
+                   "--model", model, "--probe-cmd", f'printf %s "{{model}}" > "{seen}"',
+                   "--agent-cmd", STDOUT, env=env)
+    assert run.returncode == 0, run.stderr
+    assert seen.read_text() == model
+    assert report_names_the_real_paths() != first, "the second run wrote no report of its own"
 
-def test_a_failed_cd_into_the_checkout_stops_the_whole_template(tmp_path, gated):
-    """The cd stands alone: a template that is a ;-list must not run its tail outside the checkout."""
-    repo, scratch, env = gated
+    # The cd stands alone: a template that is a ;-list must not run its tail outside the checkout.
+    # A bash shim on PATH makes the agent command's cd into the checkout fail, and records that it did.
     marker = tmp_path / "ran-outside"
     hit = tmp_path / "shim-hit"
-    # A bash shim on PATH makes the agent command's cd into the checkout fail, and records that it did.
     real_bash = shutil.which("bash")
     shim = tmp_path / "shim"
     shim.mkdir()
@@ -257,37 +306,25 @@ def test_a_failed_cd_into_the_checkout_stops_the_whole_template(tmp_path, gated)
     assert not marker.exists(), "the template ran on after its cd into the checkout failed"
 
 
-def test_the_probe_fills_a_quoted_model_placeholder_as_one_word(tmp_path, gated):
-    repo, scratch, env = gated
-    seen = tmp_path / "probe-saw"
-    model = "vendor/m o$d`e\"l;x"
-    run = pipeline(repo, "run", "sweep", "--scratch", str(scratch), "--timeout", "120",
-                   "--model", model, "--probe-cmd", f'printf %s "{{model}}" > "{seen}"',
-                   "--agent-cmd", STDOUT, env=env)
-    assert run.returncode == 0, run.stderr
-    assert seen.read_text() == model
-
-
 # The batched reviewer, end to end.
 
 BATCH_VERDICT = "printf '### FILE: f.txt\\nNo substantive findings.\\n### FILE VERDICT: PASS\\n'"
 
 
-@pytest.mark.parametrize("template", [
-    f'cat "{{prompt_file}}" > /dev/null && {BATCH_VERDICT} > "{{output_file}}"',
-    f'out="{{output_file}}"; cat < "{{prompt_file}}" > /dev/null && {BATCH_VERDICT} > "$out"',
-    f"cat {{prompt_file}} > /dev/null && {BATCH_VERDICT} > {{output_file}}",
-    f'cat "{{prompt_file}}" > /dev/null && {BATCH_VERDICT}',
-])
-def test_the_batched_reviewer_fills_quoted_and_unquoted_templates_under_any_path(tmp_path, template):
+def test_the_batched_reviewer_fills_unquoted_and_stdout_templates_under_any_path(tmp_path):
     repo = make_repo(tmp_path / "repo")
     tmpdir = tmp_path / NASTY
     tmpdir.mkdir()
-    run = subprocess.run(
-        ["bash", str(BATCHED), "--base", "base", "--name", "seat", "--agent-cmd", template],
-        capture_output=True, text=True, cwd=repo, timeout=120, env=env_for(tmp_path, TMPDIR=str(tmpdir)),
-    )
-    assert run.returncode == 0, run.stderr
-    report = (repo / ".git" / "batched-review" / "seat" / "report.md").read_text()
-    assert "### VERDICT\nPASS" in report, report + run.stderr
+    templates = {
+        "to-file": f"cat {{prompt_file}} > /dev/null && {BATCH_VERDICT} > {{output_file}}",
+        "to-stdout": f'cat "{{prompt_file}}" > /dev/null && {BATCH_VERDICT}',
+    }
+    for name, template in templates.items():
+        run = subprocess.run(
+            ["bash", str(BATCHED), "--base", "base", "--name", name, "--agent-cmd", template],
+            capture_output=True, text=True, cwd=repo, timeout=120, env=env_for(tmp_path, TMPDIR=str(tmpdir)),
+        )
+        assert run.returncode == 0, run.stderr
+        report = (repo / ".git" / "batched-review" / name / "report.md").read_text()
+        assert "### VERDICT\nPASS" in report, report + run.stderr
     assert not (tmp_path / "pwned").exists(), "a path was executed as shell code"

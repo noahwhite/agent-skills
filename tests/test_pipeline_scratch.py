@@ -4,10 +4,17 @@ The pipeline script is handed the session's scratch directory with `--scratch`; 
 throwaway checkouts belong under that directory (SKL-58, AC2), inside a per-run directory so two
 runs cannot overwrite each other. Without `--scratch` it falls back to a standalone directory and
 never writes inside the checkout under review.
+
+One repository with an accepted preflight is built once per test session (shared by every xdist
+worker, read-only) and each test works on its own copy: the preflight's acceptance names commits
+and content hashes only, so it stands at any path.
 """
 
+import fcntl
+import json
 import os
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -15,286 +22,215 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "skills" / "adversarial-review-pipeline" / "scripts" / "run-adversarial-pipeline.sh"
-
-
-def make_repo(tmp_path: Path) -> Path:
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    for command in (
-        ["git", "init", "-q"],
-        ["git", "config", "user.email", "agent-skills@example.com"],
-        ["git", "config", "user.name", "agent-skills"],
-    ):
-        subprocess.run(command, cwd=repo, check=True, capture_output=True)
-    (repo / "tracked.txt").write_text("one\n")
-    subprocess.run(["git", "add", "tracked.txt"], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True, capture_output=True)
-    return repo
+TEMPLATE_NAME = "pipeline-scratch-template"
+GIT_ISOLATION = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 
 def clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     """The test's own environment: the gate's ADVERSARIAL_* variables must never leak in."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("ADVERSARIAL_")}
-    return {**env, **(extra or {})}
+    return {**env, **GIT_ISOLATION, **(extra or {})}
 
 
 def run_script(*args: str, env: dict[str, str]) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", str(SCRIPT), *args],
-        capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=120,
+        capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=300,
     )
 
 
-def dossier_path(result: subprocess.CompletedProcess) -> Path:
+def last_line_path(result: subprocess.CompletedProcess) -> Path:
     assert result.returncode == 0, result.stdout + result.stderr
     return Path(result.stdout.strip().splitlines()[-1])
 
 
-def test_gate_artifacts_stay_inside_the_supplied_session_directory(tmp_path):
-    repo = make_repo(tmp_path)
-    scratch = tmp_path / "session-scratch"
+def build_template(staging: Path) -> None:
+    """A one-commit repository whose preflight ran its suite under a session scratch directory."""
+    repo = staging / "repo"
+    repo.mkdir()
+    env = clean_env({"TMPDIR": str(staging / "build-tmp")})
+    (staging / "build-tmp").mkdir()
+    (repo / "tracked.txt").write_text("one\n")
+    for command in (
+        ["git", "init", "-q"],
+        ["git", "config", "user.email", "agent-skills@example.com"],
+        ["git", "config", "user.name", "agent-skills"],
+        ["git", "config", "commit.gpgsign", "false"],
+        ["git", "add", "tracked.txt"],
+        ["git", "commit", "-qm", "init"],
+    ):
+        subprocess.run(command, cwd=repo, check=True, capture_output=True, env=env)
+    scratch = staging / "build-scratch"
     scratch.mkdir()
-    runtime_tmp = tmp_path / "runtime-tmp"
-    runtime_tmp.mkdir()
-    spec = tmp_path / "spec.md"
-    spec.write_text("Story SKL-58.\n")
-    marker = tmp_path / "suite-cwd.txt"
-    env = clean_env({"TMPDIR": str(runtime_tmp)})
-
+    marker = staging / "suite-cwd.txt"
     preflight = run_script(
         "preflight", "--full-suite", "on", "--repo", str(repo), "--base", "HEAD",
         "--test-cmd", f"pwd > {shlex.quote(str(marker))}", "--scratch", str(scratch), env=env,
     )
     assert preflight.returncode == 0, preflight.stdout + preflight.stderr
     assert marker.is_file(), "the suite never ran, so the checkout location was not observed"
-    suite_cwd = Path(marker.read_text().strip())
-    assert scratch in suite_cwd.parents, \
-        f"the preflight checkout escaped the session scratch directory: {suite_cwd}"
-    assert suite_cwd.parent.name.startswith("adversarial-preflight."), suite_cwd
+    listed = run_script("paths", "--repo", str(repo), "--base", "HEAD", env=env)
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    paths = {name: path for name, _, path in (line.partition(" ") for line in listed.stdout.splitlines())}
+    (staging / "facts.json").write_text(json.dumps({
+        # Where the preflight ran the suite, relative to the scratch directory it was given.
+        "suite_cwd": str(Path(marker.read_text().strip()).relative_to(scratch)),
+        "artifacts": {phase: str(Path(paths[phase]).relative_to(repo)) for phase in ("preflight", "sweep")},
+    }))
 
-    first = dossier_path(run_script(
-        "dossier", "sweep", "--repo", str(repo), "--base", "HEAD", "--spec", str(spec),
-        "--scratch", str(scratch), env=env,
+
+@pytest.fixture(scope="session")
+def template(tmp_path_factory) -> Path:
+    """The prepared repository, built by whichever xdist worker gets there first. Read-only."""
+    base = tmp_path_factory.getbasetemp()
+    shared = base.parent if os.environ.get("PYTEST_XDIST_WORKER") else base
+    final = shared / TEMPLATE_NAME
+    with open(shared / f"{TEMPLATE_NAME}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not final.is_dir():
+            staging = shared / f"{TEMPLATE_NAME}.building"
+            shutil.rmtree(staging, ignore_errors=True)
+            staging.mkdir()
+            build_template(staging)
+            staging.rename(final)
+    return final
+
+
+class Gate:
+    """One test's own copy of the prepared repository, with a session scratch directory to hand over."""
+
+    def __init__(self, home: Path, template: Path):
+        facts = json.loads((template / "facts.json").read_text())
+        self.home = home
+        self.repo = home / "repo"
+        shutil.copytree(template / "repo", self.repo, symlinks=True)
+        self.scratch = home / "session-scratch"
+        self.scratch.mkdir()
+        self.runtime_tmp = home / "runtime-tmp"
+        self.runtime_tmp.mkdir()
+        self.spec = home / "spec.md"
+        self.spec.write_text("Story SKL-58.\n")
+        self.env = clean_env({"TMPDIR": str(self.runtime_tmp)})
+        self.preflight_report = self.repo / facts["artifacts"]["preflight"]
+        self.sweep_report = self.repo / facts["artifacts"]["sweep"]
+
+    def script(self, command: str, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        return run_script(*command.split(), "--repo", str(self.repo), "--base", "HEAD", *args,
+                          env=env or self.env)
+
+    def preflight_stands(self) -> bool:
+        return ("PASS" in self.preflight_report.read_text()
+                and Path(f"{self.preflight_report}.stamp").is_file())
+
+
+@pytest.fixture
+def gate(template, tmp_path) -> Gate:
+    return Gate(tmp_path, template)
+
+
+def test_the_preflight_suite_runs_in_a_checkout_inside_the_session_directory(template):
+    suite_cwd = Path(json.loads((template / "facts.json").read_text())["suite_cwd"])
+    assert not suite_cwd.is_absolute(), "the preflight checkout escaped the session scratch directory"
+    assert suite_cwd.parts[0].startswith("adversarial-preflight."), suite_cwd
+    assert len(suite_cwd.parts) == 2, suite_cwd
+
+
+def test_dossiers_and_the_phase_agent_stay_inside_the_supplied_session_directory(gate):
+    # --scratch wins over an ambient ADVERSARIAL_SCRATCH, which is never created.
+    ambient = gate.home / "ambient-scratch"
+    first = last_line_path(gate.script(
+        "dossier sweep", "--spec", str(gate.spec), "--scratch", str(gate.scratch),
+        env={**gate.env, "ADVERSARIAL_SCRATCH": str(ambient)},
     ))
     assert first.is_file(), f"the dossier was not written: {first}"
-    assert scratch in first.parents, f"{first} is not inside the session scratch directory"
-    assert first.parent.name.startswith("run."), \
-        f"the dossier is not inside a per-run directory: {first}"
-
-    second = dossier_path(run_script(
-        "dossier", "sweep", "--repo", str(repo), "--base", "HEAD", "--spec", str(spec),
-        "--scratch", str(scratch), env=env,
-    ))
-    assert second != first, "two runs shared one dossier path inside the session directory"
-
-    checkout = run_script(
-        "checkout", "--repo", str(repo), "--base", "HEAD", "--scratch", str(scratch), env=env,
-    )
-    assert checkout.returncode == 0, checkout.stdout + checkout.stderr
-    worktree = Path(checkout.stdout.strip().splitlines()[-1])
-    assert worktree.is_dir(), f"the throwaway checkout was not created: {worktree}"
-    assert scratch in worktree.parents, f"the throwaway checkout escaped the session directory: {worktree}"
-    assert worktree.parent.name.startswith("adversarial-checkout."), \
-        f"the throwaway checkout reused the session directory itself: {worktree}"
-    cleanup = run_script("cleanup", str(worktree), "--repo", str(repo), env=env)
-    assert cleanup.returncode == 0, cleanup.stdout + cleanup.stderr
-
-
-def test_without_scratch_the_run_stays_out_of_the_checkout(tmp_path):
-    repo = make_repo(tmp_path)
-    runtime_tmp = tmp_path / "runtime-tmp"
-    runtime_tmp.mkdir()
-    spec = tmp_path / "spec.md"
-    spec.write_text("Story SKL-58.\n")
-    env = clean_env({"TMPDIR": str(runtime_tmp)})
-
-    preflight = run_script(
-        "preflight", "--full-suite", "on", "--repo", str(repo), "--base", "HEAD", "--test-cmd", "true", env=env,
-    )
-    assert preflight.returncode == 0, preflight.stdout + preflight.stderr
-
-    written = dossier_path(run_script(
-        "dossier", "sweep", "--repo", str(repo), "--base", "HEAD", "--spec", str(spec), env=env,
-    ))
-    assert written.is_file(), f"the dossier was not written: {written}"
-    assert runtime_tmp in written.parents, \
-        f"without --scratch the run must use a standalone directory, got {written}"
-    assert repo not in written.parents, f"the dossier was written inside the checkout: {written}"
-
-
-def test_a_relative_scratch_path_is_refused_before_any_phase_runs(tmp_path):
-    repo = make_repo(tmp_path)
-    env = clean_env({"TMPDIR": str(tmp_path / "runtime-tmp")})
-    (tmp_path / "runtime-tmp").mkdir()
-    result = run_script(
-        "preflight", "--full-suite", "on", "--repo", str(repo), "--base", "HEAD", "--test-cmd", "true",
-        "--scratch", "relative-scratch", env=env,
-    )
-    assert result.returncode == 2, result.stdout + result.stderr
-    assert "absolute path" in result.stderr, result.stderr
-    assert not (repo / "relative-scratch").exists(), "a relative scratch path dirtied the checkout"
-
-
-def test_a_scratch_path_that_is_a_file_is_refused_without_clobbering_the_phase_report(tmp_path):
-    repo = make_repo(tmp_path)
-    env = clean_env({"TMPDIR": str(tmp_path / "runtime-tmp")})
-    (tmp_path / "runtime-tmp").mkdir()
-    scratch = tmp_path / "session-scratch"
-    scratch.mkdir()
-    first = run_script(
-        "preflight", "--full-suite", "on", "--repo", str(repo), "--base", "HEAD", "--test-cmd", "true",
-        "--scratch", str(scratch), env=env,
-    )
-    assert first.returncode == 0, first.stdout + first.stderr
-    report = Path(first.stderr.strip().splitlines()[-1].split(" -> ")[-1])
-    assert report.is_file() and "PASS" in report.read_text()
-
-    unusable = tmp_path / "not-a-directory"
-    unusable.write_text("x\n")
-    rejected = run_script(
-        "preflight", "--full-suite", "on", "--repo", str(repo), "--base", "HEAD", "--test-cmd", "true",
-        "--scratch", str(unusable), env=env,
-    )
-    assert rejected.returncode == 2, rejected.stdout + rejected.stderr
-    assert "must be a directory" in rejected.stderr, rejected.stderr
-    assert "PASS" in report.read_text(), "the refused run clobbered the accepted phase report"
-
-
-def test_the_phase_agent_receives_the_session_scratch_directory(tmp_path):
-    repo = make_repo(tmp_path)
-    scratch = tmp_path / "session-scratch"
-    scratch.mkdir()
-    env = clean_env({"TMPDIR": str(tmp_path / "runtime-tmp")})
-    (tmp_path / "runtime-tmp").mkdir()
-    preflight = run_script(
-        "preflight", "--full-suite", "on", "--repo", str(repo), "--base", "HEAD", "--test-cmd", "true",
-        "--scratch", str(scratch), env=env,
-    )
-    assert preflight.returncode == 0, preflight.stdout + preflight.stderr
+    assert first.parent.parent == gate.scratch, f"{first} is not inside a per-run directory of the session's"
+    assert first.parent.name.startswith("run."), first
+    assert not ambient.exists(), "the ambient ADVERSARIAL_SCRATCH redirected the run"
 
     agent = (
         '{ printf "REVIEW-RAN: yes\\n"; '
         'printf "scratch=%s\\n" "${ADVERSARIAL_SESSION_SCRATCH:-none}"; '
         'printf "cwd=%s\\n" "$PWD"; } > {output_file}'
     )
-    sweep = run_script(
-        "run", "sweep", "--repo", str(repo), "--base", "HEAD",
-        "--scratch", str(scratch), "--agent-cmd", agent, env=env,
-    )
+    sweep = gate.script("run sweep", "--scratch", str(gate.scratch), "--agent-cmd", agent)
     assert sweep.returncode == 0, sweep.stdout + sweep.stderr
-    assert any(line.startswith("Phase sweep -> ") for line in sweep.stderr.splitlines()), \
-        f"the phase never reported its artifact path: {sweep.stderr}"
-    # A phase reports its completion line too (SKL-20 AC4), so read the artifact path from `paths`
-    # rather than depending on the shape of the other stderr lines.
-    paths = run_script("paths", "--repo", str(repo), "--base", "HEAD", env=env)
-    assert paths.returncode == 0, paths.stdout + paths.stderr
-    report = Path(next(line.split(" ", 1)[1] for line in paths.stdout.splitlines()
-                       if line.startswith("sweep ")))
-    assert report.is_file(), f"the sweep artifact is missing: {report}"
-    lines = report.read_text().splitlines()
-    assert f"scratch={scratch}" in lines, f"the agent did not get the session directory: {lines}"
+    lines = gate.sweep_report.read_text().splitlines()
+    assert f"scratch={gate.scratch}" in lines, f"the agent did not get the session directory: {lines}"
     cwd = next(line for line in lines if line.startswith("cwd=")).removeprefix("cwd=")
-    assert scratch in Path(cwd).parents, f"the run checkout is outside the session directory: {cwd}"
+    assert gate.scratch in Path(cwd).parents, f"the run checkout is outside the session directory: {cwd}"
+    # Two runs never share a dossier path inside the session directory.
+    dossiers = sorted(gate.scratch.glob("run.*/sweep-dossier.md"))
+    assert len(dossiers) == 2 and first in dossiers, dossiers
     # SKL-411 AC7: the dossier names the session scratch directory through the variable, never by
     # path, so its bytes are the same on any machine; a subagent's brief gives it the path.
-    text = next(p for p in scratch.rglob("sweep-dossier.md")).read_text()
-    assert "$ADVERSARIAL_SESSION_SCRATCH" in text, "the dossier does not name the session scratch directory"
-    assert str(scratch) not in text, "the dossier names the per-run session scratch path"
+    for dossier in dossiers:
+        text = dossier.read_text()
+        assert "$ADVERSARIAL_SESSION_SCRATCH" in text, "the dossier does not name the session scratch directory"
+        assert str(gate.scratch) not in text, "the dossier names the per-run session scratch path"
 
 
-def test_a_scratch_directory_inside_the_repository_is_refused(tmp_path):
-    repo = make_repo(tmp_path)
-    env = clean_env({"TMPDIR": str(tmp_path / "runtime-tmp")})
-    (tmp_path / "runtime-tmp").mkdir()
-    inside = repo / "scratch"
-    result = run_script(
-        "preflight", "--full-suite", "on", "--repo", str(repo), "--base", "HEAD", "--test-cmd", "true",
-        "--scratch", str(inside), env=env,
-    )
-    assert result.returncode == 2, result.stdout + result.stderr
-    assert "outside the repository" in result.stderr, result.stderr
-    assert not inside.exists(), "a refused scratch path was created inside the checkout"
+def test_a_throwaway_checkout_is_created_inside_the_session_directory(gate):
+    worktree = last_line_path(gate.script("checkout", "--scratch", str(gate.scratch)))
+    assert worktree.is_dir(), f"the throwaway checkout was not created: {worktree}"
+    assert worktree.parent.parent == gate.scratch, f"the throwaway checkout escaped the session directory: {worktree}"
+    assert worktree.parent.name.startswith("adversarial-checkout."), \
+        f"the throwaway checkout reused the session directory itself: {worktree}"
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores a 0500 directory mode (CAP_DAC_OVERRIDE)")
-def test_read_only_scratch_is_refused_before_any_phase_report_is_written(tmp_path):
-    repo = make_repo(tmp_path)
-    env = clean_env({"TMPDIR": str(tmp_path / "runtime-tmp")})
-    (tmp_path / "runtime-tmp").mkdir()
-    scratch = tmp_path / "session-scratch"
-    scratch.mkdir()
-    first = run_script(
-        "preflight", "--full-suite", "on", "--repo", str(repo), "--base", "HEAD", "--test-cmd", "true",
-        "--scratch", str(scratch), env=env,
-    )
-    assert first.returncode == 0, first.stdout + first.stderr
-    report = Path(first.stderr.strip().splitlines()[-1].split(" -> ")[-1])
-    scratch.chmod(0o500)
+def test_without_scratch_the_run_stays_out_of_the_checkout(gate):
+    written = last_line_path(gate.script("dossier sweep", "--spec", str(gate.spec)))
+    assert written.is_file(), f"the dossier was not written: {written}"
+    assert gate.runtime_tmp in written.parents, \
+        f"without --scratch the run must use a standalone directory, got {written}"
+    assert gate.repo not in written.parents, f"the dossier was written inside the checkout: {written}"
+
+
+def relative_scratch(gate: Gate) -> tuple[str, Path]:
+    return "relative-scratch", gate.repo / "relative-scratch"
+
+
+def empty_scratch(gate: Gate) -> tuple[str, None]:
+    return "", None
+
+
+def scratch_inside_the_repository(gate: Gate) -> tuple[str, Path]:
+    return str(gate.repo / "scratch"), gate.repo / "scratch"
+
+
+def scratch_that_is_a_file(gate: Gate) -> tuple[str, None]:
+    unusable = gate.home / "not-a-directory"
+    unusable.write_text("x\n")
+    return str(unusable), None
+
+
+def read_only_scratch(gate: Gate) -> tuple[str, None]:
+    gate.scratch.chmod(0o500)
+    return str(gate.scratch), None
+
+
+PREFLIGHT = "preflight --full-suite on --test-cmd true"
+
+
+# One validation serves every command that takes --scratch: each refusal once, through the
+# preflight, and one of them through a model phase's dossier as well.
+@pytest.mark.parametrize("command, unusable, reason", [
+    (PREFLIGHT, relative_scratch, "absolute path"),
+    (PREFLIGHT, empty_scratch, "needs a directory value"),
+    (PREFLIGHT, scratch_inside_the_repository, "outside the repository"),
+    ("dossier sweep", scratch_inside_the_repository, "outside the repository"),
+    (PREFLIGHT, scratch_that_is_a_file, "must be a directory"),
+    pytest.param(PREFLIGHT, read_only_scratch, "not writable", marks=pytest.mark.skipif(
+        os.geteuid() == 0, reason="root ignores a 0500 directory mode (CAP_DAC_OVERRIDE)")),
+], ids=["relative", "empty", "inside-repository", "inside-repository-dossier", "file", "read-only"])
+def test_an_unusable_scratch_is_refused_and_the_accepted_preflight_stands(gate, command, unusable, reason):
+    value, must_not_exist = unusable(gate)
     try:
-        rejected = run_script(
-            "preflight", "--full-suite", "on", "--repo", str(repo), "--base", "HEAD", "--test-cmd", "true",
-            "--scratch", str(scratch), env=env,
-        )
+        refused = gate.script(command, "--scratch", value)
     finally:
-        scratch.chmod(0o700)
-    assert rejected.returncode == 2, rejected.stdout + rejected.stderr
-    assert "not writable" in rejected.stderr, rejected.stderr
-    assert "PASS" in report.read_text(), "the refused run discarded the accepted phase report"
-
-
-def test_an_empty_scratch_value_is_refused(tmp_path):
-    repo = make_repo(tmp_path)
-    env = clean_env({"TMPDIR": str(tmp_path / "runtime-tmp")})
-    (tmp_path / "runtime-tmp").mkdir()
-    result = run_script(
-        "preflight", "--full-suite", "on", "--repo", str(repo), "--base", "HEAD", "--test-cmd", "true",
-        "--scratch", "", env=env,
-    )
-    assert result.returncode == 2, result.stdout + result.stderr
-    assert "needs a directory value" in result.stderr, result.stderr
-
-
-def test_a_refused_dossier_keeps_the_accepted_phase_report(tmp_path):
-    repo = make_repo(tmp_path)
-    scratch = tmp_path / "session-scratch"
-    scratch.mkdir()
-    env = clean_env({"TMPDIR": str(tmp_path / "runtime-tmp")})
-    (tmp_path / "runtime-tmp").mkdir()
-    preflight = run_script(
-        "preflight", "--full-suite", "on", "--repo", str(repo), "--base", "HEAD", "--test-cmd", "true",
-        "--scratch", str(scratch), env=env,
-    )
-    assert preflight.returncode == 0, preflight.stdout + preflight.stderr
-    report = Path(preflight.stderr.strip().splitlines()[-1].split(" -> ")[-1])
-
-    refused = run_script(
-        "dossier", "sweep", "--repo", str(repo), "--base", "HEAD",
-        "--scratch", str(repo / "badscratch"), env=env,
-    )
+        gate.scratch.chmod(0o700)
     assert refused.returncode == 2, refused.stdout + refused.stderr
-    assert "PASS" in report.read_text(), "a refused dossier discarded the accepted preflight report"
-
-
-def test_an_ambient_adversarial_scratch_cannot_redirect_the_run(tmp_path, monkeypatch):
-    repo = make_repo(tmp_path)
-    scratch = tmp_path / "session-scratch"
-    scratch.mkdir()
-    runtime_tmp = tmp_path / "runtime-tmp"
-    runtime_tmp.mkdir()
-    ambient = tmp_path / "ambient-scratch"
-    monkeypatch.setenv("ADVERSARIAL_SCRATCH", str(ambient))
-    spec = tmp_path / "spec.md"
-    spec.write_text("Story SKL-58.\n")
-    env = clean_env({"TMPDIR": str(runtime_tmp)})
-
-    preflight = run_script(
-        "preflight", "--full-suite", "on", "--repo", str(repo), "--base", "HEAD", "--test-cmd", "true",
-        "--scratch", str(scratch), env=env,
-    )
-    assert preflight.returncode == 0, preflight.stdout + preflight.stderr
-    written = dossier_path(run_script(
-        "dossier", "sweep", "--repo", str(repo), "--base", "HEAD", "--spec", str(spec),
-        "--scratch", str(scratch), env=env,
-    ))
-    assert scratch in written.parents, written
-    assert not ambient.exists(), "the ambient ADVERSARIAL_SCRATCH redirected the run"
+    assert reason in refused.stderr, refused.stderr
+    if must_not_exist is not None:
+        assert not must_not_exist.exists(), "a refused scratch path was created inside the checkout"
+    assert gate.preflight_stands(), "the refused run discarded the accepted preflight"
+    assert list(gate.scratch.iterdir()) == [], "the refused run wrote into the session directory"

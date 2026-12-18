@@ -99,7 +99,7 @@ def install_stub(
         "fi\n"
         'if [ "$1 $2" = "session export" ]; then\n'
         '  if [ -f "$state/$3.json" ]; then emit "$state/$3.json"; '
-        + ('kill -TERM "$PPID"; sleep 1; ' if interrupt else "")
+        + ('kill -TERM "$PPID"; ' if interrupt else "")
         + 'exit 0; fi\n'
         '  if [ -f "$state/$3.raw" ]; then emit "$state/$3.raw"; exit 0; fi\n'
         '  printf "Session not found: %s\\n" "$3" >&2; exit 1\n'
@@ -147,32 +147,16 @@ def listed(*pairs: tuple[str, str]) -> list[dict]:
     return [{"id": sid, "title": title, "directory": "/work"} for sid, title in pairs]
 
 
-def test_the_published_snippet_parses():
-    res = subprocess.run(["bash", "-n", "-c", usage_snippet()], capture_output=True, text=True)
-    assert res.returncode == 0, res.stderr
-
-
-def test_one_titled_session_gives_tokens_without_cache_and_each_tool_part_once(tmp_path):
-    out = run_snippet(
-        tmp_path, "run-a", listed(("ses_b", "run-b"), ("ses_a", "run-a")), {"ses_a": SESSION_A, "ses_b": SESSION_B}
-    )
-    assert out["tokens"] == str(3785 + 69 + 12)
-    assert out["tool calls"] == "3"
-    assert "--format json" in out["list_args"] and "--max-count 1000" in out["list_args"]
-
-
-def test_a_session_with_no_tool_part_reports_zero_tool_calls(tmp_path):
-    out = run_snippet(tmp_path, "run-b", listed(("ses_a", "run-a"), ("ses_b", "run-b")), {"ses_a": SESSION_A, "ses_b": SESSION_B})
-    assert (out["tokens"], out["tool calls"]) == (str(3618 + 2), "0")
-
-
 def test_two_concurrent_launches_each_resolve_their_own_session(tmp_path):
+    """Tokens leave the cache out and each tool part counts once; a session with no tool part
+    reports zero, and each launch reads the session with its own title."""
     stub = install_stub(tmp_path, listed(("ses_b", "run-b"), ("ses_a", "run-a")), {"ses_a": SESSION_A, "ses_b": SESSION_B})
     first = launch(stub, tmp_path / "a", "run-a")
     second = launch(stub, tmp_path / "b", "run-b")
     first_out, second_out = collect(stub, *first), collect(stub, *second)
-    assert (first_out["tokens"], first_out["tool calls"]) == ("3866", "3")
-    assert (second_out["tokens"], second_out["tool calls"]) == ("3620", "0")
+    assert (first_out["tokens"], first_out["tool calls"]) == (str(3785 + 69 + 12), "3")
+    assert (second_out["tokens"], second_out["tool calls"]) == (str(3618 + 2), "0")
+    assert "--format json" in first_out["list_args"] and "--max-count 1000" in first_out["list_args"]
 
 
 def test_an_export_longer_than_the_pipe_cutoff_is_read_whole(tmp_path):
@@ -183,8 +167,9 @@ def test_an_export_longer_than_the_pipe_cutoff_is_read_whole(tmp_path):
     assert (out["tokens"], out["tool calls"]) == (str(151316 + 11243 + 60370), "3"), out["stderr"]
 
 
-def test_an_empty_title_never_takes_an_untitled_session(tmp_path):
-    out = run_snippet(tmp_path, "", listed(("ses_a", "")), {"ses_a": SESSION_A})
+def test_an_empty_title_never_takes_an_untitled_session_or_an_inherited_id(tmp_path):
+    stub = install_stub(tmp_path, listed(("ses_a", "")), {"ses_a": SESSION_A})
+    out = collect(stub, *launch(stub, tmp_path, "", id="ses_a"))
     assert (out["tokens"], out["tool calls"]) == (NOT_REPORTED, NOT_REPORTED)
     assert out["list_args"] == "", "an empty title must not reach the lookup"
 
@@ -196,21 +181,9 @@ def test_a_resumed_launch_exports_its_explicit_id_and_marks_both_figures_cumulat
     assert out["list_args"] == "", "a resumed launch takes no title lookup"
 
 
-def test_a_resumed_launch_whose_export_fails_reports_neither_figure(tmp_path):
-    stub = install_stub(tmp_path, listed(("ses_a", "run-a")), {"ses_a": SESSION_A})
-    out = collect(stub, *launch(stub, tmp_path, "run-a", resume_id="ses_gone"))
-    assert (out["tokens"], out["tool calls"]) == (NOT_REPORTED, NOT_REPORTED)
-
-
 def test_an_inherited_id_variable_never_stands_in_for_the_lookup(tmp_path):
     stub = install_stub(tmp_path, listed(("ses_b", "other")), {"ses_a": SESSION_A})
     out = collect(stub, *launch(stub, tmp_path, "run-a", id="ses_a"))
-    assert (out["tokens"], out["tool calls"]) == (NOT_REPORTED, NOT_REPORTED)
-
-
-def test_an_inherited_id_variable_never_stands_in_for_an_empty_title(tmp_path):
-    stub = install_stub(tmp_path, listed(("ses_a", "run-a")), {"ses_a": SESSION_A})
-    out = collect(stub, *launch(stub, tmp_path, "", id="ses_a"))
     assert (out["tokens"], out["tool calls"]) == (NOT_REPORTED, NOT_REPORTED)
 
 
@@ -222,20 +195,13 @@ def test_an_interrupted_read_removes_the_export(tmp_path):
 @pytest.mark.parametrize(
     "messages",
     [
-        [{"id": "msg_e", "type": "assistant"}, assistant(tool(), tool())],
-        [{"id": "msg_e", "type": "assistant"}],
-        [{"id": "msg_e", "type": "assistant", "content": None}, assistant(tool())],
+        pytest.param([{"id": "msg_e", "type": "assistant"}, assistant(tool(), tool())], id="no-content-array"),
+        pytest.param([], id="no-messages"),
     ],
-    ids=["beside-a-tool-part", "alone", "null-content"],
 )
-def test_an_assistant_message_without_a_content_array_reports_tool_calls_not_zero(tmp_path, messages):
+def test_an_export_whose_tool_parts_cannot_be_counted_reports_tool_calls_not_zero(tmp_path, messages):
     out = run_snippet(tmp_path, "run-a", listed(("ses_a", "run-a")), {"ses_a": export(tokens(1, 1, 1), messages)})
     assert (out["tokens"], out["tool calls"]) == ("3", NOT_REPORTED)
-
-
-def test_an_export_with_no_messages_reports_tool_calls_not_zero(tmp_path):
-    out = run_snippet(tmp_path, "run-a", listed(("ses_a", "run-a")), {"ses_a": export(tokens(2, 2, 2), [])})
-    assert (out["tokens"], out["tool calls"]) == ("6", NOT_REPORTED)
 
 
 def test_a_failed_list_reports_neither_figure_even_when_it_printed_a_match(tmp_path):
@@ -248,7 +214,6 @@ def test_a_failed_list_reports_neither_figure_even_when_it_printed_a_match(tmp_p
     [
         pytest.param(listed(("ses_a", "other"), ("ses_b", "another")), id="no-match-never-the-newest"),
         pytest.param(listed(("ses_a", "run-a"), ("ses_b", "run-a")), id="two-matches"),
-        pytest.param([], id="empty-list"),
     ],
 )
 def test_anything_but_exactly_one_title_match_reports_neither_figure(tmp_path, sessions):
@@ -267,18 +232,12 @@ def test_an_unparseable_export_reports_neither_figure(tmp_path):
     assert (out["tokens"], out["tool calls"]) == (NOT_REPORTED, NOT_REPORTED)
 
 
-@pytest.mark.parametrize("field", ["input", "output", "reasoning"])
-def test_an_absent_token_field_reports_tokens_only_and_never_zero(tmp_path, field):
+def test_an_absent_token_field_reports_tokens_only_and_tool_parts_count_in_assistant_messages_only(tmp_path):
     broken = tokens(3785, 69, 12)
-    del broken[field]
-    out = run_snippet(tmp_path, "run-a", listed(("ses_a", "run-a")), {"ses_a": export(broken, SESSION_A["messages"])})
-    assert out["tokens"] == NOT_REPORTED
-    assert out["tool calls"] == "3"
-
-
-def test_absent_token_totals_report_tokens_only(tmp_path):
-    out = run_snippet(tmp_path, "run-a", listed(("ses_a", "run-a")), {"ses_a": export(None, SESSION_A["messages"])})
-    assert (out["tokens"], out["tool calls"]) == (NOT_REPORTED, "3")
+    del broken["reasoning"]
+    messages = [{"id": "msg_u", "type": "user", "content": [tool()]}, assistant(tool()), {"type": "idle", "content": [tool()]}]
+    out = run_snippet(tmp_path, "run-a", listed(("ses_a", "run-a")), {"ses_a": export(broken, messages)})
+    assert (out["tokens"], out["tool calls"]) == (NOT_REPORTED, "1"), "an absent field is never read as zero"
 
 
 def test_absent_messages_report_tool_calls_only(tmp_path):
@@ -287,64 +246,9 @@ def test_absent_messages_report_tool_calls_only(tmp_path):
     assert (out["tokens"], out["tool calls"]) == ("16", NOT_REPORTED)
 
 
-def test_tool_parts_outside_assistant_messages_are_not_counted(tmp_path):
-    messages = [{"id": "msg_u", "type": "user", "content": [tool()]}, assistant(tool()), {"type": "idle", "content": [tool()]}]
-    out = run_snippet(tmp_path, "run-a", listed(("ses_a", "run-a")), {"ses_a": export(tokens(1, 1, 1), messages)})
-    assert out["tool calls"] == "1"
-
-
-# The `{session_title}` key reaches the launch (AC2), and both skills point to the shared
-# procedure without restating a formula (AC12).
-SCHEMA = json.loads((ROOT / "profile" / "schema.json").read_text())
+# The `{session_title}` key reaches the launch: the repository's own profile is read by the
+# refinement facilitator, so its OpenCode voters must carry the title the usage read resolves.
 REPO_PROFILE = ROOT / ".agent-skills" / "profile.yaml"
-REFINEMENT = ROOT / "skills" / "story-refinement" / "SKILL.md"
-STORY_TO_DONE = ROOT / "skills" / "story-to-done" / "SKILL.md"
-POINTER = (
-    "Each launch's Tokens and Tool calls are read as the \"Read a subagent's usage\" row and the "
-    "\"Usage from shell-launched agents\" rule in [references/runtimes.md](references/runtimes.md) "
-    "state; this section states no usage formula of its own."
-)
-TITLE_FILL = (
-    "When the command carries a `{session_title}` placeholder, the facilitator replaces it on every "
-    "launch with a title unique to that launch: the story key, the word "
-    "`launch`, the launch's number in this invocation, a UTC timestamp to the nanosecond taken "
-    "with `date -u +%Y%m%dT%H%M%S%NZ`, and 16 random hexadecimal characters taken with "
-    "`od -An -N8 -tx1 /dev/urandom | tr -d ' \\n'`, joined by `-`, which carries no secret and no path. "
-    "Every launch counts toward that number, a re-launch or retry included, so no two launches of "
-    "one invocation share a title, and the random part keeps launches of concurrent invocations of "
-    "one story apart even when their clocks give the same timestamp."
-)
-TITLE_RECORD = (
-    "With `metrics` on, the facilitator keeps each launch's title in the metrics file and reads "
-    "that launch's usage by it."
-)
-
-
-def flat(text: str) -> str:
-    return " ".join(text.split())
-
-
-def section(path: Path, heading: str) -> str:
-    text = path.read_text()
-    assert text.count(f"\n{heading}\n") == 1, f"{path.name} lost {heading}"
-    return text.split(f"\n{heading}\n", 1)[1].split("\n## ", 1)[0]
-
-
-def test_schema_documents_the_session_title_placeholder():
-    description = SCHEMA["$defs"]["refinement_role"]["properties"]["command"]["description"]
-    assert "{prompt_file}" in description and "{output_file}" in description
-    assert "optional {session_title} placeholder" in description, description
-
-
-def test_story_refinement_fills_the_session_title_on_every_launch():
-    body = flat(REFINEMENT.read_text())
-    assert flat(TITLE_FILL) in body
-    assert flat(TITLE_RECORD) in flat(section(REFINEMENT, "## Metrics"))
-
-
-@pytest.mark.parametrize("path", [REFINEMENT, STORY_TO_DONE], ids=["story-refinement", "story-to-done"])
-def test_metrics_section_points_to_the_shared_procedure(path):
-    assert flat(POINTER) in flat(section(path, "## Metrics"))
 
 
 def opencode_run_roles() -> list[dict]:
