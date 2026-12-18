@@ -1,7 +1,7 @@
 """SKL-387: the CI checks job is a green signal for a PR head only while it runs the locked suite.
 
-The skills credit the "Repository tests" step of the `checks` job as full-suite evidence, so the
-workflow must keep running that step, unconditionally, on every pull request.
+The skills credit a head's passing CI test step as full-suite evidence; here that is the "Repository
+tests" step of the `checks` job, which must run unconditionally on every pull request.
 """
 
 from pathlib import Path
