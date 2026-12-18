@@ -3513,14 +3513,20 @@ UNNAMED_SENTENCES = (
 
 
 def rendered_brief(tmp_path: Path, case: tuple[str, ...]) -> str:
-    scratch = Path(os.path.realpath(tmp_path))
+    base = Path(os.path.realpath(tmp_path))
+    scratch = base / "scratch"
+    scratch.mkdir(exist_ok=True)
+    extra: tuple[str, ...] = ()
     if case[1] == "engineer":
         role_dir = scratch / "senior-engineer"
+        worktree = base / "worktree"
+        worktree.mkdir(exist_ok=True)
+        extra = ("--worktree", str(worktree))
     else:
         role_dir = scratch / f"qa-agent-round-{case[case.index('--round') + 1]}"
     role_dir.mkdir(exist_ok=True)
     result = subprocess.run(
-        [sys.executable, str(RENDER_BRIEF), *case, "--story", "ABC-123", "--scratch", str(scratch)],
+        [sys.executable, str(RENDER_BRIEF), *case, "--story", "ABC-123", "--scratch", str(scratch), *extra],
         capture_output=True, text=True, stdin=subprocess.DEVNULL,
     )
     assert result.returncode == 0, result.stderr

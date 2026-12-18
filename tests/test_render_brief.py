@@ -42,6 +42,12 @@ SHELL_RULE = (
 RULES = {"merge": MERGE_RULE, "git": GIT_RULE, "shell": SHELL_RULE}
 
 NO_SELF_REVIEW = "- Don't start review or hardening rounds."
+PROPORTIONALITY_RULE = (
+    "- The proportionality rule: each fix is the smallest change that satisfies the finding or criterion it answers, "
+    "with no test scaffolding, harnesses, or extra checks beyond it; code commentary stays only where the why is "
+    "non-obvious."
+)
+WORKTREE_HANDBACK = "- Your hand-back must return each worktree path you worked in."
 ENGINEER_LINES = [
     "- Load and follow `engineering-workflow` for the whole story, from triage, fixing the pre-PR gate's findings and "
     "the PR to `profile.git.integration_branch` to the merge per `profile.review.merge_owner`, the deploy, and "
@@ -56,6 +62,7 @@ ENGINEER_LINES = [
     "move to `profile.tracker.states.in_deployment_review`. Any commit you make after the gate converged and before "
     "you open the PR, a rebase or a lint fix included, is handed back as `gate-ready` for that head the same way, so "
     "no changed head reaches the PR without a converged gate.",
+    WORKTREE_HANDBACK,
     "- Keep working until everything the brief asks for is done, and only stop to ask when you can't go on without the "
     "coordinator or before a risky step. The stop this brief already defines still holds: if you must stop, hand back "
     "blocked and say why.",
@@ -67,6 +74,7 @@ ENGINEER_LINES = [
     "If no real check can run, the report names the check not run and why.",
     "- When the work in the brief is done, stop and report.",
     "The tests the real-check rule needs are called for by this brief.",
+    PROPORTIONALITY_RULE,
     NO_SELF_REVIEW,
     "Don't add features, tests, files, docs or refactors the brief or the story's acceptance criteria don't call for.",
     "You run no pre-PR gate phase and no arbiter, and you launch no agent, model or reviewer process and "
@@ -125,8 +133,8 @@ QA_LINES = [
 SHA = "0123456789abcdef0123456789abcdef01234567"
 LINKS = ["https://example.com/spike/report.md", "https://example.com/spike/notes?x=1&y=$W"]
 
-# The AC5 list: the parser accepts exactly these options and nothing else.
-ARGUMENTS = {"--role", "--story", "--path", "--scratch", "--round", "--environment", "--commit", "--link"}
+# The AC5 list (extended by SKL-534 with --worktree): the parser accepts exactly these options and nothing else.
+ARGUMENTS = {"--role", "--story", "--path", "--scratch", "--worktree", "--round", "--environment", "--commit", "--link"}
 
 SURVIVORS = ["<n>", "`W=<path>; git -C $W ...`", "<full reviewed SHA>", "$W", "`VAR=\"$SECRET\"`", "`$(...)`"]
 
@@ -147,6 +155,12 @@ def scratch(tmp_path_factory) -> str:
     return base
 
 
+@pytest.fixture
+def worktree(tmp_path_factory) -> str:
+    """A realpath existing directory distinct from scratch, under a pattern-safe base."""
+    return os.path.realpath(tempfile.mkdtemp(prefix="worktree", dir=tmp_path_factory.getbasetemp()))
+
+
 def run(*args: str, script: Path = SCRIPT, env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(script), *args], capture_output=True, stdin=subprocess.DEVNULL, env=env
@@ -164,8 +178,10 @@ def render(*args: str, script: Path = SCRIPT, env: dict | None = None) -> tuple[
     return path, path.read_text(encoding="utf-8")
 
 
-def engineer(scratch: str, path: str) -> tuple[Path, str]:
-    return render("--role", "engineer", "--story", "ABC-123", "--path", path, "--scratch", scratch)
+def engineer(scratch: str, path: str, worktree: str) -> tuple[Path, str]:
+    return render(
+        "--role", "engineer", "--story", "ABC-123", "--path", path, "--scratch", scratch, "--worktree", worktree
+    )
 
 
 def qa(scratch: str, path: str, *extra: str, round_: str = "1") -> tuple[Path, str]:
@@ -177,11 +193,11 @@ def normalize(text: str, scratch: str, skill_dir: Path = SKILL_DIR) -> str:
     return text.replace(str(skill_dir.resolve()) + "/", "").replace(scratch, "{{scratch}}")
 
 
-def all_renders(scratch: str) -> dict[str, tuple[Path, str]]:
+def all_renders(scratch: str, worktree: str) -> dict[str, tuple[Path, str]]:
     return {
-        "engineer-deployed": engineer(scratch, "deployed"),
-        "engineer-no-deployment": engineer(scratch, "no-deployment"),
-        "engineer-spike": engineer(scratch, "spike"),
+        "engineer-deployed": engineer(scratch, "deployed", worktree),
+        "engineer-no-deployment": engineer(scratch, "no-deployment", worktree),
+        "engineer-spike": engineer(scratch, "spike", worktree),
         "qa-deployed": qa(scratch, "deployed", "--environment", "dev"),
         "qa-deployed-default": qa(scratch, "deployed", round_="2"),
         "qa-no-deployment": qa(scratch, "no-deployment", "--commit", SHA),
@@ -199,18 +215,19 @@ def renders(tmp_path_factory) -> dict[str, str]:
     base = os.path.realpath(tempfile.mkdtemp(prefix="renders", dir=tmp_path_factory.getbasetemp()))
     for sub in ("senior-engineer", "qa-agent-round-1", "qa-agent-round-2"):
         os.mkdir(os.path.join(base, sub))
-    return {name: text for name, (_, text) in all_renders(base).items()}
+    wt = os.path.realpath(tempfile.mkdtemp(prefix="worktree", dir=tmp_path_factory.getbasetemp()))
+    return {name: text for name, (_, text) in all_renders(base, wt).items()}
 
 
 # AC1 Render
 
 
 @pytest.mark.parametrize("path", ["deployed", "no-deployment", "spike"])
-def test_engineer_render_writes_the_derived_file(scratch, path):
-    out, text = engineer(scratch, path)
+def test_engineer_render_writes_the_derived_file(scratch, worktree, path):
+    out, text = engineer(scratch, path, worktree)
     assert str(out) == f"{scratch}/senior-engineer/senior-engineer-brief.md"
     assert sorted(os.listdir(os.path.join(scratch, "senior-engineer"))) == ["senior-engineer-brief.md"]
-    assert "\npath: " + path + "\n" in text
+    assert f"\npath: {path}\nworktree: {worktree}\n" in text
     assert "ABC-123" in text
 
 
@@ -225,10 +242,10 @@ def test_qa_render_writes_the_derived_file_for_each_round(scratch, round_):
     assert os.listdir(os.path.join(scratch, "senior-engineer")) == []
 
 
-def test_render_is_byte_identical_and_replaces_an_existing_file(scratch):
-    out, first = engineer(scratch, "deployed")
+def test_render_is_byte_identical_and_replaces_an_existing_file(scratch, worktree):
+    out, first = engineer(scratch, "deployed", worktree)
     out.write_text("stale brief\n", encoding="utf-8")
-    again, second = engineer(scratch, "deployed")
+    again, second = engineer(scratch, "deployed", worktree)
     assert again == out and second == first
     assert sorted(os.listdir(out.parent)) == ["senior-engineer-brief.md"], "the temp file must not survive"
 
@@ -237,8 +254,8 @@ def test_render_is_byte_identical_and_replaces_an_existing_file(scratch):
 
 
 @pytest.mark.parametrize("path", ["deployed", "no-deployment", "spike"])
-def test_engineer_brief_carries_every_item_and_its_path_hand_back(scratch, path):
-    _, text = engineer(scratch, path)
+def test_engineer_brief_carries_every_item_and_its_path_hand_back(scratch, worktree, path):
+    _, text = engineer(scratch, path, worktree)
     text = normalize(text, scratch)
     for line in ENGINEER_LINES:
         assert text.count(line) == 1, line
@@ -272,23 +289,27 @@ def test_qa_brief_on_spike_lists_each_link_on_its_own_line(scratch):
 
 
 @pytest.mark.parametrize("name", ["qa-deployed", "qa-deployed-default", "qa-no-deployment", "qa-spike"])
-def test_qa_brief_carries_every_item(scratch, name):
-    text = normalize(all_renders(scratch)[name][1], scratch)
+def test_qa_brief_carries_every_item(scratch, worktree, name):
+    text = normalize(all_renders(scratch, worktree)[name][1], scratch)
     for line in QA_LINES:
         assert text.count(line) == 1, line
     assert "senior-engineer" not in text
     assert "engineering-workflow` for the whole story" not in text
+    assert "worktree:" not in text
+    assert "proportionality" not in text.lower()
+    assert "each fix is the smallest change" not in text
+    assert WORKTREE_HANDBACK not in text
 
 
-def test_rendered_briefs_hold_no_coordinator_instruction_or_open_token(scratch):
-    for name, (_, text) in all_renders(scratch).items():
+def test_rendered_briefs_hold_no_coordinator_instruction_or_open_token(scratch, worktree):
+    for name, (_, text) in all_renders(scratch, worktree).items():
         for phrase in ["{{", "}}", "which you create and hand it", "the full path you give it", "step 1 selected",
                        "When step 2 did not run", "<scratch>", "<value>", "-<n>-"]:
             assert phrase not in text, (name, phrase)
 
 
-def test_copied_placeholders_survive_byte_identical(scratch):
-    for name, (_, text) in all_renders(scratch).items():
+def test_copied_placeholders_survive_byte_identical(scratch, worktree):
+    for name, (_, text) in all_renders(scratch, worktree).items():
         for survivor in SURVIVORS:
             assert survivor in text, (name, survivor)
         assert "`profile.git.signed_commits`" in text, name
@@ -542,8 +563,9 @@ def test_a_stray_quote_cannot_suppress_a_navigational_reference(skill_copy, tmp_
     rules.write_text('" an unrelated literal quote\n' + rules.read_text(encoding="utf-8"), encoding="utf-8")
     base = os.path.realpath(tempfile.mkdtemp(prefix="stray", dir=tmp_path_factory.getbasetemp()))
     os.mkdir(os.path.join(base, "senior-engineer"))
+    wt = os.path.realpath(tempfile.mkdtemp(prefix="worktree", dir=tmp_path_factory.getbasetemp()))
     result = run("--role", "engineer", "--story", "ABC-123", "--path", "deployed", "--scratch", base,
-                 script=skill_copy / "scripts" / "render-brief.py")
+                 "--worktree", wt, script=skill_copy / "scripts" / "render-brief.py")
     assert result.returncode == 0, result.stderr
     text = Path(base, "senior-engineer", "senior-engineer-brief.md").read_text(encoding="utf-8")
     assert "`references/" not in text
@@ -586,8 +608,9 @@ def test_a_navigation_beside_a_cited_quotation_still_resolves(position, skill_co
     """Only the cited span is exempt: a reference before, between or after a citation becomes absolute."""
     append_mixed_line(skill_copy, position, "code-review.md")
     base = mixed_scratch(tmp_path_factory)
+    wt = os.path.realpath(tempfile.mkdtemp(prefix="worktree", dir=tmp_path_factory.getbasetemp()))
     result = run("--role", "engineer", "--story", "ABC-123", "--path", "deployed", "--scratch", str(base),
-                 script=skill_copy / "scripts" / "render-brief.py")
+                 "--worktree", wt, script=skill_copy / "scripts" / "render-brief.py")
     assert result.returncode == 0, result.stderr
     text = Path(base, "senior-engineer", "senior-engineer-brief.md").read_text(encoding="utf-8")
     expected = mixed_line(position, "code-review.md").replace(
@@ -602,8 +625,9 @@ def test_a_missing_reference_beside_a_cited_quotation_still_fails(position, skil
     """A missing navigational reference before, between or after a citation is still refused."""
     append_mixed_line(skill_copy, position, "no-such-file.md")
     base = mixed_scratch(tmp_path_factory)
+    wt = os.path.realpath(tempfile.mkdtemp(prefix="worktree", dir=tmp_path_factory.getbasetemp()))
     result = run("--role", "engineer", "--story", "ABC-123", "--path", "deployed", "--scratch", str(base),
-                 script=skill_copy / "scripts" / "render-brief.py")
+                 "--worktree", wt, script=skill_copy / "scripts" / "render-brief.py")
     assert result.returncode != 0
     assert result.stdout == b""
     err = result.stderr.decode()
@@ -615,13 +639,13 @@ def test_a_missing_reference_beside_a_cited_quotation_still_fails(position, skil
 # AC3 One source
 
 
-def test_each_shared_rule_exists_once_across_the_templates_and_once_per_brief(scratch):
+def test_each_shared_rule_exists_once_across_the_templates_and_once_per_brief(scratch, worktree):
     templates = sorted(ASSETS.glob("*.md"))
     assert templates
     for rule in RULES.values():
         assert sum(t.read_text(encoding="utf-8").count(rule) for t in templates) == 1
         assert (ASSETS / "brief-rules.md").read_text(encoding="utf-8").count(rule) == 1
-    for name, (_, text) in all_renders(scratch).items():
+    for name, (_, text) in all_renders(scratch, worktree).items():
         text = normalize(text, scratch)
         for rule_name, rule in RULES.items():
             assert text.count(rule) == 1, (name, rule_name)
@@ -658,8 +682,10 @@ def test_render_ignores_the_environment(scratch):
 # AC9 hash pins, after the {{skill_dir}} and {{scratch}} normalization
 
 
-def pin(text: str, scratch: str) -> str:
+def pin(text: str, scratch: str, worktree: str | None = None) -> str:
     normalized = text.replace(str(SKILL_DIR.resolve()), "{{skill_dir}}").replace(scratch, "{{scratch}}")
+    if worktree is not None:
+        normalized = normalized.replace(worktree, "{{worktree}}")
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
@@ -692,17 +718,19 @@ NO_DEPLOYMENT_QA_SHA256 = "a9e2dc1ef9555b45ab63a98a41902ffd560bf4387ba805b3a74f1
 # post-convergence re-handback. SKL-516 re-pinned all three for the engineer brief's launch rule:
 # the role launches no agent, model or reviewer process and orchestrates none, and hands back
 # `review-ready` with the full head SHA whenever a step needs a review the coordinator runs.
+# SKL-534 re-pinned all three for the `worktree:` line, the worktree hand-back bullet and the
+# proportionality rule in `brief-engineer.md`.
 ENGINEER_SHA256 = {
-    "deployed": "63bda7125b10048b07daa06d67e83cc5caa8ed8b4a831f4d7decce54349359bd",
-    "no-deployment": "ec11628d5edb5b3caf00b956264982f89867e7a87bdbedef0a58fa4a00451097",
-    "spike": "4d3db807d5955ef89d441293d4f810f4c46062546ba4c61feed979716f7150d7",
+    "deployed": "7cccf852abf96abdd02434b55bcc3b16ced6cd58d8ff17c1896714fec810b13e",
+    "no-deployment": "010e51e780b87644a1cabcc670fa06708de45f432d3b763d682d686447e87156",
+    "spike": "0cbf0e3159a01754c6bcb957b85a91599c89d707bb77b90cab046ee6708259bf",
 }
 
 
 @pytest.mark.parametrize("path", sorted(ENGINEER_SHA256))
-def test_engineer_render_is_pinned(scratch, path):
-    _, text = engineer(scratch, path)
-    assert pin(text, scratch) == ENGINEER_SHA256[path]
+def test_engineer_render_is_pinned(scratch, worktree, path):
+    _, text = engineer(scratch, path, worktree)
+    assert pin(text, scratch, worktree) == ENGINEER_SHA256[path]
 
 
 def test_no_deployment_qa_render_is_pinned(scratch):
@@ -758,8 +786,10 @@ def seeded_scratch(base: Path) -> str:
     return scratch
 
 
-def ok_engineer(scratch: str) -> list[str]:
-    return ["--role", "engineer", "--story", "ABC-123", "--path", "deployed", "--scratch", scratch]
+def ok_engineer(scratch: str, worktree: str) -> list[str]:
+    return [
+        "--role", "engineer", "--story", "ABC-123", "--path", "deployed", "--scratch", scratch, "--worktree", worktree
+    ]
 
 
 def ok_qa(scratch: str, path: str = "deployed") -> list[str]:
@@ -772,57 +802,77 @@ def with_scratch(args: list[str], value: str) -> list[str]:
     return args
 
 
+def with_worktree(args: list[str], value: str) -> list[str]:
+    args = list(args)
+    args[args.index("--worktree") + 1] = value
+    return args
+
+
 FAILURES = {
-    "unknown role": lambda s: ["--role", "boss", "--story", "ABC-123", "--path", "deployed", "--scratch", s],
-    "unknown path": lambda s: ["--role", "engineer", "--story", "ABC-123", "--path", "staged", "--scratch", s],
-    "unknown argument": lambda s: ok_engineer(s) + ["--model", "x"],
-    "abbreviated argument": lambda s: ["--ro", "engineer", "--story", "ABC-123", "--path", "deployed", "--scratch", s],
-    "help argument": lambda s: ok_engineer(s) + ["--help"],
-    "free text": lambda s: ok_engineer(s) + ["do the work"],
-    "repeated argument": lambda s: ok_engineer(s) + ["--story", "ABC-124"],
-    "story pattern": lambda s: ["--role", "engineer", "--story", "abc-1", "--path", "deployed", "--scratch", s],
-    "story with newline": lambda s: ["--role", "engineer", "--story", "ABC-1\nX", "--path", "deployed", "--scratch", s],
-    "round pattern": lambda s: ["--role", "qa", "--story", "ABC-1", "--path", "deployed", "--scratch", s, "--round", "0"],
-    "environment pattern": lambda s: ok_qa(s) + ["--environment", "Dev"],
-    "environment too long": lambda s: ok_qa(s) + ["--environment", "a" * 64],
-    "commit pattern": lambda s: ok_qa(s, "no-deployment") + ["--commit", SHA[:39]],
-    "commit uppercase": lambda s: ok_qa(s, "no-deployment") + ["--commit", SHA.upper()],
-    "link not https": lambda s: ok_qa(s, "spike") + ["--link", "http://example.com/x"],
-    "link with whitespace": lambda s: ok_qa(s, "spike") + ["--link", "https://example.com/a b"],
-    "link empty host": lambda s: ok_qa(s, "spike") + ["--link", "https://"],
-    "link without host": lambda s: ok_qa(s, "spike") + ["--link", "https://#"],
-    "link with userinfo and no host": lambda s: ok_qa(s, "spike") + ["--link", "https://user@/x"],
-    "link with port and no host": lambda s: ok_qa(s, "spike") + ["--link", "https://:443/x"],
-    "link with empty brackets": lambda s: ok_qa(s, "spike") + ["--link", "https://[]/x"],
-    "missing role": lambda s: ["--story", "ABC-123", "--path", "deployed", "--scratch", s],
-    "missing story": lambda s: ["--role", "engineer", "--path", "deployed", "--scratch", s],
-    "missing path": lambda s: ["--role", "engineer", "--story", "ABC-123", "--scratch", s],
-    "missing scratch": lambda s: ["--role", "engineer", "--story", "ABC-123", "--path", "deployed"],
-    "qa without round": lambda s: ["--role", "qa", "--story", "ABC-123", "--path", "deployed", "--scratch", s],
-    "no-deployment without commit": lambda s: ok_qa(s, "no-deployment"),
-    "spike without link": lambda s: ok_qa(s, "spike"),
-    "engineer with round": lambda s: ok_engineer(s) + ["--round", "1"],
-    "engineer with environment": lambda s: ok_engineer(s) + ["--environment", "dev"],
-    "engineer with commit": lambda s: ok_engineer(s) + ["--commit", SHA],
-    "engineer with link": lambda s: ok_engineer(s) + ["--link", LINKS[0]],
-    "deployed with commit": lambda s: ok_qa(s) + ["--commit", SHA],
-    "deployed with link": lambda s: ok_qa(s) + ["--link", LINKS[0]],
-    "spike with commit": lambda s: ok_qa(s, "spike") + ["--link", LINKS[0], "--commit", SHA],
-    "spike with environment": lambda s: ok_qa(s, "spike") + ["--link", LINKS[0], "--environment", "dev"],
-    "no-deployment with link": lambda s: ok_qa(s, "no-deployment") + ["--commit", SHA, "--link", LINKS[0]],
-    "no-deployment with environment": lambda s: ok_qa(s, "no-deployment") + ["--commit", SHA, "--environment", "dev"],
-    "relative scratch": lambda s: with_scratch(ok_engineer(s), os.path.relpath(s)),
-    "scratch pattern": lambda s: with_scratch(ok_engineer(s), s + "/sp ace"),
-    "scratch dot component": lambda s: with_scratch(ok_engineer(s), s + "/."),
-    "scratch dot-dot component": lambda s: with_scratch(ok_engineer(s), s + "/../" + os.path.basename(s)),
-    "scratch trailing slash": lambda s: with_scratch(ok_engineer(s), s + "/"),
-    "scratch symlink": lambda s: with_scratch(ok_engineer(s), s + "-link"),
-    "role subdirectory symlink": lambda s: with_scratch(ok_engineer(s), s + "-linkedrole"),
-    "missing role subdirectory": lambda s: ok_qa(s)[:-1] + ["2"],
-    "role subdirectory is a file": lambda s: with_scratch(ok_engineer(s), s + "-filerole"),
-    "missing template": lambda s: ok_engineer(s),
-    "output path is a directory": lambda s: ok_engineer(s),
-    "write failure": lambda s: ok_engineer(s),
+    "unknown role": lambda s, w: ["--role", "boss", "--story", "ABC-123", "--path", "deployed", "--scratch", s],
+    "unknown path": lambda s, w: ["--role", "engineer", "--story", "ABC-123", "--path", "staged", "--scratch", s, "--worktree", w],
+    "unknown argument": lambda s, w: ok_engineer(s, w) + ["--model", "x"],
+    "abbreviated argument": lambda s, w: ["--ro", "engineer", "--story", "ABC-123", "--path", "deployed", "--scratch", s, "--worktree", w],
+    "help argument": lambda s, w: ok_engineer(s, w) + ["--help"],
+    "free text": lambda s, w: ok_engineer(s, w) + ["do the work"],
+    "repeated argument": lambda s, w: ok_engineer(s, w) + ["--story", "ABC-124"],
+    "repeated worktree": lambda s, w: ok_engineer(s, w) + ["--worktree", w],
+    "story pattern": lambda s, w: ["--role", "engineer", "--story", "abc-1", "--path", "deployed", "--scratch", s, "--worktree", w],
+    "story with newline": lambda s, w: ["--role", "engineer", "--story", "ABC-1\nX", "--path", "deployed", "--scratch", s, "--worktree", w],
+    "round pattern": lambda s, w: ["--role", "qa", "--story", "ABC-1", "--path", "deployed", "--scratch", s, "--round", "0"],
+    "environment pattern": lambda s, w: ok_qa(s) + ["--environment", "Dev"],
+    "environment too long": lambda s, w: ok_qa(s) + ["--environment", "a" * 64],
+    "commit pattern": lambda s, w: ok_qa(s, "no-deployment") + ["--commit", SHA[:39]],
+    "commit uppercase": lambda s, w: ok_qa(s, "no-deployment") + ["--commit", SHA.upper()],
+    "link not https": lambda s, w: ok_qa(s, "spike") + ["--link", "http://example.com/x"],
+    "link with whitespace": lambda s, w: ok_qa(s, "spike") + ["--link", "https://example.com/a b"],
+    "link empty host": lambda s, w: ok_qa(s, "spike") + ["--link", "https://"],
+    "link without host": lambda s, w: ok_qa(s, "spike") + ["--link", "https://#"],
+    "link with userinfo and no host": lambda s, w: ok_qa(s, "spike") + ["--link", "https://user@/x"],
+    "link with port and no host": lambda s, w: ok_qa(s, "spike") + ["--link", "https://:443/x"],
+    "link with empty brackets": lambda s, w: ok_qa(s, "spike") + ["--link", "https://[]/x"],
+    "missing role": lambda s, w: ["--story", "ABC-123", "--path", "deployed", "--scratch", s, "--worktree", w],
+    "missing story": lambda s, w: ["--role", "engineer", "--path", "deployed", "--scratch", s, "--worktree", w],
+    "missing path": lambda s, w: ["--role", "engineer", "--story", "ABC-123", "--scratch", s, "--worktree", w],
+    "missing scratch": lambda s, w: ["--role", "engineer", "--story", "ABC-123", "--path", "deployed", "--worktree", w],
+    "missing worktree": lambda s, w: ["--role", "engineer", "--story", "ABC-123", "--path", "deployed", "--scratch", s],
+    "qa without round": lambda s, w: ["--role", "qa", "--story", "ABC-123", "--path", "deployed", "--scratch", s],
+    "no-deployment without commit": lambda s, w: ok_qa(s, "no-deployment"),
+    "spike without link": lambda s, w: ok_qa(s, "spike"),
+    "engineer with round": lambda s, w: ok_engineer(s, w) + ["--round", "1"],
+    "engineer with environment": lambda s, w: ok_engineer(s, w) + ["--environment", "dev"],
+    "engineer with commit": lambda s, w: ok_engineer(s, w) + ["--commit", SHA],
+    "engineer with link": lambda s, w: ok_engineer(s, w) + ["--link", LINKS[0]],
+    "qa deployed with worktree": lambda s, w: ok_qa(s) + ["--worktree", w],
+    "qa no-deployment with worktree": lambda s, w: ok_qa(s, "no-deployment") + ["--commit", SHA, "--worktree", w],
+    "qa spike with worktree": lambda s, w: ok_qa(s, "spike") + ["--link", LINKS[0], "--worktree", w],
+    "deployed with commit": lambda s, w: ok_qa(s) + ["--commit", SHA],
+    "deployed with link": lambda s, w: ok_qa(s) + ["--link", LINKS[0]],
+    "spike with commit": lambda s, w: ok_qa(s, "spike") + ["--link", LINKS[0], "--commit", SHA],
+    "spike with environment": lambda s, w: ok_qa(s, "spike") + ["--link", LINKS[0], "--environment", "dev"],
+    "no-deployment with link": lambda s, w: ok_qa(s, "no-deployment") + ["--commit", SHA, "--link", LINKS[0]],
+    "no-deployment with environment": lambda s, w: ok_qa(s, "no-deployment") + ["--commit", SHA, "--environment", "dev"],
+    "relative scratch": lambda s, w: with_scratch(ok_engineer(s, w), os.path.relpath(s)),
+    "scratch pattern": lambda s, w: with_scratch(ok_engineer(s, w), s + "/sp ace"),
+    "scratch dot component": lambda s, w: with_scratch(ok_engineer(s, w), s + "/."),
+    "scratch dot-dot component": lambda s, w: with_scratch(ok_engineer(s, w), s + "/../" + os.path.basename(s)),
+    "scratch trailing slash": lambda s, w: with_scratch(ok_engineer(s, w), s + "/"),
+    "scratch symlink": lambda s, w: with_scratch(ok_engineer(s, w), s + "-link"),
+    "relative worktree": lambda s, w: with_worktree(ok_engineer(s, w), os.path.relpath(w)),
+    "worktree pattern": lambda s, w: with_worktree(ok_engineer(s, w), w + "/sp ace"),
+    "worktree empty component": lambda s, w: with_worktree(ok_engineer(s, w), w.replace("/", "//", 1)),
+    "worktree trailing slash": lambda s, w: with_worktree(ok_engineer(s, w), w + "/"),
+    "worktree dot component": lambda s, w: with_worktree(ok_engineer(s, w), w + "/."),
+    "worktree dot-dot component": lambda s, w: with_worktree(ok_engineer(s, w), w + "/../" + os.path.basename(w)),
+    "worktree symlink": lambda s, w: with_worktree(ok_engineer(s, w), w + "-link"),
+    "missing worktree directory": lambda s, w: with_worktree(ok_engineer(s, w), w + "-missing"),
+    "worktree is a file": lambda s, w: with_worktree(ok_engineer(s, w), w + "-file"),
+    "role subdirectory symlink": lambda s, w: with_scratch(ok_engineer(s, w), s + "-linkedrole"),
+    "missing role subdirectory": lambda s, w: ok_qa(s)[:-1] + ["2"],
+    "role subdirectory is a file": lambda s, w: with_scratch(ok_engineer(s, w), s + "-filerole"),
+    "missing template": lambda s, w: ok_engineer(s, w),
+    "output path is a directory": lambda s, w: ok_engineer(s, w),
+    "write failure": lambda s, w: ok_engineer(s, w),
 }
 
 
@@ -830,8 +880,13 @@ FAILURES = {
 def test_each_failure_exits_with_one_line_and_touches_nothing(case, skill_copy, tmp_path_factory):
     base = Path(os.path.realpath(tempfile.mkdtemp(prefix="fail", dir=tmp_path_factory.getbasetemp())))
     scratch = seeded_scratch(base)
+    wt = os.path.realpath(tempfile.mkdtemp(prefix="worktree", dir=base))
     if case == "scratch symlink":
         os.symlink(scratch, scratch + "-link")
+    elif case == "worktree symlink":
+        os.symlink(wt, wt + "-link")
+    elif case == "worktree is a file":
+        Path(wt + "-file").write_bytes(OLD)
     elif case == "role subdirectory symlink":
         os.mkdir(scratch + "-linkedrole")
         os.symlink(os.path.join(scratch, "senior-engineer"), scratch + "-linkedrole/senior-engineer")
@@ -850,13 +905,15 @@ def test_each_failure_exits_with_one_line_and_touches_nothing(case, skill_copy, 
         # A read-only role subdirectory: the temp file cannot be created (chmod leaves the mtime alone).
         os.chmod(role_dir, 0o555)
     try:
-        result = run(*FAILURES[case](scratch), script=skill_copy / "scripts" / "render-brief.py")
+        result = run(*FAILURES[case](scratch, wt), script=skill_copy / "scripts" / "render-brief.py")
     finally:
         os.chmod(role_dir, 0o755)
     assert result.returncode != 0
     assert result.stdout == b""
     err = result.stderr.decode()
     assert err.endswith("\n") and err.count("\n") == 1, err
+    if "worktree" in case:
+        assert "--worktree" in err, (case, err)
     assert "Traceback" not in err
     assert CANARY not in err
     assert snapshot(str(base)) == before
@@ -869,6 +926,7 @@ def test_a_failure_after_the_temp_file_exists_leaves_the_old_brief_and_no_temp(s
     leaves the existing brief byte-identical, so an in-place overwrite or a missing cleanup fails this test."""
     base = Path(os.path.realpath(tempfile.mkdtemp(prefix="atomic", dir=tmp_path_factory.getbasetemp())))
     scratch = seeded_scratch(base)
+    wt = os.path.realpath(tempfile.mkdtemp(prefix="worktree", dir=base))
     before = snapshot(str(base))
     module = load_module()
 
@@ -886,7 +944,7 @@ def test_a_failure_after_the_temp_file_exists_leaves_the_old_brief_and_no_temp(s
         monkeypatch.setattr(module.os, "fdopen", fdopen)
     else:
         monkeypatch.setattr(module.os, step, boom)
-    assert module.main(ok_engineer(scratch)) == 1
+    assert module.main(ok_engineer(scratch, wt)) == 1
     out, err = capsys.readouterr()
     assert out == ""
     assert err.endswith("\n") and err.count("\n") == 1, err
@@ -898,13 +956,13 @@ def test_a_failure_after_the_temp_file_exists_leaves_the_old_brief_and_no_temp(s
     assert entries(snapshot(str(base))) == entries(before)
 
 
-def test_a_new_brief_gets_the_umask_mode_and_a_replaced_brief_keeps_its_mode(scratch):
+def test_a_new_brief_gets_the_umask_mode_and_a_replaced_brief_keeps_its_mode(scratch, worktree):
     umask = os.umask(0)
     os.umask(umask)
-    out, _ = engineer(scratch, "deployed")
+    out, _ = engineer(scratch, "deployed", worktree)
     assert os.stat(out).st_mode & 0o7777 == 0o666 & ~umask
     os.chmod(out, 0o640)
-    engineer(scratch, "deployed")
+    engineer(scratch, "deployed", worktree)
     assert os.stat(out).st_mode & 0o7777 == 0o640
 
 
@@ -912,7 +970,8 @@ def test_the_canary_reaches_a_successful_render(skill_copy, tmp_path_factory):
     """The canary proves the failure tests would see template text if it leaked."""
     base = Path(os.path.realpath(tempfile.mkdtemp(prefix="ok", dir=tmp_path_factory.getbasetemp())))
     scratch = seeded_scratch(base)
-    result = run(*ok_engineer(scratch), script=skill_copy / "scripts" / "render-brief.py")
+    wt = os.path.realpath(tempfile.mkdtemp(prefix="worktree", dir=base))
+    result = run(*ok_engineer(scratch, wt), script=skill_copy / "scripts" / "render-brief.py")
     assert result.returncode == 0, result.stderr
     assert CANARY not in result.stdout.decode()
     assert CANARY in Path(scratch, "senior-engineer", "senior-engineer-brief.md").read_text(encoding="utf-8")

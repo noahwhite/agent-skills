@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render a story-to-done role brief into the role's own scratch subdirectory.
 
-  render-brief.py --role engineer --story KEY --path PATH --scratch DIR
+  render-brief.py --role engineer --story KEY --path PATH --scratch DIR --worktree DIR
   render-brief.py --role qa --story KEY --path PATH --scratch DIR --round N [--environment NAME]
   render-brief.py --role qa --story KEY --path no-deployment --scratch DIR --round N --commit SHA
   render-brief.py --role qa --story KEY --path spike --scratch DIR --round N --link URL [--link URL ...]
@@ -10,8 +10,8 @@ PATH is spike, no-deployment or deployed. `--environment` is optional and only o
 
 The brief is assembled from the templates in the skill's assets directory: the role's base template, the
 shared rules fragment, the role's permissions fragment, the role's state-move fragment for the selected
-path, then the role's per-path fragment. The tokens {{story}}, {{path}}, {{scratch}}, {{round}} and
-{{target}} are replaced by exact string matching in one pass, so a value is never expanded again, and
+path, then the role's per-path fragment. The tokens {{story}}, {{path}}, {{scratch}}, {{worktree}}, {{round}}
+and {{target}} are replaced by exact string matching in one pass, so a value is never expanded again, and
 each backticked mention of a file in the skill's references directory becomes its absolute path, except
 inside a cited quotation span (a quoted sentence followed by " at " and a backticked file and line
 number), so a quoted source sentence stays verbatim while every navigational mention, before or after
@@ -42,14 +42,14 @@ from pathlib import Path
 PROG = "render-brief.py"
 ROLES = ("engineer", "qa")
 PATHS = ("spike", "no-deployment", "deployed")
-TOKENS = ("story", "path", "scratch", "round", "target")
+TOKENS = ("story", "path", "scratch", "worktree", "round", "target")
 STORY = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
 ROUND = re.compile(r"[1-9][0-9]*")
 ENVIRONMENT = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 # AC1: a link is a whitespace-free https:// URL. has_host() also requires the URL to name a host.
 LINK = re.compile(r"https://\S+")
-SCRATCH = re.compile(r"/[A-Za-z0-9._/-]+")
+ABS_PATH = re.compile(r"/[A-Za-z0-9._/-]+")
 REFERENCE_NAME = re.compile(r"[a-z0-9-]+\.md")
 REFERENCE_OPEN = "`references/"
 # A cited quotation span: a quoted sentence followed by the file and line it comes from. Only the span
@@ -80,7 +80,7 @@ class Once(argparse.Action):
 
 def build_parser() -> argparse.ArgumentParser:
     parser = Parser(prog=PROG, add_help=False, allow_abbrev=False)
-    for option in ("--role", "--story", "--path", "--scratch", "--round", "--environment", "--commit"):
+    for option in ("--role", "--story", "--path", "--scratch", "--worktree", "--round", "--environment", "--commit"):
         parser.add_argument(option, action=Once)
     parser.add_argument("--link", action="append")
     return parser
@@ -110,19 +110,32 @@ def not_taken(ns: argparse.Namespace, options: tuple[str, ...], what: str) -> No
             refuse(f"{option} is not taken by {what}")
 
 
+def checked_dir_path(value: str, option: str) -> None:
+    """Validate an absolute canonical path: pattern, no empty, '.' or '..' components, and own realpath."""
+    check(value, ABS_PATH, option)
+    if any(part in ("", ".", "..") for part in value.split("/")[1:]):
+        refuse(f"invalid {option}: an empty, '.' or '..' component")
+    if os.path.realpath(value) != value:
+        refuse(f"invalid {option}: the path is not its own realpath")
+
+
 def checked_scratch(scratch: str, sub: str) -> str:
     """The role subdirectory, after the scratch directory and the subdirectory pass every check."""
-    check(scratch, SCRATCH, "--scratch")
-    if any(part in ("", ".", "..") for part in scratch.split("/")[1:]):
-        refuse("invalid --scratch: an empty, '.' or '..' component")
-    if os.path.realpath(scratch) != scratch:
-        refuse("invalid --scratch: the path is not its own realpath")
+    checked_dir_path(scratch, "--scratch")
     role_dir = scratch + "/" + sub
     if os.path.realpath(role_dir) != role_dir:
         refuse(f"invalid --scratch: the {sub} subdirectory is not its own realpath", 1)
     if not os.path.isdir(role_dir):
         refuse(f"missing role subdirectory {sub} in --scratch", 1)
     return role_dir
+
+
+def checked_worktree(worktree: str) -> str:
+    """The worktree path, after it passes every canonical-path check and names an existing directory."""
+    checked_dir_path(worktree, "--worktree")
+    if not os.path.isdir(worktree):
+        refuse("invalid --worktree: not an existing directory", 1)
+    return worktree
 
 
 def plan(ns: argparse.Namespace) -> tuple[str, str, list[str], dict]:
@@ -135,10 +148,20 @@ def plan(ns: argparse.Namespace) -> tuple[str, str, list[str], dict]:
     if ns.path not in PATHS:
         refuse("invalid --path: expected spike, no-deployment or deployed")
     check(ns.story, STORY, "--story")
-    values = {"story": ns.story, "path": ns.path, "scratch": ns.scratch, "round": None, "target": None}
+    values = {
+        "story": ns.story,
+        "path": ns.path,
+        "scratch": ns.scratch,
+        "worktree": None,
+        "round": None,
+        "target": None,
+    }
 
     if ns.role == "engineer":
         not_taken(ns, ("--round", "--environment", "--commit", "--link"), "an engineer render")
+        if ns.worktree is None:
+            refuse("missing --worktree")
+        values["worktree"] = checked_worktree(ns.worktree)
         sub = "senior-engineer"
         # Only the engineer's deployment-review rule differs by path; QA's closing rule is shared.
         state_move = "deployed" if ns.path == "deployed" else "handoff"
@@ -150,6 +173,7 @@ def plan(ns: argparse.Namespace) -> tuple[str, str, list[str], dict]:
             f"brief-engineer-{ns.path}.md",
         ]
     else:
+        not_taken(ns, ("--worktree",), "a QA render")
         if ns.round is None:
             refuse("missing --round")
         check(ns.round, ROUND, "--round")
