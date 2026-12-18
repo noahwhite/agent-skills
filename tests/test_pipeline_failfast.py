@@ -452,6 +452,7 @@ def test_the_sandbox_detector_trips_on_a_runtime_error_line_and_not_on_a_quoted_
     # The reviewed-file fixture followed by a runtime line is still blind, and so is echoed text that
     # is already in the line shape: the accepted limit (b), which fails safe.
     blind += [ECHOED_REVIEWED_FILE.read_bytes() + error.encode() + b"\n" for error in REAL_ERRORS]
+    blind += [f"{error.upper()}\n".encode() for error in REAL_ERRORS]   # a marker counts in any case
     clean = [(line + "\n").encode() for line in ECHOED_LINES]
     clean += [path.read_bytes() for path in (*RUNTIMES_COPIES, ECHOED_REVIEWED_FILE)]
     for marker in (r"bwrap:", r"sandbox failed", r"sandbox denied", r"sandbox could not",
@@ -482,6 +483,8 @@ def test_a_passing_probe_gets_the_model_verbatim_in_a_fresh_directory_outside_th
     result = gate.sweep(model=None, env=env)
     assert_exit(result, 0)
     assert "availability check: probe ok" in result.stderr, result.stderr
+    # The lines name the model with every character outside the label set replaced, so they stay one token.
+    assert "model=prov/m_#v-1[1m]_with_space_a_b_quote_d_double_q exit=0" in completion_lines(result.stderr)[0]
     by_argument, by_variable, cwd, entries, stdin = observed.read_text().splitlines()
     assert by_argument == model and by_variable == model, observed.read_text()
     cwd = Path(cwd)
@@ -532,6 +535,33 @@ def test_progress_is_reported_on_stderr_while_the_agent_runs_and_never_reaches_t
     assert gate.artifact("sweep").read_text() == "REVIEW-RAN: yes\nsweep ok\n", "progress leaked into the artifact"
 
 
+def script_source(pattern: str) -> str:
+    found = re.search(pattern, SCRIPT.read_text(), re.M | re.S)
+    assert found, f"the script no longer has a top-level {pattern!r}"
+    return found[0]
+
+
+def test_progress_repeats_at_least_every_thirty_seconds_until_the_deadline(tmp_path):
+    """The script's own guard and interval over a simulated clock: each poll advances it one second,
+    so a 75-second deadline passes in milliseconds and the gaps are the script's, not the machine's."""
+    source = "".join(script_source(pattern) for pattern in (
+        r"^HEARTBEAT_SECONDS=\d+\n", r"^POLL_SECONDS=[\d.]+\n", r"^run_guarded\(\) \{\n.*?^\}\n",
+        r"^kill_guarded\(\) \{.*?^\}\n", r"^progress_line\(\) \{.*?^\}\n"))
+    driver = (
+        'set -euo pipefail; RUN_DIR="$1"; SHARD_LABEL=""; TIMEOUT=75; MODEL_LABEL=m; availability_state=x\n'
+        'sleep() { SECONDS=$(( SECONDS + 1 )); }\n'
+        'run_guarded "exec sleep 600" 75 /dev/null "$1/out" "$1/err" sweep\n'
+        'echo "timed-out=$RUN_TIMED_OUT rc=$RUN_RC"\n'
+    )
+    done = subprocess.run(["bash", "-c", source + driver, "guard", str(tmp_path)],
+                          capture_output=True, text=True, env=clean_env(), timeout=WAIT)
+    assert done.returncode == 0 and done.stdout == "timed-out=1 rc=137\n", done.stdout + done.stderr
+    beats = [int(n) for n in re.findall(r"^adversarial-pipeline: phase=sweep elapsed=(\d+)s ", done.stderr, re.M)]
+    assert beats and beats[0] <= 30, done.stderr
+    gaps = [later - earlier for earlier, later in zip(beats, beats[1:])]
+    assert gaps and max(gaps) <= 30 and 75 - beats[-1] <= 30, f"progress lines at {beats} of 75 seconds"
+
+
 def test_a_probe_with_no_model_or_past_its_own_timeout_fails_the_phase_before_the_agent(gate):
     ran = gate.base / "agent-ran"
     agent = then_ok(f"touch {q(ran)}")
@@ -548,12 +578,15 @@ def test_a_probe_with_no_model_or_past_its_own_timeout_fails_the_phase_before_th
 
 def test_a_probe_never_runs_past_the_phase_deadline(gate):
     """The phase deadline is shorter than the probe's own: the phase timeout kills it, exit 19. A
-    probe left to run would end on its own inside its 90s limit, so the status proves the bound."""
-    ran = gate.base / "agent-ran"
-    bounded = gate.sweep("--probe-cmd", ": {model}; sleep 60", "--timeout", "1", "--probe-timeout", "90",
-                         agent=then_ok(f"touch {q(ran)}"))
+    probe left to run would end on its own inside its 90s limit and the phase would still fail 19
+    later, at its checkout, so the bound is proven by the probe never reaching its last command."""
+    ran, finished = gate.base / "agent-ran", gate.base / "probe-finished"
+    bounded = gate.sweep("--probe-cmd", f": {{model}}; sleep 60; touch {q(finished)}", "--timeout", "1",
+                         "--probe-timeout", "90", agent=then_ok(f"touch {q(ran)}"))
     assert_exit(bounded, 19)
     assert "--timeout" in bounded.stderr, bounded.stderr
+    assert not finished.exists(), "the probe ran to its end, past the phase deadline"
+    assert not list(gate.scratch.rglob("probe.*")), "the killed probe's directory was kept"
     assert not ran.exists(), "the agent ran although the availability check failed"
     assert not gate.artifact("sweep").exists() and not gate.stamp("sweep").exists()
 
@@ -638,11 +671,11 @@ def test_an_unattested_report_is_rejected(gate):
 def test_record_rejects_and_diagnoses_what_run_would(gate):
     gate.dossier()
     report = gate.artifact("sweep")
-    report.write_text("REVIEW-RAN: no - the sandbox refused to start\n")
+    report.write_text("REVIEW-RAN: no - the sandbox refused to start\nlast-line-of-the-rep0rt\n")
     unattested = gate.record()
     assert unattested.returncode == 17, unattested.stdout + unattested.stderr
     assert "phase=sweep exit=17 model=m" in unattested.stderr, unattested.stderr
-    assert "the sandbox refused to start" in unattested.stderr, "the report tail was not shown"
+    assert "last-line-of-the-rep0rt" in unattested.stderr, "the report tail was not shown"
     # A control character in the model id is refused on every command, so it cannot forge a line.
     forged = gate.record("--model", "m\nphase=sweep complete elapsed=0s model=x exit=0")
     assert_refused(forged)
@@ -663,6 +696,12 @@ def test_record_rejects_and_diagnoses_what_run_would(gate):
     gate.config.write_bytes(saved)
     assert unparseable.returncode == 18, unparseable.stdout + unparseable.stderr
     assert f"{gate.config}," in unparseable.stderr, unparseable.stderr
+    # A report with no launch record of its own is not recorded, whatever else the run directory holds.
+    launch = report.parent / "sweep.launch"
+    aside = launch.rename(launch.with_name("set-aside"))   # a rename keeps its time, which is compared
+    unlaunched = gate.record()
+    aside.rename(launch)
+    assert unlaunched.returncode == 15, unlaunched.stdout + unlaunched.stderr
     assert not gate.stamp("sweep").exists()
     # Each rejection left the launch in place, and with everything restored the same report records.
     accepted = gate.record()
@@ -686,6 +725,7 @@ def test_usage_errors_are_refused_before_the_attempt_starts(gate):
         ["--probe-cmd", "true #{model}"],
         ["--probe-cmd", "'x{model}y'"],
         ["--probe-cmd", "false # $ADVERSARIAL_PROBE_MODEL"],
+        ["--probe-cmd", "true $ADVERSARIAL_PROBE_MODELS"],
     ]
     for flags in refusals:
         result = gate.sweep(*flags)
@@ -810,6 +850,7 @@ def test_a_failed_rerun_discards_the_accepted_phase_and_every_phase_after_it(hun
     assert "rate limit exceeded" in rerun.stderr, "the probe's output tail was not shown"
     assert not ran.exists(), "the agent command ran although the availability check failed"
     assert len(list(gate.scratch.rglob("sweep-dossier.md"))) == dossiers, "a dossier was built after the probe failed"
+    assert not list(gate.scratch.rglob("probe.*")), "the failed probe's directory was kept"
     assert not gate.artifact("sweep").exists() and not gate.stamp("sweep").exists()
     assert not gate.stamp("hunt").exists(), "a failed re-run left the later hunt accepted"
     # The attempt starts before its predecessors are checked, so the refusal reports completion.
@@ -843,6 +884,7 @@ def baseline_with_a_hooks_path(gate: Gate) -> Path:
     hooks.mkdir()
     with open(gate.config, "a") as fh:
         fh.write(f"[core]\n\thooksPath = {hooks}\n")
+    (hooks / "pre-push").write_text("#!/bin/sh\n")
     (gate.repo / "tracked.txt").write_text("one\ndirty\n")
     gate.dossier()
     gate.artifact("sweep").write_text("REVIEW-RAN: yes\nsweep ok\n")
@@ -869,6 +911,11 @@ def test_a_change_to_the_status_the_diff_or_the_index_fails_the_phase(gate):
     index.write_bytes(b"garbage")
     assert_tripped(gate, "unreadable index", "status, the diff")
     index.write_bytes(saved)
+    branch = gate.branch
+    git(repo, "checkout", "-q", "-b", "elsewhere")   # the same commit and tree on another branch
+    assert_tripped(gate, "checked-out branch")
+    git(repo, "checkout", "-q", branch)
+    git(repo, "branch", "-q", "-D", "elsewhere")
     assert_restored_is_accepted(gate)
 
 
@@ -882,6 +929,14 @@ def test_a_new_file_in_the_checkout_or_either_hooks_dir_fails_the_phase_and_the_
         path.write_text("")
         assert_tripped(gate, what)
         path.unlink()
+    existing = hooks / "pre-push"
+    existing.write_text("#!/bin/sh\nexit 1\n")
+    assert_tripped(gate, "content of an existing hook")
+    existing.write_text("#!/bin/sh\n")
+    mode = existing.stat().st_mode
+    existing.chmod(mode ^ 0o100)
+    assert_tripped(gate, "mode of an existing hook")
+    existing.chmod(mode)
     assert_restored_is_accepted(gate)
     assert b"tok3n-hooks-path" not in gate.state_bytes(), "the effective hooks path was stored"
 
@@ -916,9 +971,9 @@ def test_a_config_worktree_deleted_or_a_config_created_fails_the_phase(gate):
 
 
 def test_an_agent_that_moves_head_fails_its_own_run(gate):
-    """`run` compares before it accepts; a moved HEAD also moves the run directory, so only `run`
-    can see this one."""
-    result = gate.sweep(agent=then_ok(f"git -C {q(gate.repo)} commit -q --allow-empty -m moved"))
+    """`run` compares before it accepts, so a changed checkout is exit 18 even with no report (which
+    alone is 15); a moved HEAD also moves the run directory, so only `run` can see this one."""
+    result = gate.sweep(agent=f"git -C {q(gate.repo)} commit -q --allow-empty -m moved")
     assert_exit(result, 18)
     assert not list((gate.repo / ".git" / "adversarial-pipeline").rglob("*sweep.md.stamp"))
 
@@ -1089,6 +1144,13 @@ def test_a_sibling_worktrees_writes_are_accepted_from_the_main_checkout(linked):
 def test_the_main_worktrees_config_worktree_is_not_a_linked_primarys_own(linked):
     assert_exit(linked.sweep(agent=then_ok(SECTION + q(linked.worktree_config)), repo=linked.sib), 0)
     assert linked.worktree_config.exists(), "the main worktree's config.worktree was not written"
+
+
+def test_cleanup_refuses_a_worktree_the_gate_did_not_create(linked):
+    """Git lists the sibling as a worktree of the repository, so only the gate's registry protects it."""
+    refused = run_script("cleanup", str(linked.sib), "--repo", str(linked.repo), env=linked.env)
+    assert refused.returncode == 14, refused.stdout + refused.stderr
+    assert (linked.sib / ".git").exists() and linked.worktrees() == ["sib"], "the worktree was removed"
 
 
 def test_a_linked_primarys_own_config_worktree_is_compared_in_full(linked):

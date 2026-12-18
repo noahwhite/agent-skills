@@ -310,6 +310,21 @@ def test_a_template_never_runs_on_after_its_cd_into_the_checkout_fails(nasty_gat
     assert not marker.exists(), "the template ran on after its cd into the checkout failed"
 
 
+def test_the_pipeline_refuses_a_template_it_cannot_fill_and_runs_none_of_it(nasty_gate, tmp_path):
+    marker = tmp_path / "ran"
+    touch = f"touch {shlex.quote(str(marker))}"
+    refused = [
+        ("--agent-cmd", f"{touch}; cat a\\{{prompt_file}}"),
+        ("--agent-cmd", STDOUT, "--model", "m", "--probe-cmd", f"{touch}; echo a\\{{model}}"),
+    ]
+    for args in refused:
+        run = sweep(nasty_gate, *args)
+        assert run.returncode == 2, run.stderr
+        assert not marker.exists(), "part of a refused template ran"
+    assert not list((nasty_gate.repo / ".git" / "adversarial-pipeline" / "runs").glob("*/phase1-sweep.md"))
+    assert not nasty_gate.pwned.exists(), "a path was executed as shell code"
+
+
 # The batched reviewer, end to end.
 
 BATCH_VERDICT = "printf '### FILE: f.txt\\nNo substantive findings.\\n### FILE VERDICT: PASS\\n'"
@@ -332,3 +347,16 @@ def test_the_batched_reviewer_fills_unquoted_and_stdout_templates_under_any_path
         report = (repo / ".git" / "batched-review" / name / "report.md").read_text()
         assert "### VERDICT\nPASS" in report, report + run.stderr
     assert not (tmp_path / "pwned").exists(), "a path was executed as shell code"
+
+
+def test_the_batched_reviewer_refuses_a_template_it_cannot_fill_before_running_it(tmp_path):
+    repo = make_repo(tmp_path / "repo")
+    marker = tmp_path / "ran"
+    run = subprocess.run(
+        ["bash", str(BATCHED), "--base", "base", "--name", "refused",
+         "--agent-cmd", f"touch {shlex.quote(str(marker))}; cat a\\{{prompt_file}}"],
+        capture_output=True, text=True, cwd=repo, timeout=120, env=env_for(tmp_path),
+    )
+    assert run.returncode == 2, run.stderr
+    assert not marker.exists(), "part of a refused template ran"
+    assert not (repo / ".git" / "batched-review").exists(), "a refused template left a report"

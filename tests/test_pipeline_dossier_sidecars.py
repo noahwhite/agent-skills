@@ -456,9 +456,59 @@ def test_the_dossier_command_hands_out_a_registered_checkout_and_leaves_its_side
                           "--spec", str(g["spec"]), env=g["env"])
     assert recorded.returncode == 0, recorded.stdout + recorded.stderr
     assert stamp(g, "sweep").is_file()
+    # `cleanup` removes only a checkout the registry names: any other directory is refused, untouched.
+    bystander = g["home"] / "not-a-checkout"
+    bystander.mkdir()
+    (bystander / "keep").write_text("kept\n")
+    refused = run_script("cleanup", str(bystander), "--repo", str(g["repo"]), env=g["env"])
+    assert refused.returncode == 14, refused.stdout + refused.stderr
+    assert (bystander / "keep").read_text() == "kept\n" and checkout.is_dir()
     cleanup = run_script("cleanup", str(checkout), "--repo", str(g["repo"]), env=g["env"])
     assert cleanup.returncode == 0, cleanup.stdout + cleanup.stderr
-    assert not checkout.exists() and worktrees(g) == []
+    assert not checkout.exists() and worktrees(g) == [] and registry_lines(g) == []
+
+
+def test_the_dossier_command_past_the_sweep_keeps_excluded_lines_to_the_dossiers_that_embed_a_diff(stage, tmp_path):
+    """`dossier hunt`, `record hunt` and `dossier arbitrate` on the repository with excluded paths:
+    the hunt sidecar carries the excluded lines, the arbitrate one (no diff embedded) carries none,
+    and the log lists them under each phase that has them."""
+    g = fresh(stage, "X", tmp_path)
+    base, head = commits(g)
+    sweep = size(seen_dossier(g, "sweep"))
+    excluded = b"".join(b"excluded " + line + b"\n" for line in EXPECTED_EXCLUDED)
+    found = {}
+    for phase in ("hunt", "arbitrate"):
+        result = run_script("dossier", phase, *common(g), env=g["env"])
+        assert result.returncode == 0, result.stdout + result.stderr
+        dossier = Path(result.stdout.strip().splitlines()[-1])
+        checkout = Path(line_value(result.stderr, "CHECKOUT: "))
+        gitdir = Path((checkout / ".git").read_text().removeprefix("gitdir: ").strip())
+        assert (gitdir / "HEAD").read_text().strip() == head, f"{phase}: not detached at the reviewed head"
+        assert str(checkout) in worktrees(g) and str(checkout) in registry_lines(g), phase
+        text = dossier.read_text()
+        assert first_line(text, "CHECKOUT: ").startswith("$ADVERSARIAL_CHECKOUT"), phase
+        assert str(checkout) not in text and str(g["scratch"]) not in text, phase
+        assert line_value(text, "BASE: ") == f"{BASE_REF} {base}", phase
+        found[phase] = (dossier, text)
+        if phase == "hunt":
+            check_sidecar(g, "hunt", dossier, EXPECTED_EXCLUDED)
+            assert "diff --git a/app.py b/app.py" in text and "===== EXCLUDED" in text
+            assert "gen/out.txt b/gen/out.txt" not in text, "an excluded path's diff is embedded"
+            assert size_log(g).read_bytes() == (
+                b"sweep: %d bytes\n" % sweep + excluded + b"hunt: %d bytes\n" % size(dossier) + excluded
+                + b"arbitrate: not run\n")
+            artifact(g, "hunt").write_text("REVIEW-RAN: yes\nhunt report\n")
+            recorded = run_script("record", "hunt", "--repo", str(g["repo"]), "--base", BASE_REF,
+                                  "--spec", str(g["spec"]), env=g["env"])
+            assert recorded.returncode == 0, recorded.stdout + recorded.stderr
+    dossier, text = found["arbitrate"]
+    check_sidecar(g, "arbitrate", dossier)
+    assert "===== DIFF" not in text and "diff --git" not in text and "===== EXCLUDED" not in text
+    assert "hunt report\n" in text, "the arbitrate dossier lost the recorded hunt report"
+    sizes = (sweep, size(found["hunt"][0]), size(dossier))
+    assert size_log(g).read_bytes() == (
+        b"sweep: %d bytes\n" % sizes[0] + excluded + b"hunt: %d bytes\n" % sizes[1] + excluded
+        + b"arbitrate: %d bytes\ntotal: %d bytes\n" % (sizes[2], sum(sizes)))
 
 
 def test_paths_prints_the_log_as_its_final_line(stage, tmp_path):
@@ -507,7 +557,10 @@ def test_a_sweep_rerun_discards_the_hunt_and_arbitrate_sidecars(stage, tmp_path)
     assert present(g) == list(PHASES)
     accepted_run(g, "sweep")
     again = seen_dossier(g, "sweep")
-    assert again != first, "the re-run reused the earlier dossier"
+    # `first` lies in the prepared stage and `again` in this copy, so the paths always differ: what
+    # the re-run must not reuse is the earlier run's own directory inside the session scratch.
+    assert again.parent.parent == g["scratch"], again
+    assert again.parent.name != first.parent.name, "the re-run reused the earlier dossier"
     check_sidecar(g, "sweep", again)
     assert present(g) == ["sweep"]
     assert size_log(g).read_text() == f"sweep: {size(again)} bytes\nhunt: not run\narbitrate: not run\n"
@@ -578,12 +631,20 @@ def test_a_dossier_the_exit_trap_undoes_leaves_no_sidecar_or_checkout(stage, tmp
     assert_phase_never_started(g, "hunt")
 
 
-def test_a_failed_checkout_on_the_dossier_command_leaves_no_launch_and_discards_like_a_rerun(stage, tmp_path):
+@pytest.mark.parametrize("flow", ["run", "dossier"])
+def test_a_failed_checkout_leaves_no_launch_and_discards_like_a_rerun(stage, tmp_path, flow):
     g = fresh(stage, "R3", tmp_path)
     earlier = frozenset(dossiers(g, "sweep"))
-    result = run_script("dossier", "sweep", *common(g), env=failing_git_env(g, "worktree", "add"))
+    seen = (g["scratch"] / "seen-sweep" / "path").read_text()
+    env = failing_git_env(g, "worktree", "add")
+    if flow == "run":
+        result = run_phase(g, "sweep", env=env)
+        assert result.stderr.splitlines()[-1].endswith(" exit=3"), result.stderr
+        assert (g["scratch"] / "seen-sweep" / "path").read_text() == seen, "the agent ran without a checkout"
+    else:
+        result = run_script("dossier", "sweep", *common(g), env=env)
+        assert result.stdout == "" and "CHECKOUT: " not in result.stderr
     assert result.returncode == 3, result.stdout + result.stderr   # git's own status
-    assert result.stdout == "" and "CHECKOUT: " not in result.stderr
     # The phase began, so its sidecar and the later phases' are gone; it never started.
     assert present(g) == []
     assert size_log(g).read_text() == NOT_RUN
@@ -611,6 +672,13 @@ def test_an_invocation_refused_before_the_phase_begins_changes_no_sidecar_and_no
     assert no_hunt.returncode == 13, no_hunt.stdout + no_hunt.stderr   # no accepted hunt
     no_agent = run_script("run", "sweep", *common(g), env=g["env"])
     assert no_agent.returncode == 2, no_agent.stdout + no_agent.stderr   # no --agent-cmd
+    # The sweep was accepted for another story: under this spec the hunt has no accepted sweep.
+    other = g["home"] / "other-spec.md"
+    other.write_text("A different story.\n")
+    other_spec = run_script("dossier", "hunt", "--repo", str(g["repo"]), "--base", BASE_REF,
+                            "--spec", str(other), "--scratch", str(g["scratch"]), env=g["env"])
+    assert other_spec.returncode == 13, other_spec.stdout + other_spec.stderr
+    assert other_spec.stdout == "" and present(g) == ["sweep"]
     assert (sidecar(g, "sweep").read_bytes(), size_log(g).read_bytes()) == before
     assert size_log(g).stat().st_mtime == 1, "a refused invocation rewrote the log"
     assert stamp(g, "sweep").is_file()
@@ -636,8 +704,10 @@ def test_a_log_write_failure_warns_once_and_changes_no_outcome(stage, tmp_path):
 
 
 def test_a_run_whose_measurement_fails_warns_once_and_keeps_no_sidecar(stage, tmp_path):
-    """`wc` fails on the dossier the agent rewrote, the only state a run may measure."""
-    g = fresh(stage, "P", tmp_path)
+    """`wc` fails on the dossier the agent rewrote, the only state a run may measure. The run is a
+    sweep re-run, so the sidecar of the earlier sweep is gone too: none is left to read as its size."""
+    g = fresh(stage, "R1", tmp_path)
+    assert present(g) == ["sweep"]
     env = fake_bin_env(g, "wc", (
         'input="$(cat; echo x)"\n'
         'case "$input" in *"appended by the agent"*) echo "wc: refused" >&2; exit 1;; esac\n'

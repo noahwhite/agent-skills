@@ -385,6 +385,22 @@ def test_delta_without_an_accepted_run_exits_12_and_creates_no_run(gate_from):
     assert gate.runs() == []
 
 
+def test_delta_skips_a_run_that_is_not_accepted_now(gate_from):
+    """A run stamped for this spec is a delta base only while its arbitration is accepted. A gate in
+    progress at HEAD (sweep and hunt done, no arbitration) is passed over for the accepted run
+    behind it, and a store whose only run lost its acceptance exits 12."""
+    in_progress = gate_from("reused")
+    head_b, head_e = in_progress.sha("HEAD~1"), in_progress.sha()
+    assert (in_progress.run_dir() / "phase2-hunt.md.stamp").exists()
+    assert delta_run_name(in_progress) == f"{head_b}-{head_e}"
+    lapsed = gate_from("accepted")
+    (lapsed.run_dir() / "phase0-preflight.md.stamp").unlink()
+    before = lapsed.store_listing()
+    result = lapsed.paths(delta=True)
+    assert result.returncode == 12, result.stdout + result.stderr
+    assert lapsed.store_listing() == before
+
+
 def test_delta_and_base_together_are_a_usage_error(gate_from):
     """--base and --delta are mutually exclusive on every command, in either order, before any run state."""
     gate = gate_from("fresh")
@@ -550,19 +566,23 @@ def test_delta_with_two_accepted_runs_at_one_head_asks_git_once_for_that_head(ga
 
 
 def test_delta_breaks_a_divergent_maximal_tie_on_committer_date(gate_from):
-    """Accepted heads B and P diverge and HEAD merges them. P is committed earlier, is accepted
-    later, and its run directory sorts after B's, so only the committer date picks B."""
-    gate = gate_from("accepted")
-    head_b = gate.sha()
+    """Accepted heads B then E on one line, and P beside them: committed between the two, accepted
+    last, its run directory sorting before both or after both. HEAD merges P with B, then with E.
+    The later committer date wins both times, once with the name order and once against it, so
+    neither the name order nor its reverse nor the earlier date gives both answers."""
+    gate = gate_from("chained")
+    head_b, head_e = gate.sha("HEAD~1"), gate.sha()
+    low, high = sorted((head_b, head_e))
     tree = gate.git("rev-parse", "base^{tree}")
-    earlier = dict(gate.env, GIT_COMMITTER_DATE="2025-12-31T00:00:00+0000")
-    side = next(sha for sha in (_git(gate.repo, earlier, "commit-tree", tree, "-p", "base", "-m", f"p{n}")
-                                for n in range(64)) if sha > head_b)
+    between = dict(gate.env, GIT_COMMITTER_DATE="2026-01-01T12:00:00+0000")
+    side = next(sha for sha in (_git(gate.repo, between, "commit-tree", tree, "-p", "base", "-m", f"p{n}")
+                                for n in range(256)) if not low < sha < high)
     gate.git("checkout", "-q", "--detach", side)
     assert gate.accept_without_sweep("base", "side").name.endswith(side)
-    merge = gate.git("commit-tree", f"{head_b}^{{tree}}", "-p", head_b, "-p", side, "-m", "merge")
-    gate.git("checkout", "-q", "--detach", merge)
-    assert delta_run_name(gate) == f"{head_b}-{merge}"
+    for other, later in ((head_b, side), (head_e, head_e)):
+        merge = gate.git("commit-tree", f"{other}^{{tree}}", "-p", other, "-p", side, "-m", "merge")
+        gate.git("checkout", "-q", "--detach", merge)
+        assert delta_run_name(gate) == f"{later}-{merge}"
 
 
 # --- AC2 / AC3: identity, reuse, reporting, and the exit-13 rules ---------------------------------
@@ -628,17 +648,25 @@ def lapse_by_losing_the_preflight_stamp(gate: Gate, producing: Path) -> None:
     (producing / "phase0-preflight.md.stamp").unlink()
 
 
+def lapse_by_losing_the_preflight_stamp_and_the_acceptance_log(gate: Gate, producing: Path) -> None:
+    """A run from before the acceptance log: its retained arbitration round still proves it was accepted."""
+    (producing / "phase0-preflight.md.stamp").unlink()
+    (producing / "arbitrate.accepted.log").unlink()
+
+
 def lapse_by_a_failed_arbitrate_rerun(gate: Gate, producing: Path) -> None:
     """The append-only acceptance log survives a destructive arbitrate re-run."""
     failed = gate.run_phase("arbitrate", "repeat-arbitrate", text=NOT_A_REVIEW)
     assert failed.returncode != 0, failed.stdout + failed.stderr
     assert not (producing / "phase3-arbitration.md.stamp").exists()
+    assert (producing / "arbitrate.accepted.log").exists()
 
 
 def lapse_by_a_preflight_rerun(gate: Gate, producing: Path) -> None:
     """A preflight re-run discards the live model stamps; the acceptance log still proves a lapse."""
     ok(gate.preflight())
     assert not (producing / "phase3-arbitration.md.stamp").exists()
+    assert (producing / "arbitrate.accepted.log").exists()
 
 
 def lapse_by_a_restamp_for_another_spec(gate: Gate, producing: Path) -> None:
@@ -651,6 +679,7 @@ def lapse_by_a_restamp_for_another_spec(gate: Gate, producing: Path) -> None:
 
 @pytest.mark.parametrize("lapse", [
     lapse_by_losing_the_preflight_stamp,
+    lapse_by_losing_the_preflight_stamp_and_the_acceptance_log,
     lapse_by_a_failed_arbitrate_rerun,
     lapse_by_a_preflight_rerun,
     lapse_by_a_restamp_for_another_spec,
@@ -662,7 +691,6 @@ def test_reuse_refuses_at_exit_13_when_the_producing_run_no_longer_accepts(gate_
     gate.git("checkout", "-q", "--detach", "HEAD~1")
     lapse(gate, producing)
     gate.git("checkout", "-q", "--detach", regate_head)
-    assert (producing / "arbitrate.accepted.log").exists()
     result = gate.run_phase("sweep", "regate-sweep")
     assert result.returncode == 13, result.stdout + result.stderr
     assert one_reuse_line(result.stderr) == LAPSED
@@ -674,16 +702,21 @@ def test_reuse_refuses_at_exit_13_when_the_producing_run_no_longer_accepts(gate_
 
 
 def test_a_retry_refused_over_a_lapsed_donor_leaves_no_local_sweep_to_record(gate_from):
-    """A sweep launched fresh, then retried after an identical-tree donor appeared and lapsed, must
-    not leave the earlier local report acceptable to `record sweep`."""
+    """A sweep launched fresh, with a report of its own, before an identical-tree donor appeared. The
+    donor's hunt verified the donor's sweep report, not this one, so the hunt launches. Once the
+    donor lapses, a sweep retry is refused and must not leave the earlier local report acceptable
+    to `record sweep`."""
     gate = gate_from("regate")
     donor = gate.run_dir("base", "HEAD~1")
     aside = gate.root / "donor-not-there-yet"
     donor.rename(aside)
-    first = ok(gate.run_phase("sweep", "first-sweep"))
+    first = ok(gate.run_phase("sweep", "first-sweep", text=REPORT + "another reading\n"))
     assert gate.marker("first-sweep").exists() and one_reuse_line(first.stderr) == MISS_NONE
-    # The donor with the same tree identity appears, already lapsed.
+    # The donor with the same tree identity appears, accepted.
     aside.rename(donor)
+    hunt = ok(gate.run_phase("hunt", "own-hunt"))
+    assert gate.marker("own-hunt").exists(), "a hunt that read another sweep report was reused"
+    assert one_reuse_line(hunt.stderr) == MISS_NONE
     (donor / "phase0-preflight.md.stamp").unlink()
     retry = gate.run_phase("sweep", "retry-sweep")
     assert retry.returncode == 13, retry.stdout + retry.stderr
@@ -723,12 +756,48 @@ def test_a_no_sweep_hunt_is_not_reused_into_a_sweep_run(gate_from):
         assert one_reuse_line(result.stderr).startswith("reuse: miss reason="), result.stderr
 
 
-@pytest.mark.parametrize("stamp", ["phase0-preflight.md.stamp", "phase3-arbitration.md.stamp"])
-def test_a_reused_phase_refuses_when_its_producer_lapses_after_the_reuse(gate_from, stamp):
-    """Losing the producer's preflight, or only its arbitration, un-accepts the phases copied from it."""
+def test_a_sweep_backed_hunt_is_not_reused_into_a_no_sweep_run(gate_from):
+    """The converse: run A-B's hunt read a sweep report, so a --no-sweep re-gate launches its own."""
+    gate = gate_from("regate")
+    result = ok(gate.run_phase("hunt", "own-hunt", no_sweep=True))
+    assert gate.marker("own-hunt").exists(), "a sweep-backed hunt was reused into a --no-sweep run"
+    assert one_reuse_line(result.stderr) == MISS_NONE
+
+
+def break_by_losing_the_producers_preflight_stamp(local: Path, producing: Path) -> None:
+    (producing / "phase0-preflight.md.stamp").unlink()
+
+
+def break_by_losing_the_producers_arbitration_stamp(local: Path, producing: Path) -> None:
+    (producing / "phase3-arbitration.md.stamp").unlink()
+
+
+def break_by_losing_the_producing_run(local: Path, producing: Path) -> None:
+    producing.rename(producing.with_name("gone"))
+
+
+def break_by_recording_another_identity(local: Path, producing: Path) -> None:
+    """The provenance file and the stamp are edited together, so the stamp still matches it; the
+    identity is checked against the producer's own trees and spec."""
+    for name in ("sweep.reuse", "phase1-sweep.md.stamp"):
+        text = (local / name).read_text()
+        forged = re.sub(r"^((?:identity|reused)=.*-)[0-9a-f]{64}$", r"\g<1>" + "0" * 64, text, flags=re.M)
+        assert forged != text, text
+        (local / name).write_text(forged)
+
+
+@pytest.mark.parametrize("break_it", [
+    break_by_losing_the_producers_preflight_stamp,
+    break_by_losing_the_producers_arbitration_stamp,
+    break_by_losing_the_producing_run,
+    break_by_recording_another_identity,
+], ids=lambda f: f.__name__.removeprefix("break_by_"))
+def test_a_reused_phase_refuses_when_its_producer_no_longer_backs_it(gate_from, break_it):
+    """Losing the producer's preflight, only its arbitration, or the whole producing run, or
+    recording an identity the producer does not have, un-accepts the phases copied from it."""
     gate = gate_from("reused")
     producing = gate.run_dir("base", "HEAD~1")
-    (producing / stamp).unlink()
+    break_it(gate.run_dir(), producing)
     result = gate.run_phase("arbitrate", "regate-arbitrate")
     assert result.returncode == 13, result.stdout + result.stderr
     assert producing.name in result.stderr, result.stderr
@@ -889,16 +958,22 @@ def test_only_committed_attributes_decide_how_the_embedded_diff_renders(tmp_path
     (repo / "plain.py").write_text("PLAIN = 2\n")
     (repo / "blob.txt").write_text("blob two\n")
     commit_all(repo, env, "head")
+    # A user attributes file that would render the change binary, or leave it out as generated.
+    user_attributes = "*.py -diff\nplain.py linguist-generated\n"
     attrs = tmp_path / "user-attributes"
-    attrs.write_text("*.py -diff\n")
+    attrs.write_text(user_attributes)
     config = tmp_path / "host.gitconfig"
     config.write_text(f"[core]\n\tattributesFile = {attrs}\n[diff \"evil\"]\n\tbinary = true\n")
-    hostile = dict(env, GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_COUNT="1",
+    # The same file where git reads it by default, with no config naming it.
+    (tmp_path / "xdg" / "git").mkdir(parents=True)
+    (tmp_path / "xdg" / "git" / "attributes").write_text(user_attributes)
+    hostile = dict(env, XDG_CONFIG_HOME=str(tmp_path / "xdg"),
+                   GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_COUNT="1",
                    GIT_CONFIG_KEY_0="diff.evil.binary", GIT_CONFIG_VALUE_0="true",
                    GIT_CONFIG_PARAMETERS="'diff.evil.binary'='true'")
     diff = sweep_dossier(repo, tmp_path, hostile)[0].read_text().split("===== DIFF (", 1)[1]
     assert "def mean" in diff and "-    return 'value: ' + str(x)" in diff, diff
-    assert "+PLAIN = 2" in diff, "a user attributes file turned a textual change binary"
+    assert "+PLAIN = 2" in diff, "a user attributes file hid a textual change"
     assert [line for line in diff.splitlines() if line.startswith("Binary files ")] == [
         "Binary files a/blob.txt and b/blob.txt differ"], diff
     assert "blob two" not in diff, diff

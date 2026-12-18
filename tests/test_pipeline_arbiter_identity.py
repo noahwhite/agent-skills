@@ -64,11 +64,13 @@ def git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def run_script(*args: str, env: dict[str, str], own_session: bool = False) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["bash", str(SCRIPT), *args], capture_output=True, text=True, env=env, cwd=str(ROOT),
-        timeout=300, start_new_session=own_session,
-    )
+def run_script(*args: str, env: dict[str, str], pid_file: Path | None = None) -> subprocess.CompletedProcess:
+    """Run the script. With `pid_file` it leads a session of its own and its PID is written there."""
+    command = ["bash", str(SCRIPT), *args]
+    if pid_file is not None:
+        command = ["sh", "-c", 'echo "$$" > "$0" && exec "$@"', str(pid_file), *command]
+    return subprocess.run(command, capture_output=True, text=True, env=env, cwd=str(ROOT),
+                          timeout=300, start_new_session=pid_file is not None)
 
 
 def line_value(text: str, prefix: str) -> str:
@@ -105,6 +107,7 @@ class Gate:
         self.artifacts = {phase: self.repo / rel for phase, rel in facts["artifacts"].items()}
         self.arbitration = self.artifacts["arbitrate"]
         self.stamp = Path(f"{self.arbitration}.stamp")
+        self.pid_file = home / "script.pid"
 
     @classmethod
     def view(cls, template: Path) -> "Gate":
@@ -143,7 +146,7 @@ class Gate:
             first_line: str = "REVIEW-RAN: yes", own_session: bool = False) -> subprocess.CompletedProcess:
         return run_script("run", phase, *self.common(), "--scratch", str(self.scratch),
                           "--agent-cmd", agent_cmd(first_line), *extra, env=env or self.env,
-                          own_session=own_session)
+                          pid_file=self.pid_file if own_session else None)
 
     def dossier(self) -> Path:
         """Write the arbitrate dossier, leaving the phase ready to record; returns its checkout."""
@@ -155,7 +158,7 @@ class Gate:
     def record(self, *extra: str, env: dict[str, str] | None = None,
                own_session: bool = False) -> subprocess.CompletedProcess:
         return run_script("record", "arbitrate", *self.common(), *extra, env=env or self.env,
-                          own_session=own_session)
+                          pid_file=self.pid_file if own_session else None)
 
     def retained(self) -> list[Path]:
         return sorted(self.rounds.iterdir()) if self.rounds.is_dir() else []
@@ -180,12 +183,13 @@ class Gate:
         """
         shim = self.home / f"signal-bin-{name}"
         shim.mkdir()
+        send = SIGNAL_TARGETS[target].replace("{pid_file}", str(self.pid_file))
         for command, args in commands.items():
             real = shutil.which(command, path=self.env["PATH"])
             marker = self.signal_marker(name, command)
             (shim / command).write_text(
                 f"#!/bin/sh\ncase \"$*\" in *'{args}'*)\n"
-                f"  if [ ! -e '{marker}' ]; then : > '{marker}'; {SIGNAL_TARGETS[target]}; fi ;;\nesac\n"
+                f"  if [ ! -e '{marker}' ]; then : > '{marker}'; {send}; fi ;;\nesac\n"
                 f"exec '{real}' \"$@\"\n")
             (shim / command).chmod(0o755)
         return {**self.env, "PATH": f"{shim}{os.pathsep}{self.env['PATH']}"}
@@ -342,9 +346,12 @@ def test_an_agent_name_with_a_control_character_is_refused(gate):
     assert gate.retained() == []
 
 
-def test_a_run_whose_report_lacks_review_ran_writes_and_retains_nothing(gate):
-    result = gate.run("arbitrate", "--agent", AGENT_NAME, "--model", MODEL_ID,
-                      first_line="REVIEW-RAN: no - could not read the checkout")
+# The second line passes the check every phase shares, which drops trailing whitespace: only the
+# arbitration's byte-for-byte check refuses it (the record flow has the other such lines).
+@pytest.mark.parametrize("first_line", ["REVIEW-RAN: no - could not read the checkout", "REVIEW-RAN: yes\t"],
+                         ids=["no", "trailing-tab"])
+def test_a_run_whose_first_line_is_not_review_ran_yes_writes_and_retains_nothing(gate, first_line):
+    result = gate.run("arbitrate", "--agent", AGENT_NAME, "--model", MODEL_ID, first_line=first_line)
     assert result.returncode == 17, result.stdout + result.stderr
     assert "ARBITER-" not in gate.arbitration.read_text()
     assert not gate.stamp.exists()
@@ -462,10 +469,11 @@ def test_a_record_that_cannot_publish_or_stamp_restores_the_report_for_a_retry(r
 
 # --- signals -------------------------------------------------------------------------------------------
 
-# The script runs as a session leader, so its PID is the session id a shim reads from /proc.
+# The script leads a session of its own, so the group is the script and everything it started; its
+# PID is in the file `run_script` writes.
 SIGNAL_TARGETS = {
     "group": "kill -TERM 0",
-    "script-pid": "kill -TERM \"$(cut -d' ' -f6 /proc/$$/stat)\"",
+    "script-pid": "kill -TERM \"$(cat '{pid_file}')\"",
 }
 
 
@@ -500,7 +508,8 @@ def test_a_signal_rolls_a_record_back_before_publishing_and_is_ignored_from_then
 def test_a_signal_after_run_accepts_the_arbitration_keeps_it_accepted(gate, target):
     # This `rm` runs in `run` itself, after the acceptance child has returned.
     shimmed = gate.signalling("accepted", target, {"rm": "accept-reason."})
-    result = gate.run("arbitrate", "--agent", AGENT_NAME, "--model", MODEL_ID, env=shimmed,
+    # Without --agent, the environment supplies the name on `run` too.
+    result = gate.run("arbitrate", "--model", MODEL_ID, env={**shimmed, "ADVERSARIAL_AGENT": AGENT_NAME},
                       own_session=True)
     assert gate.signal_marker("accepted", "rm").exists()
     assert result.returncode == 143, result.stdout + result.stderr

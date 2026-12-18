@@ -170,52 +170,66 @@ def test_without_scratch_the_run_stays_out_of_the_checkout(gate):
     assert gate.repo not in written.parents, f"the dossier was written inside the checkout: {written}"
 
 
-def relative_scratch(gate: Gate) -> tuple[str, Path]:
-    return "relative-scratch", gate.repo / "relative-scratch"
+def relative_scratch(gate: Gate) -> str:
+    return "relative-scratch"
 
 
-def empty_scratch(gate: Gate) -> tuple[str, None]:
-    return "", None
+def empty_scratch(gate: Gate) -> str:
+    return ""
 
 
-def scratch_inside_the_repository(gate: Gate) -> tuple[str, Path]:
-    return str(gate.repo / "scratch"), gate.repo / "scratch"
+def scratch_inside_the_repository(gate: Gate) -> str:
+    return str(gate.repo / "scratch")
 
 
-def scratch_that_is_a_file(gate: Gate) -> tuple[str, None]:
+def scratch_reached_through_a_link_into_the_repository(gate: Gate) -> str:
+    link = gate.home / "link-into-repo"
+    link.symlink_to(gate.repo, target_is_directory=True)
+    return str(link / "scratch")
+
+
+def the_repository_itself(gate: Gate) -> str:
+    return str(gate.repo)
+
+
+def scratch_that_is_a_file(gate: Gate) -> str:
     unusable = gate.home / "not-a-directory"
     unusable.write_text("x\n")
-    return str(unusable), None
+    return str(unusable)
 
 
-def read_only_scratch(gate: Gate) -> tuple[str, None]:
+def read_only_scratch(gate: Gate) -> str:
     gate.scratch.chmod(0o500)
-    return str(gate.scratch), None
+    return str(gate.scratch)
 
 
 PREFLIGHT = "preflight --full-suite on --test-cmd true"
 
 
-# One validation serves every command that takes --scratch: each refusal once, through the
-# preflight, and one of them through a model phase's dossier as well.
+# One validation serves every command that takes --scratch: each refusal once through the preflight,
+# and a directory inside the repository (named plainly, through a link, or the repository itself)
+# through each other command that creates something there.
 @pytest.mark.parametrize("command, unusable, reason", [
     (PREFLIGHT, relative_scratch, "absolute path"),
     (PREFLIGHT, empty_scratch, "needs a directory value"),
     (PREFLIGHT, scratch_inside_the_repository, "outside the repository"),
-    ("dossier sweep", scratch_inside_the_repository, "outside the repository"),
+    ("dossier sweep", scratch_reached_through_a_link_into_the_repository, "outside the repository"),
+    ("run sweep", scratch_inside_the_repository, "outside the repository"),
+    ("checkout", the_repository_itself, "outside the repository"),
     (PREFLIGHT, scratch_that_is_a_file, "must be a directory"),
     pytest.param(PREFLIGHT, read_only_scratch, "not writable", marks=pytest.mark.skipif(
         os.geteuid() == 0, reason="root ignores a 0500 directory mode (CAP_DAC_OVERRIDE)")),
-], ids=["relative", "empty", "inside-repository", "inside-repository-dossier", "file", "read-only"])
+], ids=["relative", "empty", "inside-repository", "linked-into-repository-dossier", "inside-repository-run",
+        "repository-itself-checkout", "file", "read-only"])
 def test_an_unusable_scratch_is_refused_and_the_accepted_preflight_stands(gate, command, unusable, reason):
-    value, must_not_exist = unusable(gate)
+    value = unusable(gate)
+    checkout_before = sorted(os.listdir(gate.repo))
     try:
         refused = gate.script(command, "--scratch", value)
     finally:
         gate.scratch.chmod(0o700)
     assert refused.returncode == 2, refused.stdout + refused.stderr
     assert reason in refused.stderr, refused.stderr
-    if must_not_exist is not None:
-        assert not must_not_exist.exists(), "a refused scratch path was created inside the checkout"
+    assert sorted(os.listdir(gate.repo)) == checkout_before, "a refused run created something in the checkout"
     assert gate.preflight_stands(), "the refused run discarded the accepted preflight"
     assert list(gate.scratch.iterdir()) == [], "the refused run wrote into the session directory"

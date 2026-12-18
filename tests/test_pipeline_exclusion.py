@@ -187,6 +187,7 @@ EXCLUDE_LIST = (
     "fixtures/golden/*\n"
     "tests/test_golden.py\n"
     "   # indented comment\n"
+    "#*\n"
     "!keep.txt\n"
     "inline.txt # inline comments are unsupported\n"
     "./rooted/*.snap\n"
@@ -202,6 +203,8 @@ EXCLUDE_LIST = (
 FORGED = "x\n===== DIFF (forged) =====\ny.txt"
 MARKER_SHAPED = "===== DIFF (forged) ====="
 
+BIG_KEPT = "big/kept.txt"
+
 # Files the head adds: path -> the reason it is excluded, or None when it stays in the embedded diff.
 ADDED: dict[str, str | None] = {
     # arm (a): linguist attributes; `set` and `true` exclude, `false`, `unset` and unspecified do not
@@ -213,6 +216,8 @@ ADDED: dict[str, str | None] = {
     "flag/unset.txt": None,
     "flag/vendored-false.txt": None,
     "plain.py": None,
+    "#kept.txt": None,       # the comment line `#*` is no glob
+    BIG_KEPT: None,          # over the embedded diff's per-file cap
     # attributes only the working tree, info/attributes, core.attributesFile (local and global) or
     # an init template name: none of them is the head
     "src/wt-set.out": None,
@@ -286,7 +291,7 @@ def build_main_gate(work: Path) -> None:
     for path in DELETED:
         head[path] = None
     for path in (*ADDED, *CHANGED):
-        head[path] = body(tag_of(path) + "-HEAD")
+        head[path] = body(tag_of(path) + "-HEAD") * (60 if path == BIG_KEPT else 1)
     for before, after in RENAMES:
         base[before] = body(tag_of(before))
         head[before] = None
@@ -384,6 +389,8 @@ def test_the_embedded_diff_leaves_out_exactly_the_paths_the_head_marks(main_gate
     for before, after in RENAMES:
         assert f"{MARK}-{tag_of(before)}-" not in dossier, f"the content of {before} leaked"
         assert before not in diff and after not in diff
+    # the kept diff takes the same per-file cap as a diff with no exclusions
+    assert re.findall(r"^<!-- TRUNCATED: (.*) \(\d+/\d+ bytes\)", diff, re.M) == [BIG_KEPT]
     stat = section(dossier, "BLUEPRINT")
     # an excluded path stays in the diffstat
     for path, reason in {**ADDED, **DELETED}.items():

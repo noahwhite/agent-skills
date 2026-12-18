@@ -122,6 +122,17 @@ class Gate:
         return (self.out / name).read_text()
 
 
+def shard_fields(stderr: str) -> list[list[str]]:
+    """The `shard=` labels of every hunt status and diagnosis line, one list per line.
+
+    A label is a field of the line's head; the free text after `reason:` is not read.
+    """
+    heads = [line.split(" reason: ")[0] for line in stderr.splitlines()
+             if line.startswith("adversarial-pipeline: phase=hunt")]
+    assert heads, stderr
+    return [[field for field in head.split() if field.startswith("shard=")] for head in heads]
+
+
 def shard_state(run_dir: Path, shard: str) -> list[Path]:
     return [
         run_dir / f"hunt.{shard}.launch",
@@ -267,12 +278,15 @@ def test_an_invalid_shard_selection_is_a_one_line_usage_error(fresh):
         assert result.returncode == 2, (value, result.stdout + result.stderr)
         line = one_line(result)
         assert "--shard" in line and value in line, (value, result.stderr)
-    # A missing value, a second selection, and a control character, which never splits the refusal
-    # into a second, forgeable line.
-    argvs = (("--shard",), ("--shard", "1/2", "--shard", "3/2"), ("--shard", "1/2\nREVIEW-RAN: yes"))
+    # A missing value, a second selection that is valid on its own, and control characters: a line
+    # break never splits the refusal into a second, forgeable line, and no other control character
+    # reaches the terminal raw.
+    argvs = (("--shard",), ("--shard", "1/2", "--shard", "2/2"), ("--shard", "1/2\x1b[2K"),
+             ("--shard", "1/2\nREVIEW-RAN: yes"))
     for argv, result in zip(argvs, concurrently(lambda argv: g.run("hunt", *argv), argvs)):
         assert result.returncode == 2, (argv, result.stdout + result.stderr)
         assert "--shard" in one_line(result), result.stderr
+        assert "\x1b" not in result.stderr, argv
     assert "1/2\\nREVIEW-RAN: yes" in one_line(result), result.stderr
     # A value beyond the shell's integer range is judged by its digits: K = N is a valid selection,
     # so the hunt gets as far as its missing sweep.
@@ -298,6 +312,8 @@ def test_the_flag_is_refused_everywhere_but_the_hunt(fresh):
     assert g.at("paths", env=leftover).returncode == 0
     again = g.preflight(env=leftover)
     assert again.returncode == 0, again.stdout + again.stderr
+    # Nor another phase of a command that takes the flag: the sweep gets as far as its missing launch.
+    assert g.at("record sweep", env=leftover).returncode == 15
 
 
 def test_a_hunt_refused_by_a_missing_predecessor_leaves_no_launch_and_no_plan(fresh):
@@ -336,11 +352,8 @@ def test_a_sharded_hunt_writes_its_own_artifact_state_and_plan(fresh):
     assert len(reuse) == 1 and reuse[0].startswith("reuse: miss "), reuse
     assert files["reuse_misses"] == "3", files
     # Every status line of a sharded hunt carries the shard once; an unsharded phase carries none.
-    heads = [line for line in g.kept("hunt-1.stderr").splitlines()
-             if line.startswith("adversarial-pipeline: phase=hunt")]
-    assert heads
-    for line in heads:
-        assert [field for field in line.split() if field.startswith("shard=")] == ["shard=1/2"], line
+    for fields in shard_fields(g.kept("hunt-1.stderr")):
+        assert fields == ["shard=1/2"], g.kept("hunt-1.stderr")
     assert "shard=" not in g.kept("sweep.stderr")
 
 
@@ -374,6 +387,12 @@ def test_a_shard_is_refused_when_the_run_cannot_take_a_plan(fresh):
     sharded = g.run("hunt", "--shard", "1/2")
     assert sharded.returncode == 2, sharded.stdout + sharded.stderr
     assert not (run_dir / "hunt.shards").exists()
+    # So does an unsharded dossier, which leaves a launch and no agent streams: nothing changes.
+    written = fresh("dossier-plain")
+    before = written.state()
+    assert "hunt.launch" in before and "hunt-agent.err" not in before, sorted(before)
+    assert written.run("hunt", "--shard", "1/2").returncode == 2
+    assert written.state() == before
 
 
 def test_a_plan_that_is_not_the_recorded_shape_is_refused_instead_of_waiving_the_hunt(fresh):
@@ -386,6 +405,8 @@ def test_a_plan_that_is_not_the_recorded_shape_is_refused_instead_of_waiving_the
         return g
 
     refused = concurrently(refuse, ["n=x\n",
+                                    # A sharded plan records at least two shards.
+                                    "n=1\n<RUN>/phase2-hunt.1.md\n",
                                     "n=2\n<RUN>/phase2-hunt.1.md\n<RUN>/elsewhere.md\n",
                                     "n=3\n<RUN>/phase2-hunt.1.md\n<RUN>/phase2-hunt.2.md\n"])
     assert refused[-1].at("paths").returncode == 13
@@ -418,11 +439,9 @@ def test_a_failed_shard_keeps_its_sibling_and_stops_arbitration(fresh):
     assert not (run_dir / "hunt.1.launch").exists()
     assert not (run_dir / "phase2-hunt.1.md.stamp").exists()
     assert {name: (run_dir / name).read_bytes() for name in sibling} == sibling
-    labelled = [line for line in failed.stderr.splitlines()
-                if line.startswith("adversarial-pipeline: phase=hunt")]
-    assert any(" reason: " in line for line in labelled), failed.stderr
-    for line in labelled:
-        assert [field for field in line.split() if field.startswith("shard=")] == ["shard=1/2"], line
+    assert " reason: " in failed.stderr, failed.stderr
+    for fields in shard_fields(failed.stderr):
+        assert fields == ["shard=1/2"], failed.stderr
     arbitrate = g.arbitrate()
     assert arbitrate.returncode == 13, arbitrate.stdout + arbitrate.stderr
     assert "1/2" in arbitrate.stderr, arbitrate.stderr
@@ -450,15 +469,19 @@ def test_a_tampered_shard_artifact_is_refused(fresh):
     assert "2/2" in arbitrate.stderr, arbitrate.stderr
 
 
-def test_rerunning_the_preflight_removes_the_plan_every_shard_file_and_the_probe_logs(fresh):
-    g = fresh("shards")
-    run_dir = g.run_dir
-    (run_dir / "hunt-probe.log").write_text("stale\n")
-    (run_dir / "hunt.1-probe.log").write_text("stale\n")
-    again = g.preflight()
-    assert again.returncode == 0, again.stdout + again.stderr
-    left = [name for name in g.state() if name.startswith(("hunt", "phase2-"))]
-    assert left == [], left
+def test_rerunning_the_preflight_or_the_sweep_removes_the_plan_every_shard_file_and_the_probe_logs(fresh):
+    def rerun(step) -> None:
+        g = fresh("shards")
+        run_dir = g.run_dir
+        (run_dir / "hunt-probe.log").write_text("stale\n")
+        (run_dir / "hunt.1-probe.log").write_text("stale\n")
+        assert (run_dir / "hunt.shards").exists() and (run_dir / "phase2-hunt.2.md.stamp").exists()
+        again = step(g)
+        assert again.returncode == 0, again.stdout + again.stderr
+        left = [name for name in g.state() if name.startswith(("hunt", "phase2-"))]
+        assert left == [], left
+
+    concurrently(rerun, [lambda g: g.preflight(), lambda g: g.run("sweep", agent=SWEEP_AGENT)])
 
 
 # --- `record hunt` repeats the selection its dossier was written for --------------------------
@@ -507,6 +530,8 @@ def test_a_dossier_is_recorded_only_under_the_selection_it_was_written_for(fresh
         assert refused.returncode == 13, (state, refused.stdout + refused.stderr)
         assert g.state() == before, state
         assert not Path(f"{report}.stamp").exists(), state
+        # Neither invocation is sharded, so neither diagnosis carries a shard label.
+        assert not any(shard_fields(refused.stderr)), refused.stderr
 
     # An unsharded dossier is not recorded as 1/1, a dossier written as 1/1 is not recorded without
     # the flag, and neither refusal changes anything.
@@ -557,6 +582,9 @@ def test_an_unusable_launch_marker_is_refused_and_never_read_as_a_selection(fres
         "blank": (b"\n", (), 15),
         "nul": (b"shard=none\x00\n", (), 15),
         "k-above-n": (b"shard=3/2\n", (), 15),
+        # Text after the selection on its own line is not that selection: unusable, never a mismatch.
+        "trailing-space": (b"shard=none \n", (), 15),
+        "trailing-text": (b"shard=1/2x\n", (), 15),
         "over-limit": (b"A" * (4 * 1024 * 1024), (), 15),
         # An empty marker outranks a changed binding: exit 13 is reserved for a usable launch.
         "changed-binding": (b"shard=none\n", ("--no-sweep",), 13),
@@ -566,6 +594,7 @@ def test_an_unusable_launch_marker_is_refused_and_never_read_as_a_selection(fres
         # The reader's limit is the boundary: a 94-byte selection line plus its newline is a selection
         # the launcher could have written, so it is a mismatch (13), not unusable state.
         "at-limit": (b"shard=1/" + b"1" * 86 + b"\n", (), 13),
+        "one-over-limit": (b"shard=1/" + b"1" * 87 + b"\n", (), 15),
         # A missing report is reported as the missing report (15), never as the mismatch (13).
         "missing-report": (b"shard=1/1\n", (), 15),
     }
@@ -611,3 +640,5 @@ def test_a_sharded_run_donates_its_sweep_but_never_its_hunt(fresh, prepared):
     hunt = g.run("hunt", agent=f"touch {launched}; " + HUNT_AGENT)
     assert hunt.returncode == 0, hunt.stdout + hunt.stderr
     assert launched.exists(), "the fresh hunt was not launched"
+    # An unsharded hunt's status lines carry no shard.
+    assert not any(shard_fields(hunt.stderr)), hunt.stderr

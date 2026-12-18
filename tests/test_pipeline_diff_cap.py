@@ -247,6 +247,9 @@ def lookalike(edit: bytes) -> bytes:  # lines 2 and 4 change, so lines 1, 3 and 
             b"\\ No newline at end of file" + edit + b"\n")
 
 
+# a bare CR ends no line: what follows it is never a section's first line, even over the cap
+CR_LOOKALIKE = b"a\rdiff --git a/y b/y\n"
+
 FAR_TOO_LONG = deep_path(20, "far-too-long.txt")  # the `diff --git` line alone is over 4096 bytes
 LONG_HEADER = deep_path(11, "long-header.txt")    # header lines total over 4096 bytes; the first fit
 LONG_BINARY = deep_path(11, "blob.bin")
@@ -258,6 +261,8 @@ ESCAPED = {
     "esc/my file.txt": "esc/my file.txt",                # spaces need no quoting
     "esc/café.txt": "esc/café.txt",                      # git quotes it in the header; the marker does not
     'esc/we"ird\\name.txt': '"esc/we\\"ird\\\\name.txt"',  # a double quote and a backslash
+    'esc/quo"te.txt': '"esc/quo\\"te.txt"',              # a double quote alone
+    "esc/back\\slash.txt": '"esc/back\\\\slash.txt"',    # a backslash alone
     "esc/tab\there.txt": '"esc/tab\\there.txt"',         # a control byte
 }
 
@@ -320,7 +325,7 @@ def fixture_files(pads: dict[str, int]) -> tuple[dict, dict]:
         LONG_BINARY: bytes(range(255, -1, -1)) * 4,
         "gone/deleted.txt": None,
         "moved/new name.txt": numbered("keep", 400, lambda i: i % 8 == 0),
-        "added.txt": numbered("fresh", 600),
+        "added.txt": numbered("fresh", 200) + CR_LOOKALIKE + numbered("more", 400),
         "patch.txt": lookalike(b" edited") + numbered("body", 600, lambda i: i % 8 == 0),
         **{name: numbered("new", 200) for name in ESCAPED},
     }
@@ -348,7 +353,9 @@ DOSSIERS = [(phase, flow) for phase in PHASES for flow in FLOWS]
 
 
 def hostile_config(base: Path) -> dict[str, str]:
-    return {"GIT_CONFIG_GLOBAL": str(base / "hostile.gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
+    """The hostile user config, and a terminal width that would widen an unpinned diffstat."""
+    return {"GIT_CONFIG_GLOBAL": str(base / "hostile.gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
+            "COLUMNS": "200"}
 
 
 def build_base(work: Path) -> None:
@@ -466,6 +473,7 @@ TRUNCATED = {
     "moved/new name.txt": "moved/new name.txt", "gone/deleted.txt": "gone/deleted.txt",
     "esc/my file.txt": ESCAPED["esc/my file.txt"], "esc/caf": ESCAPED["esc/café.txt"],
     "esc/we": ESCAPED['esc/we"ird\\name.txt'], "esc/tab": ESCAPED["esc/tab\there.txt"],
+    "esc/quo": ESCAPED['esc/quo"te.txt'], "esc/back": ESCAPED["esc/back\\slash.txt"],
 }
 
 
@@ -475,6 +483,7 @@ def test_the_fixture_holds_every_case(gate):
     assert b"\x1b[" in hostile and b"Submodule sub" in hostile, "the hostile config did not apply"
     assert b"\x1b[" not in full and b"diff --git a/sub b/sub\n" in full
     assert b"\\ No newline at end of file\n" in full and b"\r\n" in full
+    assert b"+fresh 0200\n+" + CR_LOOKALIKE + b"+more 0001\n" in case(gate, "added.txt")[1]
     assert b"@@ -4,3 +4,3 @@" in full  # one line of context each side, not three
     assert b'diff --git "a/esc/caf\\303\\251.txt"' in full, "fixture lost its quoting"
     assert b"rename from src/old name.txt\nrename to moved/new name.txt\n" in full
@@ -642,9 +651,9 @@ def test_a_failing_diff_call_fails_the_dossier_write_and_leaves_nothing_behind(s
     g = small(tmp_path)
     env = failing_unified_diff_env(g)
     if flow == "run":
-        result = run_script("run", phase, *common(g, "hunt"), "--agent-cmd", COPY_AGENT, env=env)
+        result = run_script("run", phase, *common(g, phase), "--agent-cmd", COPY_AGENT, env=env)
     else:
-        result = run_script("dossier", phase, *common(g, "hunt"), env=env)
+        result = run_script("dossier", phase, *common(g, phase), env=env)
     where = result.stdout + result.stderr
     assert result.returncode != 0, where
     assert f"could not write the {phase} dossier" in result.stderr, where

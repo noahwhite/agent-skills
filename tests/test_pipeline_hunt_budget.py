@@ -276,7 +276,8 @@ def test_the_arbitrate_note_names_the_budget_and_the_modes_candidate_source(prep
     for note in (with_sweep, hunt_only):
         assert f"{command_count()} shell commands" in note
         assert "predates" not in note
-    assert with_sweep != hunt_only
+    # Only a run that had a sweep is said to have verified a sweep's candidates.
+    assert "sweep" in with_sweep and "sweep" not in hunt_only
 
 
 def test_the_arbitrate_note_reads_the_stamp_and_a_stamp_without_a_prompt_identity_is_refused(fresh):
