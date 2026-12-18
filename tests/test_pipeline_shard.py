@@ -6,15 +6,19 @@ checks, the stop contract, and the `--shard 1/1` parity guarantee.
 
 Every test drives the pipeline script with stand-in agents in a throwaway repository. The states the
 tests start from (an accepted preflight, an accepted sweep, one or two accepted shards, a written
-hunt dossier) are each built once per session, shared by every xdist worker under a file lock, and
-never touched again: a test works on its own copy.
+or recorded hunt dossier, a sharded donor under a new head) are each built once per session through
+`build_once`, shared by every xdist worker, and never touched again: a test works on its own copy.
+The first test to ask for a state starts the others building in the background, and script runs
+that do not depend on each other run side by side on copies of their own.
 """
 
-import fcntl
 import hashlib
+import itertools
 import os
 import shutil
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -46,6 +50,13 @@ def run_script(*args: str, env: dict[str, str]) -> subprocess.CompletedProcess:
         ["bash", str(SCRIPT), *args],
         capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=300,
     )
+
+
+def concurrently(call, cases) -> list:
+    """`call(case)` for every case at once: script runs that share no state need not queue."""
+    cases = list(cases)
+    with ThreadPoolExecutor(max_workers=min(8, len(cases))) as pool:
+        return list(pool.map(call, cases))
 
 
 def one_line(result: subprocess.CompletedProcess) -> str:
@@ -129,15 +140,14 @@ def build_gate(g: Gate) -> None:
     g.scratch.mkdir()
     (g.root / "runtime-tmp").mkdir()
     (g.repo / "tracked.txt").write_text("one\n")
-    for command in (
-        ["git", "init", "-q"],
-        ["git", "config", "user.email", "agent-skills@example.com"],
-        ["git", "config", "user.name", "agent-skills"],
-        ["git", "add", "tracked.txt"],
-        ["git", "commit", "-qm", "init"],
-    ):
-        subprocess.run(command, cwd=g.repo, check=True, capture_output=True, env=g.env)
+    git(g, "git init -q && git config user.email agent-skills@example.com"
+           " && git config user.name agent-skills && git add tracked.txt && git commit -qm init")
     g.keep("preflight", g.preflight())
+
+
+def git(g: Gate, commands: str) -> str:
+    return subprocess.run(["sh", "-c", commands], cwd=g.repo, check=True, capture_output=True,
+                          text=True, env=g.env).stdout
 
 
 def build_dossier(g: Gate, *extra: str, env: dict[str, str] | None = None) -> None:
@@ -154,17 +164,37 @@ def build_dossier(g: Gate, *extra: str, env: dict[str, str] | None = None) -> No
     assert g.script("cleanup", checkout, "--repo", str(g.repo)).returncode == 0
 
 
+def build_recorded(g: Gate, *selection: str) -> None:
+    """Records a report for the written dossier under the selection it was written for."""
+    (g.run_dir / "phase2-hunt.md").write_text(REPORT)
+    g.keep("record", g.record(*selection))
+
+
+def build_donor(g: Gate) -> None:
+    """Arbitrates the sharded run, then moves to a new head with the identical tree and asks for its
+    sweep, with a stand-in agent that leaves a marker if it is launched."""
+    g.keep("arbitrate", g.arbitrate())
+    donor = g.run_dir.name.split("-")[1]
+    head = git(g, "git commit -q --allow-empty -m 'same tree' && git rev-parse HEAD").strip()
+    (g.out / "donor").write_text(donor)
+    (g.out / "head").write_text(head)
+    g.keep("next-preflight", g.preflight())
+    g.keep("next-sweep", g.run("sweep", agent=f"touch {g.out / 'sweep-launched'}; " + SWEEP_AGENT))
+
+
 # name -> (the state it starts from, the step that adds to it)
 TEMPLATES = {
     "gate": (None, build_gate),
     "sweep": ("gate", lambda g: g.keep("sweep", g.run("sweep", agent=SWEEP_AGENT))),
     "shard-1": ("sweep", lambda g: g.keep("hunt-1", g.run("hunt", "--shard", "1/2"))),
     "shards": ("shard-1", lambda g: g.keep("hunt-2", g.run("hunt", "--shard", "2/2"))),
-    "arbitrated": ("shards", lambda g: g.keep("arbitrate", g.arbitrate())),
+    "donor-swept": ("shards", build_donor),
     "dossier-plain": ("sweep", build_dossier),
     "dossier-1of2": ("sweep", lambda g: build_dossier(g, "--shard", "1/2")),
     # The environment supplies the selection as the flag does.
     "dossier-1of1": ("sweep", lambda g: build_dossier(g, env={"ADVERSARIAL_SHARD": "1/1"})),
+    "recorded-plain": ("dossier-plain", build_recorded),
+    "recorded-1of1": ("dossier-1of1", lambda g: build_recorded(g, "--shard", "1/1")),
 }
 
 
@@ -172,7 +202,7 @@ def clone(source: Path, dest: Path) -> Gate:
     """A private copy of a prepared state. Two records in a run directory name where the repository
     is, and the script checks both, so the copy's records name the copy: the hunt plan lists absolute
     artifact paths, and a launch's primary-checkout baseline carries the hash of the hooks path."""
-    shutil.copytree(source, dest, symlinks=True)
+    shutil.copytree(source, dest, symlinks=True, dirs_exist_ok=True)
     hooks = [hashlib.sha256(str(root / "repo" / ".git" / "hooks").encode()).hexdigest()
              for root in (source, dest)]
     for run_dir in dest.glob("repo/.git/adversarial-pipeline/runs/*"):
@@ -183,62 +213,66 @@ def clone(source: Path, dest: Path) -> Gate:
     return Gate(dest)
 
 
-def template(store: Path, name: str) -> Path:
-    """The prepared state `name`, built at most once per session across every xdist worker."""
-    dest = store / name
-    done = store / f"{name}.done"
-    if done.exists():
-        return dest
-    store.mkdir(parents=True, exist_ok=True)
-    with open(store / f"{name}.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not done.exists():
-            shutil.rmtree(dest, ignore_errors=True)
-            parent, build = TEMPLATES[name]
-            gate = clone(template(store, parent), dest) if parent else Gate(dest)
-            if not parent:
-                dest.mkdir()
-            build(gate)
-            done.touch()
-    return dest
-
-
 @pytest.fixture(scope="session")
-def store(tmp_path_factory) -> Path:
-    base = tmp_path_factory.getbasetemp()
-    shared = base.parent if os.environ.get("PYTEST_XDIST_WORKER") else base
-    return shared / "pipeline-shard-states"
+def states(build_once):
+    """`states(name)`: the directory of the prepared state `name`, built at most once per session
+    across every xdist worker. The first worker to ask for any state also starts every state building
+    in the background, so a test deep in the chain waits for the chain alone and independent branches
+    build side by side."""
+    over = threading.Event()
+    pool = ThreadPoolExecutor(max_workers=len(TEMPLATES))
+
+    def state(name: str) -> Path:
+        parent, step = TEMPLATES[name]
+
+        def fill(dest: Path) -> None:
+            source = state(parent) if parent else None
+            if over.is_set():
+                raise RuntimeError("the session ended before this state was needed")
+            step(clone(source, dest) if source else Gate(dest))
+
+        return build_once(f"pipeline-shard-{name}", fill)
+
+    def get(name: str) -> Path:
+        build_once("pipeline-shard-warming", lambda _: [pool.submit(state, each) for each in TEMPLATES])
+        return state(name)
+
+    yield get
+    # A state nobody has asked for yet is not finished for its own sake: the step in flight ends and
+    # the rest is left to the worker that needs it.
+    over.set()
+    pool.shutdown(wait=True, cancel_futures=True)
 
 
 @pytest.fixture
-def prepared(store):
+def prepared(states):
     """The read-only prepared state `name`."""
-    return lambda name: Gate(template(store, name))
+    return lambda name: Gate(states(name))
 
 
 @pytest.fixture
-def fresh(store, tmp_path):
-    """A private, writable copy of the prepared state `name`."""
-    return lambda name: clone(template(store, name), tmp_path / name)
+def fresh(states, tmp_path):
+    """A private, writable copy of the prepared state `name`; every call makes another."""
+    made = itertools.count()
+    return lambda name: clone(states(name), tmp_path / f"{name}-{next(made)}")
 
 
 # --- the shard grammar and where the flag is allowed -------------------------------------------
 
 def test_an_invalid_shard_selection_is_a_one_line_usage_error(fresh):
     g = fresh("gate")
-    for value in ("0/2", "3/2", "2/1", "1/0", "0/0", "01/2", "1/02", "1.0/2", "two/3", "",
-                  "10000000000000000000/2"):
-        result = g.run("hunt", "--shard", value)
+    values = ("0/2", "3/2", "2/1", "1/0", "0/0", "01/2", "1/02", "1.0/2", "two/3", "",
+              "10000000000000000000/2")
+    for value, result in zip(values, concurrently(lambda value: g.run("hunt", "--shard", value), values)):
         assert result.returncode == 2, (value, result.stdout + result.stderr)
         line = one_line(result)
         assert "--shard" in line and value in line, (value, result.stderr)
-    for argv in (("--shard",), ("--shard", "1/2", "--shard", "3/2")):
-        result = g.run("hunt", *argv)
+    # A missing value, a second selection, and a control character, which never splits the refusal
+    # into a second, forgeable line.
+    argvs = (("--shard",), ("--shard", "1/2", "--shard", "3/2"), ("--shard", "1/2\nREVIEW-RAN: yes"))
+    for argv, result in zip(argvs, concurrently(lambda argv: g.run("hunt", *argv), argvs)):
         assert result.returncode == 2, (argv, result.stdout + result.stderr)
         assert "--shard" in one_line(result), result.stderr
-    # A control character never splits the refusal into a second, forgeable line.
-    result = g.run("hunt", "--shard", "1/2\nREVIEW-RAN: yes")
-    assert result.returncode == 2, result.stdout + result.stderr
     assert "1/2\\nREVIEW-RAN: yes" in one_line(result), result.stderr
     # A value beyond the shell's integer range is judged by its digits: K = N is a valid selection,
     # so the hunt gets as far as its missing sweep.
@@ -251,15 +285,14 @@ def test_an_invalid_shard_selection_is_a_one_line_usage_error(fresh):
 def test_the_flag_is_refused_everywhere_but_the_hunt(fresh):
     g = fresh("gate")
     common = ("--repo", str(g.repo), "--base", "HEAD", "--scratch", str(g.scratch), "--shard", "1/2")
-    for argv in (("run", "sweep", "--agent-cmd", HUNT_AGENT), ("run", "arbitrate", "--agent-cmd", HUNT_AGENT),
-                 ("preflight",), ("paths",), ("checklist",), ("checkout",)):
-        result = g.script(*argv, *common)
+    argvs = [(*argv, *common) for argv in (
+        ("run", "sweep", "--agent-cmd", HUNT_AGENT), ("run", "arbitrate", "--agent-cmd", HUNT_AGENT),
+        ("preflight",), ("paths",), ("checklist",), ("checkout",))]
+    argvs.append(("cleanup", "--shard", "1/2", str(g.scratch), "--repo", str(g.repo)))
+    for argv, result in zip(argvs, concurrently(lambda argv: g.script(*argv), argvs)):
         assert result.returncode == 2, (argv, result.stdout + result.stderr)
-        assert f"--shard is not valid for the {argv[-3] if argv[0] == 'run' else argv[0]}" in one_line(result), \
+        assert f"--shard is not valid for the {argv[1] if argv[0] == 'run' else argv[0]}" in one_line(result), \
             result.stderr
-    refused = g.script("cleanup", "--shard", "1/2", str(g.scratch), "--repo", str(g.repo))
-    assert refused.returncode == 2, refused.stdout + refused.stderr
-    assert "--shard is not valid for the cleanup" in one_line(refused), refused.stderr
     # A leftover environment value selects a shard for the hunt only: no other command refuses it.
     leftover = {**g.env, "ADVERSARIAL_SHARD": "1/2"}
     assert g.at("paths", env=leftover).returncode == 0
@@ -268,12 +301,14 @@ def test_the_flag_is_refused_everywhere_but_the_hunt(fresh):
 
 
 def test_a_hunt_refused_by_a_missing_predecessor_leaves_no_launch_and_no_plan(fresh):
-    g = fresh("gate")
-    for extra in ((), ("--shard", "1/2")):
+    def refuse(extra: tuple[str, ...]) -> None:
+        g = fresh("gate")
         refused = g.run("hunt", *extra)
         assert refused.returncode == 13, (extra, refused.stdout + refused.stderr)
         assert [name for name in g.state() if name.startswith(("hunt.", "phase2-"))
                 and not name.endswith(".reuse-line")] == [], extra
+
+    concurrently(refuse, [(), ("--shard", "1/2")])
 
 
 # --- plan, per-shard artifacts and state files ------------------------------------------------
@@ -310,15 +345,20 @@ def test_a_sharded_hunt_writes_its_own_artifact_state_and_plan(fresh):
 
 
 def test_a_selection_that_conflicts_with_the_plan_is_a_usage_error_that_changes_nothing(fresh):
-    g = fresh("shard-1")
-    before = g.state()
-    for extra in (("--shard", "2/3"), (), ("--shard", "1/1")):
-        result = g.run("hunt", *extra)
-        assert result.returncode == 2, (extra, result.stdout + result.stderr)
-    # `record` reads the same plan and refuses a conflicting count the same way.
-    conflicting = g.record("--shard", "1/3")
-    assert conflicting.returncode == 2, conflicting.stdout + conflicting.stderr
-    assert g.state() == before
+    def conflict(attempt) -> None:
+        g = fresh("shard-1")
+        before = g.state()
+        result = attempt(g)
+        assert result.returncode == 2, result.stdout + result.stderr
+        assert g.state() == before
+
+    concurrently(conflict, [
+        lambda g: g.run("hunt", "--shard", "2/3"),
+        lambda g: g.run("hunt"),
+        lambda g: g.run("hunt", "--shard", "1/1"),
+        # `record` reads the same plan and refuses a conflicting count the same way.
+        lambda g: g.record("--shard", "1/3"),
+    ])
 
 
 def test_a_shard_is_refused_when_the_run_cannot_take_a_plan(fresh):
@@ -337,16 +377,18 @@ def test_a_shard_is_refused_when_the_run_cannot_take_a_plan(fresh):
 
 
 def test_a_plan_that_is_not_the_recorded_shape_is_refused_instead_of_waiving_the_hunt(fresh):
-    g = fresh("sweep")
-    run_dir = g.run_dir
-    for plan in ("n=x\n",
-                 f"n=2\n{run_dir}/phase2-hunt.1.md\n{run_dir}/elsewhere.md\n",
-                 f"n=3\n{run_dir}/phase2-hunt.1.md\n{run_dir}/phase2-hunt.2.md\n"):
-        (run_dir / "hunt.shards").write_text(plan)
+    def refuse(plan: str) -> Gate:
+        g = fresh("sweep")
+        (g.run_dir / "hunt.shards").write_text(plan.replace("<RUN>", str(g.run_dir)))
         arbitrate = g.arbitrate()
         assert arbitrate.returncode == 13, (plan, arbitrate.stdout + arbitrate.stderr)
         assert "hunt plan" in arbitrate.stderr, arbitrate.stderr
-    assert g.at("paths").returncode == 13
+        return g
+
+    refused = concurrently(refuse, ["n=x\n",
+                                    "n=2\n<RUN>/phase2-hunt.1.md\n<RUN>/elsewhere.md\n",
+                                    "n=3\n<RUN>/phase2-hunt.1.md\n<RUN>/phase2-hunt.2.md\n"])
+    assert refused[-1].at("paths").returncode == 13
 
 
 def test_paths_and_dossier_sizes_list_one_line_per_shard(fresh):
@@ -452,34 +494,32 @@ def test_record_takes_the_shard_its_dossier_was_written_for(fresh, prepared):
     assert "shard=1/2" in (run_dir / "hunt.1.binding").read_text().splitlines()
 
 
-def test_one_of_one_records_only_as_one_of_one_and_byte_identically_to_no_shard(fresh):
-    plain = fresh("dossier-plain")
-    report = plain.run_dir / "phase2-hunt.md"
-    assert (plain.run_dir / "hunt.launch").read_bytes() == b"shard=none\n"
-    report.write_text(REPORT)
-    # An unsharded dossier is recorded only without the flag.
-    flagged = plain.record("--shard", "1/1")
-    assert flagged.returncode == 13, flagged.stdout + flagged.stderr
-    assert not Path(f"{report}.stamp").exists()
-    recorded = plain.record()
-    assert recorded.returncode == 0, recorded.stdout + recorded.stderr
+def test_a_dossier_is_recorded_only_under_the_selection_it_was_written_for(fresh, prepared):
+    """`recorded-plain` and `recorded-1of1` are the two acceptances: no flag, and 1/1."""
+    def refuse(case: tuple[str, bytes, tuple[str, ...]]) -> None:
+        state, marker, selection = case
+        g = fresh(state)
+        report = g.run_dir / "phase2-hunt.md"
+        assert (g.run_dir / "hunt.launch").read_bytes() == marker
+        report.write_text(REPORT)
+        before = g.state()
+        refused = g.record(*selection)
+        assert refused.returncode == 13, (state, refused.stdout + refused.stderr)
+        assert g.state() == before, state
+        assert not Path(f"{report}.stamp").exists(), state
 
-    one = fresh("dossier-1of1")
-    report = one.run_dir / "phase2-hunt.md"
-    assert (one.run_dir / "hunt.launch").read_bytes() == b"shard=1/1\n"
-    report.write_text(REPORT)
-    # A dossier written as 1/1 is recorded only as 1/1, and the refusal changes nothing.
-    before = one.state()
-    dropped = one.record()
-    assert dropped.returncode == 13, dropped.stdout + dropped.stderr
-    assert one.state() == before
-    recorded = one.record("--shard", "1/1")
-    assert recorded.returncode == 0, recorded.stdout + recorded.stderr
+    # An unsharded dossier is not recorded as 1/1, a dossier written as 1/1 is not recorded without
+    # the flag, and neither refusal changes anything.
+    concurrently(refuse, [("dossier-plain", b"shard=none\n", ("--shard", "1/1")),
+                          ("dossier-1of1", b"shard=1/1\n", ())])
+    for name in ("recorded-plain", "recorded-1of1"):
+        assert Path(f"{prepared(name).run_dir / 'phase2-hunt.md'}.stamp").exists(), name
 
-    # Byte-identical to the unsharded record: the selection enters neither the stamp nor the binding,
-    # and no plan is written.
-    accepted = one.state()
-    unsharded = plain.state()
+
+def test_one_of_one_records_byte_identically_to_no_shard(fresh, prepared):
+    # The selection enters neither the stamp nor the binding, and no plan is written.
+    accepted = prepared("recorded-1of1").state()
+    unsharded = prepared("recorded-plain").state()
     assert sorted(accepted) == sorted(unsharded)
     assert "hunt.shards" not in accepted
     for name in ("phase2-hunt.md.stamp", "hunt.binding"):
@@ -488,6 +528,8 @@ def test_one_of_one_records_only_as_one_of_one_and_byte_identically_to_no_shard(
 
     # A refused selection never disturbs the acceptance already recorded, and the environment
     # supplies the selection as the flag does.
+    one = fresh("recorded-1of1")
+    accepted = one.state()
     again = one.record()
     assert again.returncode == 13, again.stdout + again.stderr
     assert one.state() == accepted
@@ -504,70 +546,68 @@ def test_shard_one_of_one_dossier_matches_the_unsharded_dossier(prepared):
 
 
 def test_an_unusable_launch_marker_is_refused_and_never_read_as_a_selection(fresh, tmp_path):
-    g = fresh("dossier-plain")
-    run_dir = g.run_dir
-    report = run_dir / "phase2-hunt.md"
-    launch = run_dir / "hunt.launch"
-    sidecar = (run_dir / "hunt.dossier").read_bytes()
-
-    def record_with(marker: bytes, *extra: str, env: dict[str, str] | None = None):
-        launch.write_bytes(marker)
-        report.write_text(REPORT)
-        return g.record(*extra, env=env)
-
-    # Anything but the one printable selection line is unusable state (15), never a selection and
-    # never the weaker "no flag": a blank line, a NUL the shell would drop, K above N, and a marker
-    # over the reader's limit, whose diagnosis stays bounded.
-    for marker in (b"\n", b"shard=none\x00\n", b"shard=3/2\n", b"A" * (4 * 1024 * 1024)):
-        refused = record_with(marker)
-        assert refused.returncode == 15, (marker[:20], refused.stdout + refused.stderr)
-        assert len(refused.stderr.encode()) < 4096, len(refused.stderr.encode())
-        assert not Path(f"{report}.stamp").exists()
-    assert (run_dir / "hunt.dossier").read_bytes() == sidecar
-    # An empty marker outranks a changed binding: exit 13 is reserved for a usable launch.
-    assert record_with(b"shard=none\n", "--no-sweep").returncode == 13
-    assert record_with(b"", "--no-sweep").returncode == 15
-    # A failing encoder fails closed, though both encodings would otherwise be the empty string.
     stub = tmp_path / "stub-bin"
     stub.mkdir()
     (stub / "od").write_text("#!/bin/sh\nexit 1\n")
     (stub / "od").chmod(0o755)
-    broken = record_with(b"shard=none\n", env={**g.env, "PATH": f"{stub}:{g.env.get('PATH', '')}"})
-    assert broken.returncode == 15, broken.stdout + broken.stderr
-    # The reader's limit is the boundary: a 94-byte selection line plus its newline is a selection
-    # the launcher could have written, so it is a mismatch (13), not unusable state.
-    at_limit = record_with(b"shard=1/" + b"1" * 86 + b"\n")
-    assert at_limit.returncode == 13, at_limit.stdout + at_limit.stderr
-    # A missing report is reported as the missing report (15), never as the selection mismatch (13).
-    launch.write_bytes(b"shard=1/1\n")
-    report.unlink()
-    assert g.record().returncode == 15
-    assert not Path(f"{report}.stamp").exists()
+    cases = {
+        # Anything but the one printable selection line is unusable state (15), never a selection and
+        # never the weaker "no flag": a blank line, a NUL the shell would drop, K above N, and a
+        # marker over the reader's limit, whose diagnosis stays bounded.
+        "blank": (b"\n", (), 15),
+        "nul": (b"shard=none\x00\n", (), 15),
+        "k-above-n": (b"shard=3/2\n", (), 15),
+        "over-limit": (b"A" * (4 * 1024 * 1024), (), 15),
+        # An empty marker outranks a changed binding: exit 13 is reserved for a usable launch.
+        "changed-binding": (b"shard=none\n", ("--no-sweep",), 13),
+        "empty-and-changed-binding": (b"", ("--no-sweep",), 15),
+        # A failing encoder fails closed, though both encodings would otherwise be the empty string.
+        "encoder-fails": (b"shard=none\n", (), 15),
+        # The reader's limit is the boundary: a 94-byte selection line plus its newline is a selection
+        # the launcher could have written, so it is a mismatch (13), not unusable state.
+        "at-limit": (b"shard=1/" + b"1" * 86 + b"\n", (), 13),
+        # A missing report is reported as the missing report (15), never as the mismatch (13).
+        "missing-report": (b"shard=1/1\n", (), 15),
+    }
+
+    def code(label: str) -> int:
+        marker, extra, _ = cases[label]
+        g = fresh("dossier-plain")
+        run_dir = g.run_dir
+        report = run_dir / "phase2-hunt.md"
+        sidecar = (run_dir / "hunt.dossier").read_bytes()
+        (run_dir / "hunt.launch").write_bytes(marker)
+        if label != "missing-report":
+            report.write_text(REPORT)
+        env = {**g.env, "PATH": f"{stub}:{g.env.get('PATH', '')}"} if label == "encoder-fails" else None
+        refused = g.record(*extra, env=env)
+        assert len(refused.stderr.encode()) < 4096, (label, len(refused.stderr.encode()))
+        assert not Path(f"{report}.stamp").exists(), label
+        assert (run_dir / "hunt.dossier").read_bytes() == sidecar, label
+        return refused.returncode
+
+    assert dict(zip(cases, concurrently(code, cases))) == {label: case[2] for label, case in cases.items()}
 
 
 # --- a sharded run and the identical-tree reuse ------------------------------------------------
 
-def test_a_sharded_run_donates_its_sweep_but_never_its_hunt(fresh, tmp_path):
-    g = fresh("arbitrated")
-    donor = g.run_dir.name.split("-")[1]
-    # A new head with the identical tree: the sharded run's arbitration accepts over its shard set,
-    # so its ordinary sweep is reusable.
-    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "same tree"], cwd=g.repo,
-                   check=True, capture_output=True, env=g.env)
-    assert g.preflight().returncode == 0
-    launched = tmp_path / "launched"
-    marking = f"touch {launched}; " + SWEEP_AGENT
-    sweep = g.run("sweep", agent=marking)
-    assert sweep.returncode == 0, sweep.stdout + sweep.stderr
-    assert not launched.exists(), "the sweep was launched instead of reused from the sharded run"
-    assert len([line for line in sweep.stderr.splitlines() if line.startswith("reuse: hit ")]) == 1
+def test_a_sharded_run_donates_its_sweep_but_never_its_hunt(fresh, prepared):
+    """`donor-swept` is the sharded, arbitrated run under a new head with the identical tree, after
+    the new head's preflight and its request for a sweep."""
+    built = prepared("donor-swept")
+    donor, head = built.kept("donor"), built.kept("head")
+    assert donor != head
+    # The sharded run's arbitration accepts over its shard set, so its ordinary sweep is reusable.
+    assert not (built.out / "sweep-launched").exists(), "the sweep was launched instead of reused"
+    assert len([line for line in built.kept("next-sweep.stderr").splitlines()
+                if line.startswith("reuse: hit ")]) == 1
     # The sharded run is a valid delta base: an accepted ancestor of the new head.
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=g.repo, check=True,
-                          capture_output=True, text=True, env=g.env).stdout.strip()
+    g = fresh("donor-swept")
     delta = g.paths("--delta", "--story-base", donor)
     assert Path(delta["run"]).name == f"{donor}-{head}", delta
     # A shard set never produced one hunt artifact, so the run is neither a hunt donor nor a lapsed
     # one: the fresh hunt launches.
-    hunt = g.run("hunt", agent=marking.replace("sweep ok", "hunt ok"))
+    launched = g.out / "hunt-launched"
+    hunt = g.run("hunt", agent=f"touch {launched}; " + HUNT_AGENT)
     assert hunt.returncode == 0, hunt.stdout + hunt.stderr
     assert launched.exists(), "the fresh hunt was not launched"

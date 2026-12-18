@@ -217,7 +217,11 @@ with open(os.environ["QA_STUB_ISSUE"]) as handle:
 def test_the_script_file_reads_through_linear_on_path_and_a_failed_stdout_write_changes_nothing(tmp_path: Path) -> None:
     """The file itself, as the skill runs it: `linear` is found on PATH, the one stdout line and the
     exit code come from main(), a huge cap is not cut off by the int-digit limit, and a stdout that
-    cannot be written exits 1 with one stderr line and the count unchanged."""
+    cannot be written exits 1 with one stderr line and the count unchanged.
+
+    The stdout write fails twice: on record's line, which the huge cap makes longer than the stdout
+    buffer, and on rearm's short line, which stays in the buffer for the interpreter to flush again
+    at exit unless main() points stdout elsewhere."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     stub = bin_dir / "linear"
@@ -255,15 +259,16 @@ def test_the_script_file_reads_through_linear_on_path_and_a_failed_stdout_write_
     read_end, write_end = os.pipe()
     os.close(read_end)
     try:
-        broken = run("record", "--story", KEY, "--state-dir", str(state_dir), stdout=write_end)
+        for args in (["record"], ["rearm", "--additional-rounds", "3"]):
+            broken = run(*args, "--story", KEY, "--state-dir", str(state_dir), stdout=write_end)
+            assert broken.returncode == 1, (args, broken.stderr)
+            assert len(broken.stderr.splitlines()) == 1, (args, broken.stderr)
+            assert state_file.read_bytes() == before, args
     finally:
         os.close(write_end)
-    assert broken.returncode == 1
-    assert len(broken.stderr.splitlines()) == 1, broken.stderr
-    assert state_file.read_bytes() == before
     assert ok(run("record", "--story", KEY, "--state-dir", str(state_dir))) == f"round=1 cap={'9' * 5000} reached=no"
     calls = [json.loads(line) for line in log.read_text().splitlines()]
-    assert len(calls) == 3 and all(call[0] == "api" for call in calls), calls
+    assert len(calls) == 4 and all(call[0] == "api" for call in calls), calls
     assert SENTINEL not in log.read_text() + state_file.read_text()
 
 
@@ -536,7 +541,7 @@ def test_record_loads_the_count_only_once_it_holds_the_lock(h: Harness, monkeypa
 
     def flock(fd: int, operation: int) -> None:
         assert operation == fcntl.LOCK_EX, "the lock is exclusive and waits"
-        assert os.path.samefile(f"/proc/self/fd/{fd}", h.state_file.parent)
+        assert os.path.samestat(os.fstat(fd), os.stat(h.state_file.parent)), "the lock is on the count directory"
         waited.append(fd)
         h.state_file.write_bytes(advanced)
         fcntl.flock(fd, operation)

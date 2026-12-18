@@ -90,13 +90,14 @@ UNUSABLE_TEAMS = 'full_suite:\n  default: "off"\n  teams:\n    "OFF": "on"\n    
     'full_suite:\n  teams:\n    OFF: "on"\n',
     'full_suite:\n  teams:\n    "OFF": "maybe"\n',
     'full_suite:\n  default: "off"\n  other: "on"\n',
+    'full_suite:\n  teams:\n    skl: "on"\n',
     # An unquoted OFF team key reads as a boolean and a lower-case key never matches a teams key; resolving
     # the default instead would silently turn off a suite the team set on.
     "tracker:\n  team_key: OFF\n" + UNUSABLE_TEAMS,
     "tracker:\n  team_key: off\n" + UNUSABLE_TEAMS,
     'tracker:\n  team_key: "skl"\n' + UNUSABLE_TEAMS,
     "tracker: []\n" + UNUSABLE_TEAMS,
-], ids=["default-boolean", "team-key-boolean", "value-not-enum", "unknown-key",
+], ids=["default-boolean", "team-key-boolean", "value-not-enum", "unknown-key", "team-key-lower-case",
         "tracker-key-boolean-upper", "tracker-key-boolean-lower", "tracker-key-lower-case", "tracker-not-a-mapping"])
 def test_a_profile_outside_the_schema_fails_closed(tmp_path, capsys, profile):
     assert resolve(tmp_path, capsys, profile) == (16, "")
@@ -107,7 +108,7 @@ def test_a_malformed_command_line_exits_2(tmp_path, capsys, args):
     assert resolve(tmp_path, capsys, 'full_suite:\n  default: "on"\n', *args) == (2, "")
 
 
-def test_no_profile_anywhere_resolves_off_as_a_process(tmp_path):
+def test_as_a_process_no_profile_anywhere_resolves_off_and_a_missing_named_profile_exits_16(tmp_path):
     # A git that reports no work tree, whatever repository the temporary directory sits in.
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -117,6 +118,12 @@ def test_no_profile_anywhere_resolves_off_as_a_process(tmp_path):
     result = subprocess.run([sys.executable, str(RESOLVER)], capture_output=True, text=True, cwd=tmp_path,
                             env=env, timeout=60)
     assert (result.returncode, result.stdout) == (0, "off\n"), result.stderr
+    # A profile named by --profile that does not exist is never "no profile": the process exits 16
+    # with one stderr line and nothing on stdout.
+    missing = subprocess.run([sys.executable, str(RESOLVER), "--profile", str(tmp_path / "missing.yaml")],
+                             capture_output=True, text=True, cwd=tmp_path, env=env, timeout=60)
+    assert (missing.returncode, missing.stdout) == (16, ""), missing.stderr
+    assert missing.stderr.count("\n") == 1 and "missing.yaml" in missing.stderr, missing.stderr
 
 
 def test_the_pipeline_s_resolver_is_the_shared_source_under_one_header_line():

@@ -10,7 +10,6 @@ worker, read-only) and each test works on its own copy: the preflight's acceptan
 and content hashes only, so it stands at any path.
 """
 
-import fcntl
 import json
 import os
 import shlex
@@ -50,16 +49,13 @@ def build_template(staging: Path) -> None:
     repo.mkdir()
     env = clean_env({"TMPDIR": str(staging / "build-tmp")})
     (staging / "build-tmp").mkdir()
-    (repo / "tracked.txt").write_text("one\n")
-    for command in (
-        ["git", "init", "-q"],
-        ["git", "config", "user.email", "agent-skills@example.com"],
-        ["git", "config", "user.name", "agent-skills"],
-        ["git", "config", "commit.gpgsign", "false"],
-        ["git", "add", "tracked.txt"],
-        ["git", "commit", "-qm", "init"],
-    ):
-        subprocess.run(command, cwd=repo, check=True, capture_output=True, env=env)
+    subprocess.run(["sh", "-ec", """
+        git init -q
+        git config user.email agent-skills@example.com
+        git config user.name agent-skills
+        git config commit.gpgsign false
+        echo one > tracked.txt; git add tracked.txt; git commit -qm init
+        """], cwd=repo, check=True, capture_output=True, env=env)
     scratch = staging / "build-scratch"
     scratch.mkdir()
     marker = staging / "suite-cwd.txt"
@@ -80,20 +76,9 @@ def build_template(staging: Path) -> None:
 
 
 @pytest.fixture(scope="session")
-def template(tmp_path_factory) -> Path:
-    """The prepared repository, built by whichever xdist worker gets there first. Read-only."""
-    base = tmp_path_factory.getbasetemp()
-    shared = base.parent if os.environ.get("PYTEST_XDIST_WORKER") else base
-    final = shared / TEMPLATE_NAME
-    with open(shared / f"{TEMPLATE_NAME}.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not final.is_dir():
-            staging = shared / f"{TEMPLATE_NAME}.building"
-            shutil.rmtree(staging, ignore_errors=True)
-            staging.mkdir()
-            build_template(staging)
-            staging.rename(final)
-    return final
+def template(build_once) -> Path:
+    """The prepared repository, built once for the whole session. Read-only."""
+    return build_once(TEMPLATE_NAME, build_template)
 
 
 class Gate:

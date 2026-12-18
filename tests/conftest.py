@@ -35,3 +35,20 @@ def build_once(tmp_path_factory, worker_id):
         return target
 
     return get
+
+
+def pytest_collection_modifyitems(items):
+    """Interleave the modules, so each xdist worker starts on a different module's tests.
+
+    Workers receive consecutive runs of the collected order. In file order one worker gets all of a
+    slow module and the others must steal from it; round-robin across modules spreads the slow tests
+    from the start. The order is a pure function of the collected tests, so every worker agrees.
+    """
+    position: dict[str, int] = {}
+    keyed = []
+    for index, item in enumerate(items):
+        module = item.nodeid.split("::", 1)[0]
+        position[module] = position.get(module, -1) + 1
+        keyed.append((position[module], index, item))
+    keyed.sort(key=lambda entry: entry[:2])
+    items[:] = [item for _, _, item in keyed]

@@ -86,6 +86,23 @@ def test_missing_private_patterns_is_reported(tmp_path, monkeypatch, capsys):
     assert code == 2 and "INCOMPLETE" in out
 
 
+def test_a_scan_of_no_named_file_covers_what_git_lists_but_no_ignored_or_exempt_file(tmp_path, monkeypatch, capsys):
+    """CI's command names no FILE: tracked and untracked files are scanned, a git-ignored file,
+    an exempt file and a listed path that is no file are not, and a public hit alone exits 1."""
+    monkeypatch.setattr(leak_scan, "ROOT", tmp_path)
+    exempt = ("scripts/leak-patterns.txt", "LICENSE", "uv.lock")
+    for name in ("tracked.md", "untracked.md", "ignored.local", *exempt):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(PUBLIC[0][1] + "\n")
+    (tmp_path / ".gitignore").write_text("*.local\n")
+    (tmp_path / "linked-dir").symlink_to("scripts")  # git lists the link, which is no file to read
+    for args in (("init", "-q"), ("add", "tracked.md", *exempt)):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+    code, out = run_main(monkeypatch, capsys, {})
+    assert code == 1 and "INCOMPLETE" in out
+    assert {line.split(":", 1)[0] for line in out.splitlines() if ": matches " in line} == {"tracked.md", "untracked.md"}
+
+
 def test_non_utf8_files_are_still_scanned(tmp_path, monkeypatch):
     monkeypatch.setattr(leak_scan, "ROOT", tmp_path)
     addr = "ops" + "@" + "corp.test"

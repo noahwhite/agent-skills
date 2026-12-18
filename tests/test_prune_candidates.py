@@ -134,7 +134,7 @@ def build_history_repo(base: Path) -> Path:
     git(repo, "init", "-q", "-b", "main", "--template=")
     body = "def test_it():\n    assert True\n"
     for name in (
-        "test_old.py", "test_new.py", "test_backdated.py", "test_side.py", "test_cutoff.py",
+        "test_old.py", "test_new.py", "test_backdated.py", "test_side.py", "test_cutoff.py", "test_x.py",
         "test_[x].py", "test_é.py", "test_new\nline.py", "test_a\r.py", "test_\\xff.py",
         b"test_\xff.py", b"test_\xfe.py",
     ):
@@ -159,6 +159,7 @@ def build_history_repo(base: Path) -> Path:
 
     write(repo, "tests/test_new.py", f"PIN = {PIN!r}\n\ndef test_new():\n    assert PIN\n")
     write(repo, "tests/test_backdated.py", "def test_it():\n    assert 1\n")
+    write(repo, "tests/test_x.py", "def test_it():\n    assert 'x'\n")  # the path the pattern test_[x].py matches
     write(repo, "tests/test_source.py", body)
     rules = (repo / "shared/rules.md").read_text(encoding="utf-8")
     write(repo, "shared/rules.md", rules.replace("slips off its rollers", "slips off both rollers") + FRESH_RULE)
@@ -320,7 +321,9 @@ def test_the_untouched_tests_are_exactly_those_whose_path_last_changed_before_th
     """Listed: tests whose newest commit, by committer date, is before the cutoff, each path printed
     literally, unquoted and on one row, with control characters, non-UTF-8 bytes and backslashes escaped.
 
-    Not listed: a test changed since (test_new), one whose later commit has a backdated clock
+    test_[x].py is listed although test_x.py, which it matches as a pattern, changed since.
+
+    Not listed: a test changed since (test_new, test_x), one whose later commit has a backdated clock
     (test_backdated), one changed only on a merged side branch (test_side), one changed at exactly
     the cutoff (test_cutoff), a file that is no test (helper.py) and a submodule entry. The renamed
     test is measured by its path, not its rename history, so the backdated rename is its last change."""
@@ -453,12 +456,12 @@ class Rules:
         self.blamed.append((path, first, last))
         return int(datetime.fromisoformat(OLD).timestamp())
 
-    def rows(self, appended: str = "", rules_md: str = RULES_MD, **tests: str) -> list[str]:
+    def rows(self, appended: str = "", rules_md: str = RULES_MD, skills: tuple[str, ...] = (), **tests: str) -> list[str]:
         self.files = {"shared/rules.md": rules_md + appended, "tests/test_new.py": PIN_TEST}
         self.files.update({f"tests/test_{name}.py": text for name, text in tests.items()})
         self.blamed = []
         cutoff = int(PC.parse_since(SINCE).timestamp())
-        return PC.rule_candidates("HEAD", list(self.files), [], cutoff)
+        return PC.rule_candidates("HEAD", list(self.files), list(skills), cutoff)
 
 
 @pytest.fixture
@@ -470,6 +473,11 @@ def test_a_rule_is_blamed_over_its_continuation_lines(rules: Rules) -> None:
     [row] = rules.rows()
     assert row.startswith("- shared/rules.md:3 |")
     assert rules.blamed == [("shared/rules.md", 3, 4)]
+
+
+def test_a_rule_a_skill_md_quotes_is_cited(rules: Rules) -> None:
+    quote = "Never frobnicate the widget before the sprocket assembly is calibrated."
+    assert rules.rows(skills=(f"The rule: {quote.upper()}\n",)) == []
 
 
 def test_a_list_item_in_a_code_fence_is_not_a_rule(rules: Rules) -> None:

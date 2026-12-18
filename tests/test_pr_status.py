@@ -164,7 +164,10 @@ def test_reviews_come_from_the_reviews_api_and_issue_comments_keep_their_own_sec
         "body": REVIEWS[0]["body"],
     }
     assert [r["author"] for r in reviews] == ["record-author", "other"]
-    assert [r["body"] for r in rows(done, COMMENTS_HEADER)] == ["CI note, not a review"]
+    comment = COMMENTS["comments"][0]
+    assert rows(done, COMMENTS_HEADER) == [
+        {"author": "record-author", "body": comment["body"], "createdAt": comment["createdAt"], "url": comment["url"]}
+    ]
     # The log holds one entry per gh call, and a --jq filter spreads over further lines.
     calls = [ln.split(" --jq ")[0] for ln in log if ln.startswith(("api ", "pr view "))]
     assert [ln for ln in calls if ln.startswith("api ")] == [REVIEWS_CALL.format(host="github.com")]

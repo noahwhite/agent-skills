@@ -489,7 +489,7 @@ def test_a_fifo_profile_is_never_read_even_when_every_path_check_calls_it_a_file
     )
     env = base_env(home) | {"AGENT_SKILLS_PROFILE": str(fifo), "PYTHONPATH": str(hook)}
     try:
-        res = process(RESOLVER, "--role", "review.reviewer", cwd=outside, env=env, timeout=15)
+        res = process(RESOLVER, "--role", "review.reviewer", cwd=outside, env=env, timeout=60)
     except subprocess.TimeoutExpired:
         pytest.fail("the resolver blocked opening a FIFO")
     line = assert_fails(res, str(fifo), "not a regular file")

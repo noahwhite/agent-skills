@@ -217,17 +217,10 @@ GIT_IDENTITY = {
 
 def make_repo(path: Path) -> Path:
     path.mkdir(parents=True)
-    env = {**os.environ, **GIT_IDENTITY}
-    (path / "f.txt").write_text("one\n")
-    for command in (
-        ["git", "init", "-q", "-b", "main"],
-        ["git", "add", "f.txt"],
-        ["git", "commit", "-qm", "base"],
-        ["git", "branch", "base"],
-    ):
-        subprocess.run(command, cwd=path, check=True, capture_output=True, env=env)
-    (path / "f.txt").write_text("two\n")
-    subprocess.run(["git", "commit", "-qam", "head"], cwd=path, check=True, capture_output=True, env=env)
+    subprocess.run(
+        ["sh", "-ec", "echo one > f.txt; git init -q -b main; git add f.txt; git commit -qm base; "
+                      "git branch base; echo two > f.txt; git commit -qam head"],
+        cwd=path, check=True, capture_output=True, env={**os.environ, **GIT_IDENTITY})
     return path
 
 
@@ -244,47 +237,59 @@ def pipeline(repo: Path, *args: str, env: dict[str, str]) -> subprocess.Complete
     )
 
 
-def test_the_pipeline_fills_agent_and_probe_templates_under_any_path(tmp_path):
-    """One repository whose path and session scratch directory both carry NASTY, preflight passed
-    once, then three sweep runs: a template with every placeholder unquoted that writes its own
-    output file, a template whose stdout is the report together with a probe template holding a
-    quoted {model}, and a ;-list template whose cd into the checkout fails."""
-    repo = make_repo(tmp_path / NASTY / "repo")
-    scratch = tmp_path / NASTY / "scratch"
-    scratch.mkdir()
-    env = env_for(tmp_path)
-    pre = pipeline(repo, "preflight", "--full-suite", "off", "--scratch", str(scratch), env=env)
-    assert pre.returncode == 0, pre.stderr
-    artifact = repo / ".git" / "adversarial-pipeline" / "runs"
+@pytest.fixture
+def nasty_gate(build_once, tmp_path):
+    """This test's own copy of a repository whose path and session scratch directory both carry
+    NASTY, with the preflight passed. The preflighted original is built once per test run."""
+    def build(home: Path) -> None:
+        repo = make_repo(home / NASTY / "repo")
+        (home / NASTY / "scratch").mkdir()
+        pre = pipeline(repo, "preflight", "--full-suite", "off", "--scratch", str(home / NASTY / "scratch"),
+                       env=env_for(home))
+        assert pre.returncode == 0, pre.stderr
+        assert not (home / "pwned").exists(), "a path was executed as shell code"
 
-    def report_names_the_real_paths() -> str:
-        [report] = artifact.glob("*/phase1-sweep.md")
-        text = report.read_text()
-        # The agent saw the real dossier path and the real checkout path, byte for byte.
-        head = f"REVIEW-RAN: yes\nprompt={scratch}/"
-        assert text.startswith(head), text
-        run_dir, sep, checkout = text[len(head):].partition("/sweep-dossier.md\ncheckout=")
-        assert sep and run_dir.startswith("run.") and "/" not in run_dir, text
-        assert checkout.startswith(f"{scratch}/{run_dir}/") and checkout.endswith("\n"), text
-        assert not (tmp_path / "pwned").exists(), "a path was executed as shell code"
-        return text
+    shutil.copytree(build_once("command-placeholders-gate", build) / NASTY, tmp_path / NASTY, symlinks=True)
+    return SimpleNamespace(repo=tmp_path / NASTY / "repo", scratch=tmp_path / NASTY / "scratch",
+                           env=env_for(tmp_path), pwned=tmp_path / "pwned")
 
-    run = pipeline(repo, "run", "sweep", "--scratch", str(scratch), "--timeout", "120",
-                   "--agent-cmd", UNQUOTED, env=env)
+
+def sweep(gate: SimpleNamespace, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    return pipeline(gate.repo, "run", "sweep", "--scratch", str(gate.scratch), "--timeout", "120", *args,
+                    env=env or gate.env)
+
+
+def assert_the_report_names_the_real_paths(gate: SimpleNamespace) -> None:
+    """The agent saw the real dossier path and the real checkout path, byte for byte."""
+    [report] = (gate.repo / ".git" / "adversarial-pipeline" / "runs").glob("*/phase1-sweep.md")
+    text = report.read_text()
+    head = f"REVIEW-RAN: yes\nprompt={gate.scratch}/"
+    assert text.startswith(head), text
+    run_dir, sep, checkout = text[len(head):].partition("/sweep-dossier.md\ncheckout=")
+    assert sep and run_dir.startswith("run.") and "/" not in run_dir, text
+    assert checkout.startswith(f"{gate.scratch}/{run_dir}/") and checkout.endswith("\n"), text
+    assert not gate.pwned.exists(), "a path was executed as shell code"
+
+
+def test_the_pipeline_fills_an_unquoted_template_that_writes_its_own_output_under_any_path(nasty_gate):
+    run = sweep(nasty_gate, "--agent-cmd", UNQUOTED)
     assert run.returncode == 0, run.stderr
-    first = report_names_the_real_paths()
+    assert_the_report_names_the_real_paths(nasty_gate)
 
+
+def test_the_pipeline_fills_a_stdout_template_and_a_probe_template_under_any_path(nasty_gate, tmp_path):
     seen = tmp_path / "probe-saw"
     model = "vendor/m o$d`e\"l;x"
-    run = pipeline(repo, "run", "sweep", "--scratch", str(scratch), "--timeout", "120",
-                   "--model", model, "--probe-cmd", f'printf %s "{{model}}" > "{seen}"',
-                   "--agent-cmd", STDOUT, env=env)
+    run = sweep(nasty_gate, "--model", model, "--probe-cmd", f'printf %s "{{model}}" > "{seen}"',
+                "--agent-cmd", STDOUT)
     assert run.returncode == 0, run.stderr
     assert seen.read_text() == model
-    assert report_names_the_real_paths() != first, "the second run wrote no report of its own"
+    assert_the_report_names_the_real_paths(nasty_gate)
 
-    # The cd stands alone: a template that is a ;-list must not run its tail outside the checkout.
-    # A bash shim on PATH makes the agent command's cd into the checkout fail, and records that it did.
+
+def test_a_template_never_runs_on_after_its_cd_into_the_checkout_fails(nasty_gate, tmp_path):
+    """The cd stands alone: a template that is a ;-list must not run its tail outside the checkout.
+    A bash shim on PATH makes the agent command's cd into the checkout fail, and records that it did."""
     marker = tmp_path / "ran-outside"
     hit = tmp_path / "shim-hit"
     real_bash = shutil.which("bash")
@@ -298,9 +303,8 @@ def test_the_pipeline_fills_agent_and_probe_templates_under_any_path(tmp_path):
         f'exec {real_bash} "$@"\n'
     )
     (shim / "bash").chmod(0o755)
-    run = pipeline(repo, "run", "sweep", "--scratch", str(scratch), "--timeout", "60",
-                   "--agent-cmd", f"set -o pipefail; touch {shlex.quote(str(marker))}",
-                   env={**env, "PATH": f"{shim}:{env['PATH']}"})
+    run = sweep(nasty_gate, "--agent-cmd", f"set -o pipefail; touch {shlex.quote(str(marker))}",
+                env={**nasty_gate.env, "PATH": f"{shim}:{nasty_gate.env['PATH']}"})
     assert hit.exists(), "the shim never saw the agent command, so the cd failure was not exercised"
     assert run.returncode == 15, run.stderr
     assert not marker.exists(), "the template ran on after its cd into the checkout failed"

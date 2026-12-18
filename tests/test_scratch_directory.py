@@ -116,3 +116,4 @@ def test_the_schema_keeps_the_scratch_base_optional():
     workspace.validate({})
     workspace.validate({"scratch_dir": "/var/tmp/agents"})
     assert not workspace.is_valid({"scratch_dir": 1})
+    assert not workspace.is_valid({"scratch_dir": "/var/tmp/agents", "unknown_key": 1})

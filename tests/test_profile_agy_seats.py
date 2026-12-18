@@ -164,9 +164,10 @@ def test_agy_seat_fails_without_a_report_unless_the_result_succeeded(tmp_path):
     for mode in FAILURE_MODES:
         assert_fails_without_a_report("reviewer", mode, tmp_path / mode)
     # The hunter shares the reviewer's filter and report handling text, so one failing launch covers what
-    # differs: its launch inside the checkout, whose exit status and stderr must still reach them.
+    # differs: its launch inside the checkout, whose exit status and stderr must still reach them. The
+    # mode is the one only that exit status fails: the output alone would pass the filter.
     assert report_filter("hunter") == report_filter("reviewer")
-    assert_fails_without_a_report("hunter", "error-exit-1", tmp_path / "hunter")
+    assert_fails_without_a_report("hunter", "success-non-zero-exit", tmp_path / "hunter")
 
 
 @pytest.mark.parametrize("seat", sorted(AGY_SEATS))

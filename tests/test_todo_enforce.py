@@ -51,10 +51,10 @@ ENFORCER = load_enforcer(SOURCE.read_text())
 
 
 class ClosedStdout:
-    """A stdout whose every write fails, as a closed pipe does."""
+    """A stdout on a closed pipe: a short write is buffered, the failure shows at the flush."""
 
     def write(self, text):
-        raise BrokenPipeError("closed")
+        return len(text)
 
     def flush(self):
         raise BrokenPipeError("closed")
@@ -1172,6 +1172,15 @@ def test_a_lock_not_acquired_within_two_seconds_allows_with_a_stderr_line(rig, m
         clock.slept += seconds
 
     monkeypatch.setattr(ENFORCER, "time", SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
+    real = ENFORCER.fcntl
+
+    def flock(fh, operation):
+        # A blocking request would wait on the held lock for ever, and hang this run.
+        assert operation & real.LOCK_NB, "the count's lock is requested without LOCK_NB"
+        return real.flock(fh, operation)
+
+    monkeypatch.setattr(ENFORCER, "fcntl", SimpleNamespace(
+        flock=flock, LOCK_EX=real.LOCK_EX, LOCK_NB=real.LOCK_NB, LOCK_UN=real.LOCK_UN))
     with open(str(cadence_file(rig)) + ".lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         res = read_call(rig)

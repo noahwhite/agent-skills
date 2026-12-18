@@ -444,20 +444,25 @@ def test_an_addition_github_rejects_fails(tmp_path, change):
 
 # GitHub rejects a whole workflow file whose `needs` names a missing job or forms a cycle,
 # so an added job like this stops every base job in that file from running.
+# Each job is otherwise one GitHub accepts, so the only violation is its `needs`.
+def needing(needs):
+    return {"runs-on": "ubuntu-24.04", "needs": needs, "steps": [{"run": "true"}]}
+
+
 BROKEN_NEEDS = {
-    "missing job": {"lint": {"needs": "nonexistent", "steps": [{"run": "true"}]}},
-    "cycle": {"a": {"needs": ["b"], "steps": [{"run": "true"}]},
-              "b": {"needs": "a", "steps": [{"run": "true"}]}},
-    "self": {"a": {"needs": "a", "steps": [{"run": "true"}]}},
-    "not a job id": {"a": {"needs": [{"job": "checks"}], "steps": [{"run": "true"}]}},
+    "missing job": ({"lint": needing("nonexistent")}, "needs a job that does not exist"),
+    "cycle": ({"a": needing(["b"]), "b": needing("a")}, "cycle"),
+    "self": ({"a": needing("a")}, "cycle"),
+    "not a job id": ({"a": needing([{"job": "checks"}])}, "other than job ids"),
 }
 
 
-@pytest.mark.parametrize("jobs", BROKEN_NEEDS.values(), ids=BROKEN_NEEDS)
-def test_an_added_job_with_needs_github_rejects_fails(tmp_path, jobs):
+@pytest.mark.parametrize("jobs, problem", BROKEN_NEEDS.values(), ids=BROKEN_NEEDS)
+def test_an_added_job_with_needs_github_rejects_fails(tmp_path, jobs, problem):
     result = judge(tmp_path, head_with(lambda ci: ci["jobs"].update(copy.deepcopy(jobs))))
     assert result.returncode != 0, result.stdout
-    assert "needs" in result.stdout
+    assert result.stdout.splitlines()[-1] == "gate-base: FAIL, 1 violation(s)", result.stdout
+    assert problem in result.stdout
 
 
 def test_a_workflow_added_passes(tmp_path):
@@ -660,6 +665,21 @@ def test_a_symlinked_head_workflow_directory_fails(tmp_path):
     result = run_dirs(base / ".github/workflows", tmp_path / "head/.github/workflows")
     assert result.returncode != 0, result.stdout
     assert "symlink" in result.stdout
+
+
+def test_a_symlinked_head_github_directory_fails(tmp_path):
+    base = write_tree(tmp_path / "base", {"ci.yml": CI, "gate-base.yml": GATE})
+    (tmp_path / "head").mkdir()
+    (tmp_path / "head/.github").symlink_to(base / ".github")
+    result = run_dirs(base / ".github/workflows", tmp_path / "head/.github/workflows")
+    assert result.returncode != 0, result.stdout
+    assert "symlink" in result.stdout
+
+
+def test_a_base_that_is_no_directory_is_a_usage_error(tmp_path):
+    head = write_tree(tmp_path / "head", {"ci.yml": CI, "gate-base.yml": GATE})
+    result = run_dirs(tmp_path / "missing", head / ".github/workflows")
+    assert result.returncode == 2, result.stdout + result.stderr
 
 
 def test_a_missing_base_script_is_a_usage_error(tmp_path):

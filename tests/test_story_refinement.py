@@ -167,6 +167,34 @@ def test_skill_and_profile_name_no_consumer_issue_key_name_or_label() -> None:
     assert not offenders, "\n".join(offenders)
 
 
+# The whole ordered rule list of each agent file: the last matching rule wins, so one added or moved allow (a
+# secret file re-allowed after its deny, an MCP tool, a wider external directory) changes what the seat may do.
+OPENCODE_AGENT_RULES = {
+    "refinement-voter": [("*", "*", "deny")],
+    "refinement-product-owner": [
+        ("*", "*", "deny"),
+        ("shell", "*", "allow"),
+        ("read", "*", "allow"),
+        ("read", "*.env", "deny"),
+        ("read", "*.env.*", "deny"),
+        ("read", "*.env.example", "allow"),
+        ("edit", "*", "allow"),
+        ("glob", "*", "allow"),
+        ("grep", "*", "allow"),
+        ("skill", "*", "allow"),
+        ("external_directory", "/tmp/agent-skills/*", "allow"),
+        ("external_directory", "~/.agents/skills/*", "allow"),
+        ("external_directory", "~/.claude/skills/*", "allow"),
+        ("external_directory", "~/.config/opencode/skills/*", "allow"),
+        ("external_directory", "~/src/agent-skills/skills/*", "allow"),
+        ("edit", "~/.agents/skills/*", "deny"),
+        ("edit", "~/.claude/skills/*", "deny"),
+        ("edit", "~/.config/opencode/skills/*", "deny"),
+        ("edit", "~/src/agent-skills/skills/*", "deny"),
+    ],
+}
+
+
 def test_repository_opencode_seats_run_an_agent_that_denies_first() -> None:
     refinement = yaml.safe_load((ROOT / ".agent-skills" / "profile.yaml").read_text())["refinement"]
     seats = [(refinement["product_owner"], "refinement-product-owner")]
@@ -174,19 +202,7 @@ def test_repository_opencode_seats_run_an_agent_that_denies_first() -> None:
     assert len(seats) == 4
     for role, agent in seats:
         assert f"opencode run --agent {agent} " in role["command"], role["name"]
-    rules = {}
-    for agent in ("refinement-voter", "refinement-product-owner"):
+    for agent, rules in OPENCODE_AGENT_RULES.items():
         head = yaml.safe_load((ROOT / ".opencode" / "agents" / f"{agent}.md").read_text().split("---")[1])
         assert head["mode"] == "all", agent
-        rules[agent] = [(r["action"], r["resource"], r["effect"]) for r in head["permissions"]]
-        assert rules[agent][0] == ("*", "*", "deny"), f"{agent} must deny everything first"
-    assert rules["refinement-voter"] == [("*", "*", "deny")], "a voter is granted nothing"
-    owner = rules["refinement-product-owner"]
-    for secret in ("*.env", "*.env.*"):
-        assert owner.index(("read", secret, "deny")) > owner.index(("read", "*", "allow")), secret
-    allowed_dirs = {resource for action, resource, effect in owner
-                    if action == "external_directory" and effect == "allow"}
-    skill_dirs = {resource for resource in allowed_dirs if resource.endswith("/skills/*")}
-    assert skill_dirs, "the product owner reads no installed skill directory"
-    last_edit = {resource: effect for action, resource, effect in owner if action == "edit"}
-    assert {last_edit.get(resource) for resource in skill_dirs} == {"deny"}, "an installed skill directory is editable"
+        assert [(r["action"], r["resource"], r["effect"]) for r in head["permissions"]] == rules, agent

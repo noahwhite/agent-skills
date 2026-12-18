@@ -8,14 +8,11 @@ fixture. tests/fixtures/dossier_size/capture_baseline.py regenerates that baseli
 of that commit; this test never runs it and reads only the committed baseline.
 """
 
-import fcntl
 import hashlib
 import importlib.util
 import math
-import os
 import pickle
 import re
-import shutil
 from pathlib import Path
 
 import pytest
@@ -39,24 +36,25 @@ PINNED_DIFF_BYTES = 114450
 PINNED_COMMITS = ("78d1d146b8fd4ba772eba3dffc7cd76152d12a80", "245b05aadf8fcd5dac4d421303765e7543bc6415")
 
 
+def build_current(home: Path) -> None:
+    run = fixture.arbitrate_dossier(SCRIPT, home)
+    repo, env = run["repo"], run["env"]
+    run["normalized"] = normalize_like(run, run["dossier"])
+    # What the tests read of the fixture repository and of the accepted predecessors, read once.
+    run["commit_count"] = fixture.git(repo, env, "rev-list", "--count", "HEAD")
+    run["autocrlf"] = fixture.git(repo, env, "config", "core.autocrlf")
+    run["diff_names"], run["diff"] = fixture.fixture_diff(repo, env)
+    paths = fixture.artifact_paths(SCRIPT, env, repo)
+    run["accepted"] = {phase: paths[phase].read_bytes() for phase in ("sweep", "hunt")}
+    (home / "record.pickle").write_bytes(pickle.dumps(run))
+
+
 @pytest.fixture(scope="session")
-def current(tmp_path_factory):
-    """The arbitrate dossier the script at this head writes on the fixture, with its normalization.
-    Built once for the whole session: under pytest-xdist the workers share it through the session's
-    temporary root, and a file lock lets one of them build it. Read-only."""
-    base = tmp_path_factory.getbasetemp()
-    shared = base.parent if os.environ.get("PYTEST_XDIST_WORKER") else base
-    home, record = shared / "dossier-size", shared / "dossier-size.pickle"
-    with open(shared / "dossier-size.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not record.exists():
-            shutil.rmtree(home, ignore_errors=True)   # a build another worker could not finish
-            home.mkdir()
-            run = fixture.arbitrate_dossier(SCRIPT, home)
-            run["normalized"] = normalize_like(run, run["dossier"])
-            record.with_suffix(".partial").write_bytes(pickle.dumps(run))
-            record.with_suffix(".partial").rename(record)
-        return pickle.loads(record.read_bytes())
+def current(build_once):
+    """The arbitrate dossier the script at this head writes on the fixture, with its normalization
+    and what the tests read of the fixture repository. Built once for the whole session and all
+    xdist workers. Read-only."""
+    return pickle.loads((build_once("dossier-size-fixture", build_current) / "record.pickle").read_bytes())
 
 
 def normalize_like(run, text: bytes) -> bytes:
@@ -118,13 +116,12 @@ def test_the_fixture_environment_is_fixed():
 
 
 def test_the_fixture_repository_has_two_commits_and_the_pinned_diff(current):
-    repo, env = current["repo"], current["env"]
     base, head = current["commits"]
     assert base != head
     assert (base, head) == PINNED_COMMITS
-    assert fixture.git(repo, env, "rev-list", "--count", "HEAD") == "2"
-    assert fixture.git(repo, env, "config", "core.autocrlf") == "false"
-    names, diff = fixture.fixture_diff(repo, env)
+    assert current["commit_count"] == "2"
+    assert current["autocrlf"] == "false"
+    names, diff = current["diff_names"], current["diff"]
     assert names == [fixture.part_path(n) for n in range(1, fixture.PART_COUNT + 1)]
     assert len(names) == PINNED_DIFF_FILES
     assert len(diff) == PINNED_DIFF_BYTES
@@ -136,9 +133,8 @@ def test_the_fixture_repository_has_two_commits_and_the_pinned_diff(current):
 def test_the_predecessors_hold_the_committed_reports(current):
     """The arbitrate dossier exists only because `record sweep` and `record hunt` accepted the
     committed reports; the artifacts they accepted are those reports, unchanged."""
-    paths = fixture.artifact_paths(SCRIPT, current["env"], current["repo"])
-    assert paths["sweep"].read_bytes() == fixture.PHASE1_REPORT.read_bytes()
-    assert paths["hunt"].read_bytes() == fixture.PHASE2_REPORT.read_bytes()
+    assert current["accepted"]["sweep"] == fixture.PHASE1_REPORT.read_bytes()
+    assert current["accepted"]["hunt"] == fixture.PHASE2_REPORT.read_bytes()
 
 
 # --- Normalization ----------------------------------------------------------------------------
@@ -162,7 +158,7 @@ def test_no_temporary_path_or_fixture_commit_survives_normalization(current):
 
 
 def test_normalization_leaves_spec_report_and_diff_content_unchanged(current):
-    _, diff = fixture.fixture_diff(current["repo"], current["env"])
+    diff = current["diff"]
     for content in (fixture.SPEC.read_bytes(), fixture.PHASE1_REPORT.read_bytes(),
                     fixture.PHASE2_REPORT.read_bytes(), diff):
         assert normalize_like(current, content) == content
@@ -195,7 +191,7 @@ def test_the_arbitrate_dossier_is_at_most_40_percent_of_the_baseline(current):
 
 
 def test_the_dossier_carries_no_line_that_exists_only_inside_a_changed_hunk(current):
-    _, diff = fixture.fixture_diff(current["repo"], current["env"])
+    diff = current["diff"]
     added = b"\n".join(line for line in diff.splitlines() if line.startswith(b"+"))
     baseline = fixture.BASELINE.read_bytes()
     inputs = b"".join(p.read_bytes() for p in (fixture.SPEC, *fixture.REPORTS))

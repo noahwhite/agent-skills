@@ -10,12 +10,14 @@ written as `not-supplied`. It then publishes an immutable copy of the report, be
 hard link, and prints the retained absolute path on stderr. A re-run's discard and `cleanup` never
 remove a retained copy, and every worktree of the clone resolves the same directory.
 
-One repository with an accepted preflight, sweep and hunt is built once per test session (shared by
-every xdist worker, read-only) and each test works on its own copy: the run state names commits and
-content hashes only, so it is accepted at any path. Each test then runs only the arbitrate steps.
+Three states of one repository are built once per test session (shared by every xdist worker,
+read-only) and each test works on its own copy: `ready` (preflight, sweep and hunt accepted),
+`dossiered` (`ready` plus the arbitrate dossier, so a test goes straight to `record`) and `arbitrated`
+(`ready` plus one accepted `run arbitrate`, whose outcome is kept for the tests to read). The run state
+names commits and content hashes only, so it is accepted at any path; the one exception is the
+dossier's tripwire baseline, which `Gate.copy_of` moves to the copy's path.
 """
 
-import fcntl
 import hashlib
 import json
 import os
@@ -36,8 +38,9 @@ MODEL_ID = "openrouter/mistralai/mistral large & 'x'"
 REPORT_BODY = "arbitrate report\n"
 PLAIN_REPORT = f"REVIEW-RAN: yes\n{REPORT_BODY}".encode()
 FIXED_TS = "20260101T000000Z"
+SQUATTER = "an earlier round\n"
 RETAINED_RE = re.compile(r"^round-(\d{8}T\d{6}Z)-([0-9a-f]{40})-([0-9a-f]{12})-([1-9][0-9]*)\.md$")
-TEMPLATE_NAME = "pipeline-arbiter-identity-template"
+TEMPLATE_NAME = "pipeline-arbiter-identity"
 
 GIT_ISOLATION = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 GIT_LOCATORS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
@@ -88,25 +91,50 @@ def sha256(data: bytes) -> str:
 
 
 class Gate:
-    """One test's own copy of the prepared repository, with its scratch and temporary directories."""
+    """A prepared repository under `home`, with the scratch and temporary directories beside it."""
 
-    def __init__(self, home: Path, template: Path):
-        facts = json.loads((template / "facts.json").read_text())
-        home.mkdir(parents=True)
+    def __init__(self, home: Path, facts: dict):
         self.home = home
+        self.facts = facts
         self.repo = home / "repo"
-        shutil.copytree(template / "repo", self.repo, symlinks=True)
         self.spec = home / "spec.md"
-        shutil.copy2(template / "spec.md", self.spec)
         self.scratch = home / "session-scratch"
-        self.scratch.mkdir()
-        (home / "runtime-tmp").mkdir()
         self.env = {**isolated_env(), "TMPDIR": str(home / "runtime-tmp")}
         self.head = facts["head"]
         self.rounds = self.repo / facts["rounds"]
         self.artifacts = {phase: self.repo / rel for phase, rel in facts["artifacts"].items()}
         self.arbitration = self.artifacts["arbitrate"]
         self.stamp = Path(f"{self.arbitration}.stamp")
+
+    @classmethod
+    def view(cls, template: Path) -> "Gate":
+        """A built template itself, to read: nothing may run in it."""
+        return cls(template, json.loads((template / "facts.json").read_text()))
+
+    @classmethod
+    def copy_of(cls, home: Path, template: Path) -> "Gate":
+        """One test's (or one deeper template's) own copy of a built template."""
+        source = cls.view(template)
+        home.mkdir(parents=True, exist_ok=True)
+        gate = cls(home, source.facts)
+        shutil.copytree(source.repo, gate.repo, symlinks=True)
+        shutil.copy2(source.spec, gate.spec)
+        gate.scratch.mkdir()
+        (home / "runtime-tmp").mkdir()
+        if source.facts.get("dossiered"):
+            # The dossier's tripwire baseline records each hooks directory by the sha256 of its path,
+            # the one path-bound value in the run state: name the copy's hooks directory instead. A
+            # baseline this does not fit fails every record with exit 18.
+            baseline = gate.arbitration.parent / "arbitrate.primary"
+            there, here = (sha256(str(g.rounds.parent.parent / "hooks").encode()) for g in (source, gate))
+            recorded = baseline.read_text()
+            assert there in recorded, "the dossier baseline no longer records the hooks directory by path hash"
+            baseline.write_text(recorded.replace(there, here))
+        return gate
+
+    def save(self, **more) -> None:
+        """Make this gate a template: record the facts its copies share."""
+        (self.home / "facts.json").write_text(json.dumps({**self.facts, **more}))
 
     def common(self) -> list[str]:
         return ["--repo", str(self.repo), "--base", BASE_REF, "--spec", str(self.spec)]
@@ -166,21 +194,20 @@ class Gate:
         return self.home / f"signalled-{name}-{command}"
 
 
-def build_template(staging: Path) -> None:
+def build_ready(staging: Path) -> None:
     """A repository whose preflight, sweep and hunt are accepted, plus the facts every copy shares."""
     repo = staging / "repo"
     repo.mkdir()
-    git(repo, "init", "-q")
-    git(repo, "config", "user.email", "agent-skills@example.com")
-    git(repo, "config", "user.name", "agent-skills")
-    git(repo, "config", "commit.gpgsign", "false")
-    git(repo, "config", "tag.gpgsign", "false")
-    for content, message in (("x = 1\n", "base"), ("x = 2\n", "head")):
-        (repo / "app.py").write_text(content)
-        git(repo, "add", "-A")
-        git(repo, "commit", "-qm", message)
-        if message == "base":
-            git(repo, "tag", BASE_REF)
+    head, common_dir = subprocess.run(["sh", "-ec", f"""
+        git init -q
+        git config user.email agent-skills@example.com
+        git config user.name agent-skills
+        git config commit.gpgsign false
+        git config tag.gpgsign false
+        echo 'x = 1' > app.py; git add -A; git commit -qm base; git tag {BASE_REF}
+        echo 'x = 2' > app.py; git commit -qam head
+        git rev-parse HEAD; git rev-parse --path-format=absolute --git-common-dir
+        """], cwd=repo, check=True, capture_output=True, text=True, env=isolated_env()).stdout.split()
     spec = staging / "spec.md"
     spec.write_text("Story SKL-178: arbiter identity header and retained arbitration reports.\n")
     scratch = staging / "build-scratch"
@@ -197,79 +224,115 @@ def build_template(staging: Path) -> None:
     listed = run_script("paths", "--repo", str(repo), "--base", BASE_REF, env=env)
     assert listed.returncode == 0, listed.stdout + listed.stderr
     paths = {name: path for name, _, path in (line.partition(" ") for line in listed.stdout.splitlines())}
-    common_dir = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
     (staging / "facts.json").write_text(json.dumps({
-        "head": git(repo, "rev-parse", "HEAD"),
-        "rounds": str((common_dir / "adversarial-pipeline" / "arbitration-rounds").relative_to(repo)),
+        "head": head,
+        "rounds": str((Path(common_dir) / "adversarial-pipeline" / "arbitration-rounds").relative_to(repo)),
         "artifacts": {phase: str(Path(paths[phase]).relative_to(repo))
                       for phase in ("sweep", "hunt", "arbitrate")},
     }))
 
 
+def build_dossiered(staging: Path, ready: Path) -> None:
+    """`ready` plus the arbitrate dossier: the phase is bound and waits for a report to record."""
+    gate = Gate.copy_of(staging, ready)
+    checkout = gate.dossier()
+    # Recording never reads the checkout; removing it leaves no worktree registered in the copies.
+    removed = run_script("cleanup", str(checkout), "--repo", str(gate.repo), env=gate.env)
+    assert removed.returncode == 0, removed.stdout + removed.stderr
+    gate.save(dossiered=True)
+
+
+def first_round(gate: Gate) -> tuple[str, str]:
+    """The report the first accepted round carries and the stem of its retained name."""
+    report = expected_report(AGENT_NAME, MODEL_ID, gate.head)
+    return report, f"round-{FIXED_TS}-{gate.head}-{sha256(report.encode())[:12]}"
+
+
+def build_arbitrated(staging: Path, ready: Path) -> None:
+    """`ready` plus one accepted `run arbitrate` beside an earlier round of the same name."""
+    gate = Gate.copy_of(staging, ready)
+    _, stem = first_round(gate)
+    gate.rounds.mkdir(parents=True)
+    (gate.rounds / f"{stem}-1.md").write_text(SQUATTER)
+    env = {**gate.fixed_clock(), "ADVERSARIAL_AGENT": "From Env"}   # --agent wins over the environment
+    first = gate.run("arbitrate", "--agent", AGENT_NAME, "--model", MODEL_ID, env=env)
+    gate.save(first={"returncode": first.returncode, "stdout": first.stdout, "stderr": first.stderr})
+
+
 @pytest.fixture(scope="session")
-def template(tmp_path_factory) -> Path:
-    """The prepared repository, built by whichever xdist worker gets there first. Read-only."""
-    base = tmp_path_factory.getbasetemp()
-    shared = base.parent if os.environ.get("PYTEST_XDIST_WORKER") else base
-    final = shared / TEMPLATE_NAME
-    with open(shared / f"{TEMPLATE_NAME}.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not final.is_dir():
-            staging = shared / f"{TEMPLATE_NAME}.building"
-            shutil.rmtree(staging, ignore_errors=True)
-            staging.mkdir()
-            build_template(staging)
-            staging.rename(final)
-    return final
+def ready(build_once) -> Path:
+    return build_once(f"{TEMPLATE_NAME}-ready", build_ready)
+
+
+@pytest.fixture(scope="session")
+def dossiered(build_once, ready) -> Path:
+    return build_once(f"{TEMPLATE_NAME}-dossiered", lambda staging: build_dossiered(staging, ready))
+
+
+@pytest.fixture(scope="session")
+def arbitrated(build_once, ready) -> Path:
+    return build_once(f"{TEMPLATE_NAME}-arbitrated", lambda staging: build_arbitrated(staging, ready))
 
 
 @pytest.fixture
-def new_gate(template):
-    return lambda home: Gate(home, template)
+def gate(ready, tmp_path) -> Gate:
+    return Gate.copy_of(tmp_path / "gate", ready)
 
 
 @pytest.fixture
-def gate(new_gate, tmp_path) -> Gate:
-    return new_gate(tmp_path / "gate")
+def recording(dossiered, tmp_path) -> Gate:
+    """A gate whose arbitrate dossier is written: the test writes the report and records it."""
+    return Gate.copy_of(tmp_path / "gate", dossiered)
+
+
+@pytest.fixture
+def accepted(arbitrated, tmp_path) -> Gate:
+    """A gate whose first arbitration round is accepted and retained (see `build_arbitrated`)."""
+    return Gate.copy_of(tmp_path / "gate", arbitrated)
 
 
 # --- run: the identity lines and the retained copy -----------------------------------------------------
 
-def test_run_writes_the_identity_lines_and_retains_each_round_without_overwriting(gate):
-    env = {**gate.fixed_clock(), "ADVERSARIAL_AGENT": "From Env"}   # --agent wins over the environment
-    report = expected_report(AGENT_NAME, MODEL_ID, gate.head)
-    stem = f"round-{FIXED_TS}-{gate.head}-{sha256(report.encode())[:12]}"
-    gate.rounds.mkdir(parents=True)
-    squatter = gate.rounds / f"{stem}-1.md"
-    squatter.write_text("an earlier round\n")
-
-    first = gate.run("arbitrate", "--agent", AGENT_NAME, "--model", MODEL_ID, env=env)
-    assert first.returncode == 0, first.stdout + first.stderr
+def test_run_writes_the_identity_lines_and_retains_the_round_without_overwriting(arbitrated):
+    gate = Gate.view(arbitrated)
+    first = gate.facts["first"]
+    report, stem = first_round(gate)
+    assert first["returncode"] == 0, first["stdout"] + first["stderr"]
     assert gate.arbitration.read_text() == report
-    assert first.stdout == report   # stdout carries the artifact alone
+    assert first["stdout"] == report   # stdout carries the artifact alone
     assert gate.stamp_covers_the_report()   # the stamp covers the identity lines, so the phase stays accepted
-    one = Path(line_value(first.stderr, "Retained arbitration report -> "))
-    assert one == gate.rounds / f"{stem}-2.md"
+    squatter, one = gate.rounds / f"{stem}-1.md", gate.rounds / f"{stem}-2.md"
+    assert Path(line_value(first["stderr"], "Retained arbitration report -> ")) == one
+    assert gate.retained() == [squatter, one], "no temporary file is left"
     assert one.read_text() == report
     assert not stat.S_IMODE(one.stat().st_mode) & 0o222, "the retained copy is read-only"
-    assert squatter.read_text() == "an earlier round\n"
+    assert squatter.read_text() == SQUATTER
     for phase in ("sweep", "hunt"):
         assert "ARBITER-" not in gate.artifacts[phase].read_text()
 
-    # A byte-identical arbitration in the same second at the same head is a round of its own.
-    second = gate.run("arbitrate", "--agent", AGENT_NAME, "--model", MODEL_ID, env=env)
+
+def test_an_identical_arbitration_in_the_same_second_is_retained_as_a_round_of_its_own(accepted):
+    gate = accepted
+    report, stem = first_round(gate)
+    squatter, one, two = (gate.rounds / f"{stem}-{n}.md" for n in (1, 2, 3))
+    second = gate.run("arbitrate", "--agent", AGENT_NAME, "--model", MODEL_ID, env=gate.fixed_clock())
     assert second.returncode == 0, second.stdout + second.stderr
-    two = Path(line_value(second.stderr, "Retained arbitration report -> "))
-    assert two == gate.rounds / f"{stem}-3.md"
+    assert Path(line_value(second.stderr, "Retained arbitration report -> ")) == two
     assert gate.retained() == [squatter, one, two], "no temporary file is left"
     assert one.read_text() == two.read_text() == report
+    assert squatter.read_text() == SQUATTER
 
-    # A re-run of the hunt discards the accepted arbitration, never a retained copy.
+
+def test_a_rerun_of_the_hunt_discards_the_accepted_arbitration_and_no_retained_copy(accepted):
+    gate = accepted
+    report, stem = first_round(gate)
+    kept = [gate.rounds / f"{stem}-1.md", gate.rounds / f"{stem}-2.md"]
+    assert gate.arbitration.exists() and gate.stamp.exists()
     rerun = gate.run("hunt")
     assert rerun.returncode == 0, rerun.stdout + rerun.stderr
     assert not gate.arbitration.exists() and not gate.stamp.exists()
-    assert gate.retained() == [squatter, one, two]
-    assert one.read_text() == two.read_text() == report
+    assert gate.retained() == kept
+    assert [path.read_text() for path in kept] == [SQUATTER, report]
 
 
 def test_an_agent_name_with_a_control_character_is_refused(gate):
@@ -306,11 +369,10 @@ def test_a_run_that_cannot_retain_the_report_fails_and_accepts_nothing(gate):
 
 # --- dossier and record --------------------------------------------------------------------------------
 
-def test_record_writes_the_identity_lines_once_and_cleanup_keeps_the_retained_copy(new_gate, tmp_path):
+def test_record_writes_the_identity_lines_once_and_cleanup_keeps_the_retained_copy(dossiered, tmp_path):
     # The clone path holds a backslash, which `sha256sum <file>` would escape in its output: the
     # digest in the retained name and in the stamp must still be the report's own.
-    gate = new_gate(tmp_path / "back\\slash" / "gate")
-    checkout = gate.dossier()
+    gate = Gate.copy_of(tmp_path / "back\\slash" / "gate", dossiered)
     gate.arbitration.write_bytes(PLAIN_REPORT)
     # Without --agent, the environment supplies the name.
     recorded = gate.record("--model", MODEL_ID, env={**gate.env, "ADVERSARIAL_AGENT": "From Env"})
@@ -336,16 +398,21 @@ def test_record_writes_the_identity_lines_once_and_cleanup_keeps_the_retained_co
     assert gate.retained() == [path]
     assert "Retained arbitration report" not in again.stderr
 
+    made = run_script("checkout", "--repo", str(gate.repo), "--base", BASE_REF,
+                      "--scratch", str(gate.scratch), env=gate.env)
+    assert made.returncode == 0, made.stdout + made.stderr
+    checkout = Path(made.stdout.strip().splitlines()[-1])
+    assert checkout.is_dir()
     removed = run_script("cleanup", str(checkout), "--repo", str(gate.repo), env=gate.env)
     assert removed.returncode == 0, removed.stdout + removed.stderr
     assert not checkout.exists()
     assert gate.retained() == [path] and path.read_bytes() == report
 
 
-def test_an_arbitration_first_line_that_is_not_exact_writes_and_retains_nothing(gate):
+def test_an_arbitration_first_line_that_is_not_exact_writes_and_retains_nothing(recording):
     # Each of these passes the check every phase shares, which drops a CR, trailing whitespace and
     # (through a shell variable) a NUL: only the arbitration's byte-for-byte check refuses them.
-    gate.dossier()
+    gate = recording
     for first_line in ("REVIEW-RAN: yes ", "REVIEW-RAN: yes\r", "REVIEW-RAN: ye\0s"):
         written = f"{first_line}\n{REPORT_BODY}".encode()
         gate.arbitration.write_bytes(written)
@@ -357,8 +424,8 @@ def test_an_arbitration_first_line_that_is_not_exact_writes_and_retains_nothing(
 
 
 @needs_unprivileged_user
-def test_a_record_that_cannot_publish_or_stamp_restores_the_report_for_a_retry(gate):
-    gate.dossier()
+def test_a_record_that_cannot_publish_or_stamp_restores_the_report_for_a_retry(recording):
+    gate = recording
     gate.arbitration.write_bytes(PLAIN_REPORT)
     identity = ("--agent", AGENT_NAME, "--model", MODEL_ID)
 
@@ -403,8 +470,8 @@ SIGNAL_TARGETS = {
 
 
 @pytest.mark.parametrize("target", sorted(SIGNAL_TARGETS))
-def test_a_signal_rolls_a_record_back_before_publishing_and_is_ignored_from_then_on(gate, target):
-    gate.dossier()
+def test_a_signal_rolls_a_record_back_before_publishing_and_is_ignored_from_then_on(recording, target):
+    gate = recording
     gate.arbitration.write_bytes(PLAIN_REPORT)
     identity = ("--agent", AGENT_NAME, "--model", MODEL_ID)
 
@@ -450,8 +517,7 @@ def test_a_linked_worktree_retains_in_the_shared_directory_and_absent_names_are_
     git(gate.repo, "worktree", "add", "-q", "--detach", str(linked), "HEAD")
     # The linked worktree keeps run state of its own: give it the accepted phases of the same commits.
     own_state = Path(git(linked, "rev-parse", "--path-format=absolute", "--git-path", "adversarial-pipeline"))
-    primary_state = Path(git(gate.repo, "rev-parse", "--path-format=absolute", "--git-path",
-                             "adversarial-pipeline"))
+    primary_state = gate.arbitration.parent.parent.parent
     assert own_state != primary_state
     shutil.copytree(primary_state / "runs", own_state / "runs")
 

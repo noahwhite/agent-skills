@@ -18,13 +18,13 @@ run`, `sweep: absent (--no-sweep)`, and `total: <bytes> bytes` once every enable
 `paths` names it on its final line. It never enters a binding or a stamp, and a failure to write it
 only warns.
 
-The expensive state is built once per test session (`stages`): a preflighted two-commit repository
-(P), the same after an accepted `run sweep` (R1), `run hunt` (R2) and `run arbitrate` (R3), and a
-repository with excluded paths after its sweep (X). Tests that only read assert on those directly;
-every test that runs the script works on its own copy.
+The expensive state is built once per test session, each stage on its own (`stage`): a preflighted
+two-commit repository (P), the same after an accepted `run sweep` (R1), `run hunt` (R2) and
+`run arbitrate` (R3), R1 after a `run hunt --no-sweep` (N1), and a repository with excluded paths
+after its sweep (X). A test waits only for the stage it names. Tests that only read assert on the
+stage directly; every test that runs the script works on its own copy.
 """
 
-import fcntl
 import os
 import shutil
 import subprocess
@@ -126,9 +126,9 @@ def make_gate(home: Path, base: dict[str, str], head: dict[str, str]) -> dict:
     g["spec"].write_text(SPEC)
     repo = g["repo"]
     git(repo, "init", "-q")
-    for key, value in (("user.email", "agent-skills@example.com"), ("user.name", "agent-skills"),
-                       ("commit.gpgsign", "false"), ("tag.gpgsign", "false")):
-        git(repo, "config", key, value)
+    with open(repo / ".git" / "config", "a") as config:
+        config.write("[user]\n\temail = agent-skills@example.com\n\tname = agent-skills\n"
+                     "[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n")
     for files, message in ((base, "base"), (head, "head")):
         for rel, content in files.items():
             path = repo / rel
@@ -161,36 +161,40 @@ def accepted_run(g: dict, phase: str, *extra: str) -> subprocess.CompletedProces
     return result
 
 
-def build_stages(home: Path) -> None:
-    make_gate(home / "P", *MAIN_REPO)
-    for phase, before, after in (("sweep", "P", "R1"), ("hunt", "R1", "R2"), ("arbitrate", "R2", "R3")):
-        shutil.copytree(home / before, home / after, symlinks=True)
-        accepted_run(gate_at(home / after), phase)
-    accepted_run(make_gate(home / "X", *EXCLUDING_REPO), "sweep")
+# stage -> (the stage it continues, the phase it runs, extra arguments of that run)
+CONTINUES = {"R1": ("P", "sweep", ()), "R2": ("R1", "hunt", ()), "R3": ("R2", "arbitrate", ()),
+             "N1": ("R1", "hunt", ("--no-sweep",))}
 
 
 @pytest.fixture(scope="session")
-def stages(tmp_path_factory) -> Path:
-    """The directory of the prepared gates, built once for the whole session: under pytest-xdist the
-    workers share it through the session's temporary root, and a file lock lets one of them build
-    it. Read-only: `fresh` hands out the copy a test may change."""
-    base = tmp_path_factory.getbasetemp()
-    shared = base.parent if os.environ.get("PYTEST_XDIST_WORKER") else base
-    home = shared / "pipeline-dossier-stages"
-    with open(shared / "pipeline-dossier-stages.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not (home / "ready").exists():
-            shutil.rmtree(home, ignore_errors=True)   # a build another worker could not finish
-            home.mkdir()
-            build_stages(home)
-            (home / "ready").touch()
-    return home
+def stage(build_once):
+    """`stage(name)` is the directory of a prepared gate, built once for the whole session and all
+    xdist workers, the stage it continues first. Read-only: `fresh` hands out the copy a test may
+    change."""
+    ready: dict[str, Path] = {}
+
+    def build(name: str, home: Path) -> None:
+        if name == "P":
+            make_gate(home / "gate", *MAIN_REPO)
+        elif name == "X":
+            accepted_run(make_gate(home / "gate", *EXCLUDING_REPO), "sweep")
+        else:
+            before, phase, extra = CONTINUES[name]
+            shutil.copytree(get(before), home / "gate", symlinks=True)
+            accepted_run(gate_at(home / "gate"), phase, *extra)
+
+    def get(name: str) -> Path:
+        if name not in ready:
+            ready[name] = build_once(f"dossier-sidecars-{name}", lambda home: build(name, home)) / "gate"
+        return ready[name]
+
+    return get
 
 
-def fresh(stages: Path, stage: str, tmp_path: Path) -> dict:
+def fresh(stage, name: str, tmp_path: Path) -> dict:
     """This test's own copy of a prepared gate; the script accepts the copied state as its own."""
     home = tmp_path / "gate"
-    shutil.copytree(stages / stage, home, symlinks=True)
+    shutil.copytree(stage(name), home, symlinks=True)
     return gate_at(home)
 
 
@@ -331,8 +335,8 @@ def failing_git_env(g: dict, first: str, second: str) -> dict[str, str]:
 
 # --- the run flow, phase by phase (read from the prepared gates) ---------------------------------------
 
-def test_each_run_leaves_its_sidecar_and_the_log_lists_the_phases_so_far(stages):
-    r1, r2, r3 = (gate_at(stages / name) for name in ("R1", "R2", "R3"))
+def test_each_run_leaves_its_sidecar_and_the_log_lists_the_phases_so_far(stage):
+    r1, r2, r3 = (gate_at(stage(name)) for name in ("R1", "R2", "R3"))
     sizes = {}
     for g, phase in ((r1, "sweep"), (r2, "hunt"), (r3, "arbitrate")):
         dossier = seen_dossier(g, phase)
@@ -344,7 +348,7 @@ def test_each_run_leaves_its_sidecar_and_the_log_lists_the_phases_so_far(stages)
     # A later phase never measures an earlier one again.
     assert sidecar(r3, "sweep").read_bytes() == sidecar(r1, "sweep").read_bytes()
     assert sidecar(r3, "hunt").read_bytes() == sidecar(r2, "hunt").read_bytes()
-    assert size_log(gate_at(stages / "P")).read_text() == NOT_RUN
+    assert size_log(gate_at(stage("P"))).read_text() == NOT_RUN
     assert size_log(r1).read_text() == (
         f"sweep: {sizes['sweep']} bytes\nhunt: not run\narbitrate: not run\n")
     assert size_log(r2).read_text() == (
@@ -354,8 +358,8 @@ def test_each_run_leaves_its_sidecar_and_the_log_lists_the_phases_so_far(stages)
         f"arbitrate: {sizes['arbitrate']} bytes\ntotal: {sum(sizes.values())} bytes\n")
 
 
-def test_every_run_dossier_names_its_checkout_and_base_and_only_arbitrate_drops_the_diff(stages):
-    g = gate_at(stages / "R3")
+def test_every_run_dossier_names_its_checkout_and_base_and_only_arbitrate_drops_the_diff(stage):
+    g = gate_at(stage("R3"))
     base, head = commits(g)
     for phase in PHASES:
         dossier = handed(g, phase)
@@ -378,8 +382,8 @@ def test_every_run_dossier_names_its_checkout_and_base_and_only_arbitrate_drops_
         assert f"advertised={observed(g, phase)['advertised']}\n" in arbitrate, phase
 
 
-def test_every_run_checkout_exists_at_delivery_detached_at_head_and_is_the_one_used(stages):
-    g = gate_at(stages / "R3")
+def test_every_run_checkout_exists_at_delivery_detached_at_head_and_is_the_one_used(stage):
+    g = gate_at(stage("R3"))
     used = set()
     for phase in PHASES:
         seen = observed(g, phase)
@@ -398,8 +402,8 @@ def test_every_run_checkout_exists_at_delivery_detached_at_head_and_is_the_one_u
 
 # --- excluded lines: one per path, the reason the exclusion step carried -------------------------------
 
-def test_each_excluded_path_has_its_sidecar_line_and_the_log_lists_them_under_the_phase(stages):
-    g = gate_at(stages / "X")
+def test_each_excluded_path_has_its_sidecar_line_and_the_log_lists_them_under_the_phase(stage):
+    g = gate_at(stage("X"))
     dossier = seen_dossier(g, "sweep")
     check_sidecar(g, "sweep", dossier, EXPECTED_EXCLUDED)
     excluded = b"".join(b"excluded " + line + b"\n" for line in EXPECTED_EXCLUDED)
@@ -422,8 +426,8 @@ def test_each_excluded_path_has_its_sidecar_line_and_the_log_lists_them_under_th
 
 # --- the dossier flow -----------------------------------------------------------------------------------
 
-def test_the_dossier_command_hands_out_a_registered_checkout_and_leaves_its_sidecar(stages, tmp_path):
-    g = fresh(stages, "P", tmp_path)
+def test_the_dossier_command_hands_out_a_registered_checkout_and_leaves_its_sidecar(stage, tmp_path):
+    g = fresh(stage, "P", tmp_path)
     base, head = commits(g)
     result = run_script("dossier", "sweep", *common(g), env=g["env"])
     assert result.returncode == 0, result.stdout + result.stderr
@@ -457,8 +461,8 @@ def test_the_dossier_command_hands_out_a_registered_checkout_and_leaves_its_side
     assert not checkout.exists() and worktrees(g) == []
 
 
-def test_paths_prints_the_log_as_its_final_line(stages, tmp_path):
-    g = fresh(stages, "P", tmp_path)
+def test_paths_prints_the_log_as_its_final_line(stage, tmp_path):
+    g = fresh(stage, "P", tmp_path)
     listed = run_script("paths", "--repo", str(g["repo"]), "--base", BASE_REF, env=g["env"])
     assert listed.returncode == 0, listed.stdout + listed.stderr
     run = run_dir(g)
@@ -478,10 +482,9 @@ def test_paths_prints_the_log_as_its_final_line(stages, tmp_path):
 
 # --- --no-sweep, re-runs and what never enters the acceptance -------------------------------------------
 
-def test_a_no_sweep_gate_reads_absent_and_ignores_an_accepted_sweep(stages, tmp_path):
-    g = fresh(stages, "R1", tmp_path)
-    sweep_sidecar = sidecar(g, "sweep").read_bytes()
-    accepted_run(g, "hunt", "--no-sweep")
+def test_a_no_sweep_gate_reads_absent_and_ignores_an_accepted_sweep(stage, tmp_path):
+    g = fresh(stage, "N1", tmp_path)   # an accepted sweep, then `run hunt --no-sweep`
+    sweep_sidecar = sidecar(gate_at(stage("R1")), "sweep").read_bytes()
     hunt = seen_dossier(g, "hunt")
     assert size_log(g).read_text() == (
         f"sweep: absent (--no-sweep)\nhunt: {size(hunt)} bytes\narbitrate: not run\n")
@@ -498,8 +501,8 @@ def test_a_no_sweep_gate_reads_absent_and_ignores_an_accepted_sweep(stages, tmp_
     assert "===== DIFF" not in handed(g, "arbitrate")
 
 
-def test_a_sweep_rerun_discards_the_hunt_and_arbitrate_sidecars(stages, tmp_path):
-    g = fresh(stages, "R3", tmp_path)
+def test_a_sweep_rerun_discards_the_hunt_and_arbitrate_sidecars(stage, tmp_path):
+    g = fresh(stage, "R3", tmp_path)
     first = seen_dossier(g, "sweep")
     assert present(g) == list(PHASES)
     accepted_run(g, "sweep")
@@ -510,10 +513,10 @@ def test_a_sweep_rerun_discards_the_hunt_and_arbitrate_sidecars(stages, tmp_path
     assert size_log(g).read_text() == f"sweep: {size(again)} bytes\nhunt: not run\narbitrate: not run\n"
 
 
-def test_the_sidecars_and_the_log_enter_neither_the_binding_nor_the_acceptance(stages, tmp_path):
+def test_the_sidecars_and_the_log_enter_neither_the_binding_nor_the_acceptance(stage, tmp_path):
     """An arbitration re-run over a tampered log and two sidecars that are no size - one not a
     regular file, one whose byte count is not a number - binds and stamps exactly as before."""
-    g = fresh(stages, "R3", tmp_path)
+    g = fresh(stage, "R3", tmp_path)
     def stamps() -> dict[str, list[str]]:
         # Every stamp line but the report's own hash: each run's report names its own checkout.
         return {phase: [line for line in stamp(g, phase).read_text().splitlines()
@@ -536,9 +539,9 @@ def test_the_sidecars_and_the_log_enter_neither_the_binding_nor_the_acceptance(s
 # --- writes that do not complete leave no sidecar and no checkout ---------------------------------------
 
 @pytest.mark.parametrize("flow", ["run", "dossier"])
-def test_a_failed_dossier_write_leaves_no_sidecar_checkout_or_launch(stages, tmp_path, flow):
+def test_a_failed_dossier_write_leaves_no_sidecar_checkout_or_launch(stage, tmp_path, flow):
     """git refuses the dossier's diffstat, so the write fails once the checkout exists."""
-    g = fresh(stages, "R1", tmp_path)
+    g = fresh(stage, "R1", tmp_path)
     sweep = size(seen_dossier(g, "sweep"))
     size_log(g).write_text("stale\n")
     env = failing_git_env(g, "diff", "--stat")
@@ -557,11 +560,11 @@ def test_a_failed_dossier_write_leaves_no_sidecar_checkout_or_launch(stages, tmp
     assert_phase_never_started(g, "hunt")
 
 
-def test_a_dossier_the_exit_trap_undoes_leaves_no_sidecar_or_checkout(stages, tmp_path):
+def test_a_dossier_the_exit_trap_undoes_leaves_no_sidecar_or_checkout(stage, tmp_path):
     """With stdout closed the dossier and its sidecar are written, but the path never reaches the
     caller, so the exit trap undoes both. The sweep sidecar's byte count has 19 digits, one more
     than a size may have, so the rebuilt log reads the sweep as not run."""
-    g = fresh(stages, "R1", tmp_path)
+    g = fresh(stage, "R1", tmp_path)
     sidecar(g, "sweep").write_text("bytes=1234567890123456789\n")
     result = subprocess.run(
         ["bash", "-c", 'exec >&-; exec bash "$0" "$@"', str(SCRIPT), "dossier", "hunt", *common(g)],
@@ -575,8 +578,8 @@ def test_a_dossier_the_exit_trap_undoes_leaves_no_sidecar_or_checkout(stages, tm
     assert_phase_never_started(g, "hunt")
 
 
-def test_a_failed_checkout_on_the_dossier_command_leaves_no_launch_and_discards_like_a_rerun(stages, tmp_path):
-    g = fresh(stages, "R3", tmp_path)
+def test_a_failed_checkout_on_the_dossier_command_leaves_no_launch_and_discards_like_a_rerun(stage, tmp_path):
+    g = fresh(stage, "R3", tmp_path)
     earlier = frozenset(dossiers(g, "sweep"))
     result = run_script("dossier", "sweep", *common(g), env=failing_git_env(g, "worktree", "add"))
     assert result.returncode == 3, result.stdout + result.stderr   # git's own status
@@ -588,9 +591,9 @@ def test_a_failed_checkout_on_the_dossier_command_leaves_no_launch_and_discards_
     assert_phase_never_started(g, "sweep", earlier)
 
 
-def test_a_checkout_that_cannot_be_registered_is_never_advertised(stages, tmp_path):
+def test_a_checkout_that_cannot_be_registered_is_never_advertised(stage, tmp_path):
     """A checkout `cleanup` would refuse (not in the registry) is removed, and the dossier fails."""
-    g = fresh(stages, "P", tmp_path)
+    g = fresh(stage, "P", tmp_path)
     (g["repo"] / ".git" / "adversarial-pipeline" / "checkouts.registry").mkdir()   # the append fails
     result = run_script("dossier", "sweep", *common(g), env=g["env"])
     assert result.returncode == 2, result.stdout + result.stderr
@@ -600,8 +603,8 @@ def test_a_checkout_that_cannot_be_registered_is_never_advertised(stages, tmp_pa
     assert_phase_never_started(g, "sweep")
 
 
-def test_an_invocation_refused_before_the_phase_begins_changes_no_sidecar_and_not_the_log(stages, tmp_path):
-    g = fresh(stages, "R1", tmp_path)
+def test_an_invocation_refused_before_the_phase_begins_changes_no_sidecar_and_not_the_log(stage, tmp_path):
+    g = fresh(stage, "R1", tmp_path)
     os.utime(size_log(g), (1, 1))
     before = (sidecar(g, "sweep").read_bytes(), size_log(g).read_bytes())
     no_hunt = run_script("dossier", "arbitrate", *common(g), env=g["env"])
@@ -615,8 +618,8 @@ def test_an_invocation_refused_before_the_phase_begins_changes_no_sidecar_and_no
 
 # --- a sidecar or a log that cannot be written only warns ------------------------------------------------
 
-def test_a_log_write_failure_warns_once_and_changes_no_outcome(stages, tmp_path):
-    g = fresh(stages, "P", tmp_path)
+def test_a_log_write_failure_warns_once_and_changes_no_outcome(stage, tmp_path):
+    g = fresh(stage, "P", tmp_path)
     blocker = size_log(g)
     blocker.unlink()   # the preflight's discards already wrote it
     blocker.mkdir()
@@ -632,9 +635,9 @@ def test_a_log_write_failure_warns_once_and_changes_no_outcome(stages, tmp_path)
     assert leftover_temporaries(g) == []
 
 
-def test_a_run_whose_measurement_fails_warns_once_and_keeps_no_sidecar(stages, tmp_path):
+def test_a_run_whose_measurement_fails_warns_once_and_keeps_no_sidecar(stage, tmp_path):
     """`wc` fails on the dossier the agent rewrote, the only state a run may measure."""
-    g = fresh(stages, "P", tmp_path)
+    g = fresh(stage, "P", tmp_path)
     env = fake_bin_env(g, "wc", (
         'input="$(cat; echo x)"\n'
         'case "$input" in *"appended by the agent"*) echo "wc: refused" >&2; exit 1;; esac\n'
@@ -651,9 +654,9 @@ def test_a_run_whose_measurement_fails_warns_once_and_keeps_no_sidecar(stages, t
     assert leftover_temporaries(g) == []
 
 
-def test_a_failed_sidecar_write_never_removes_a_sidecar_another_write_published(stages, tmp_path):
+def test_a_failed_sidecar_write_never_removes_a_sidecar_another_write_published(stage, tmp_path):
     """A concurrent write of the same phase publishes its sidecar while this one is measuring."""
-    g = fresh(stages, "P", tmp_path)
+    g = fresh(stage, "P", tmp_path)
     side = sidecar(g, "sweep")
     published = b"path=/elsewhere/sweep-dossier.md\nbytes=7\n"
     env = fake_bin_env(g, "wc", f'printf "%b" {published.decode()!r} > {str(side)!r}\nexit 1\n')
@@ -665,10 +668,10 @@ def test_a_failed_sidecar_write_never_removes_a_sidecar_another_write_published(
     assert leftover_temporaries(g) == []
 
 
-def test_an_unwritable_sidecar_record_warns_even_with_no_excluded_lines(stages, tmp_path):
+def test_an_unwritable_sidecar_record_warns_even_with_no_excluded_lines(stage, tmp_path):
     """The arbitrate record has no excluded lines; a failed write of it must still warn. The sweep
     sidecar carries no byte count, so the log reads the sweep as not run."""
-    g = fresh(stages, "R2", tmp_path)
+    g = fresh(stage, "R2", tmp_path)
     sidecar(g, "sweep").write_text("path=x\n")
     # The arbitrate dossier embeds no diff, so python3 runs only for its sidecar record, for
     # filling the agent command's placeholders and for the tripwire's config fingerprint (its
@@ -688,8 +691,8 @@ def test_an_unwritable_sidecar_record_warns_even_with_no_excluded_lines(stages, 
     assert leftover_temporaries(g) == []
 
 
-def test_a_run_whose_agent_fails_still_records_its_completed_dossier(stages, tmp_path):
-    g = fresh(stages, "P", tmp_path)
+def test_a_run_whose_agent_fails_still_records_its_completed_dossier(stage, tmp_path):
+    g = fresh(stage, "P", tmp_path)
     result = run_phase(g, "sweep", agent=AGENT + "; exit 1")
     assert result.returncode == 15, result.stdout + result.stderr
     assert result.stderr.splitlines()[-1].endswith(" exit=15"), result.stderr
@@ -699,9 +702,9 @@ def test_a_run_whose_agent_fails_still_records_its_completed_dossier(stages, tmp
 
 # --- the recorded dossier path ---------------------------------------------------------------------------
 
-def test_a_relative_tmpdir_still_records_an_absolute_dossier_path(stages, tmp_path):
+def test_a_relative_tmpdir_still_records_an_absolute_dossier_path(stage, tmp_path):
     """Without --scratch the dossier lands under TMPDIR, which may be relative to the repository."""
-    g = fresh(stages, "P", tmp_path)
+    g = fresh(stage, "P", tmp_path)
     (g["repo"] / "reltmp").mkdir()
     result = run_script("dossier", "sweep", "--repo", str(g["repo"]), "--base", BASE_REF,
                         "--spec", str(g["spec"]), env={**g["env"], "TMPDIR": "reltmp"})
@@ -711,8 +714,8 @@ def test_a_relative_tmpdir_still_records_an_absolute_dossier_path(stages, tmp_pa
     assert path == str(dossier.resolve()) and Path(path).is_absolute(), path
 
 
-def test_a_dossier_path_with_a_newline_stays_one_escaped_line(stages, tmp_path):
-    g = fresh(stages, "P", tmp_path)
+def test_a_dossier_path_with_a_newline_stays_one_escaped_line(stage, tmp_path):
+    g = fresh(stage, "P", tmp_path)
     scratch = g["home"] / "odd\nscratch"
     scratch.mkdir()
     result = run_script("dossier", "sweep", "--repo", str(g["repo"]), "--base", BASE_REF,

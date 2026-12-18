@@ -189,7 +189,7 @@ def runner_case(case_dir: Path, *scenarios: str, spec: str | None = None) -> Non
 # Every case of the template's story-to-done evals. A case named for one scenario holds only that
 # scenario, so a test runs it by naming the case; a whole-suite run of this directory is refused
 # on the first case whose case.yaml the runner cannot use.
-ONE_SCENARIO = ("pass", "void-once", "bad-bytes", "two-grades", "further-only", "late-fail", "both-pass",
+ONE_SCENARIO = ("pass", "void-once", "void-always", "bad-bytes", "two-grades", "further-only", "late-fail", "both-pass",
                 "two-pass", "extra-once", "dirty-once", "record-once", "perm-once", "locked-once", "relink-once", "hang")
 # A case.yaml the runner refuses, and the words of its refusal.
 BAD_SPECS = {
@@ -782,11 +782,18 @@ def test_a_complete_failing_run_follows_the_exit_status_and_is_told_apart_from_a
     assert record["outcome"] == "fail" and record["verdicts"] == {"late-fail": "fail"}
 
 
-def test_a_void_attempt_retried_to_a_pass_exits_0(suite) -> None:
+def test_a_void_attempt_is_retried_to_a_pass_or_until_twice_the_runs_asked_for(suite) -> None:
     result = suite.go("lab-1", "void-once")
     assert result.returncode == 0, result.stderr
     assert suite.attempts("void-once") == 2
     assert "Scenarios short of N graded runs: none." in suite.summary("lab-1").read_text(encoding="utf-8")
+    # The cap is 2×N attempts, not N plus one: two runs asked for allow four void attempts.
+    result = suite.go("lab-2", "void-always", runs=2)
+    assert result.returncode == 1, result.stderr
+    assert suite.attempts("void-always") == 4
+    summary = suite.summary("lab-2").read_text(encoding="utf-8")
+    rows, at = summary_rows(summary), columns(summary)
+    assert (rows["void-always"][at["n"]], rows["void-always"][at["Voids"]]) == ("0", "4")
 
 
 def test_a_verdict_line_that_redaction_rewrites_keeps_its_verdict(suite) -> None:
@@ -893,6 +900,8 @@ def test_an_attempt_past_its_deadline_is_killed_and_void(suite, monkeypatch) -> 
     assert rows["hang"][at["n"]] == "0" and rows["hang"][at["Voids"]] == "2"
     assert "did not finish within 0.1 seconds" in rows["hang"][at["Void reasons"]]
     assert suite.record("hang", "*-1.json")["exit_code"] is None
+    # The agent writes this only after its sleep, so a runner that waited instead of killing leaves it.
+    assert not (suite.state / "evidence-hang.json").exists(), "the attempt's process group was killed"
 
 
 def test_an_undefined_exit_status_stops_the_suite(suite) -> None:
@@ -934,21 +943,23 @@ def test_resume_refuses_records_it_cannot_count(suite) -> None:
 
 def test_the_runner_refuses_bad_arguments(suite) -> None:
     checkout = str(suite.checkout)
+    # Each names a case the runner can run, so only the argument itself is the reason it refuses.
     refused = [
-        ["--runs", "0", checkout, "lab"],
-        [checkout, "bad/label"],
-        [checkout, "lab", "no-such-case"],
-        [checkout, "lab", "checkout-only"],
-        [checkout, "lab", "stub", "stub"],
-        ["NOT-A-DIR", "lab"],
-        # --list takes EVALS only.
-        ["--list", checkout],
-        ["--list", "--runs", "2"],
-        ["--list", "--resume"],
+        (["--runs", "0", checkout, "lab", "pass"], "--runs must be at least 1"),
+        ([checkout, "bad/label", "pass"], "LABEL 'bad/label' must match"),
+        ([checkout, "lab", "no-such-case"], "no case 'no-such-case'"),
+        ([checkout, "lab", "checkout-only"], "no case 'checkout-only'"),
+        ([checkout, "lab", "stub", "stub"], "named more than once"),
+        (["NOT-A-DIR", "lab", "pass"], "CHECKOUT NOT-A-DIR is not a directory"),
+        ([checkout], "CHECKOUT and LABEL are required"),
+        (["--list", checkout], "--list takes EVALS only"),
+        (["--list", "--runs", "2"], "--list takes EVALS only"),
+        (["--list", "--resume"], "--list takes EVALS only"),
     ]
-    for args in refused:
+    for args, reason in refused:
         result = suite.run(*args)
         assert result.returncode == 2 and result.stdout == "", f"{args}: {result.stderr}"
+        assert reason in result.stderr, f"{args}: {result.stderr}"
     result = suite.run(checkout, "lab", at="NOT-A-DIR")
     assert result.returncode == 2 and "EVALS NOT-A-DIR is not a directory" in result.stderr, result.stderr
     assert suite.ran_nothing()
@@ -1019,8 +1030,8 @@ def test_a_named_case_runs_beside_siblings_the_runner_cannot_run(suite) -> None:
 
 
 def test_the_runner_wrapper_follows_a_chain_of_links_without_readlink_f(suite, tmp_path: Path) -> None:
-    """A readlink without -f, as on BSD, still follows a chain of links to the runner: one relative,
-    one whose name ends in a newline, which command substitution would strip."""
+    """A readlink without -f, as on BSD, still follows a chain of links to the runner: one absolute
+    whose target ends in a newline, which command substitution would strip, then one relative."""
     shims = tmp_path / "shims"
     shims.mkdir()
     shim = shims / "readlink"
@@ -1030,7 +1041,7 @@ def test_the_runner_wrapper_follows_a_chain_of_links_without_readlink_f(suite, t
     links = tmp_path / "links"
     links.mkdir()
     (links / "inner\n").symlink_to(os.path.relpath(suite.harness / "scripts" / "run-suite.sh", links))
-    (tmp_path / "outer.sh").symlink_to("links/inner\n")
+    (tmp_path / "outer.sh").symlink_to(links / "inner\n")
     env = {**suite.env, "PATH": f"{shims}{os.pathsep}{suite.env['PATH']}"}
     result = subprocess.run(["bash", str(tmp_path / "outer.sh"), str(suite.evals), "--list"], capture_output=True,
                             text=True, env=env)
@@ -1105,6 +1116,12 @@ def test_a_record_in_any_state_but_untracked_or_modified_is_refused(suite) -> No
     assert refusal(suite, "harness") == RECORD
     record.write_text("a changed record\n")
     git(harness, "add", RECORD)
+    assert refusal(suite, "harness") == RECORD
+    # Unmerged: the index holds the record at the three stages a merge conflict leaves.
+    blob = git(harness, "rev-parse", f"HEAD:{RECORD}")
+    stages = f"0 {'0' * 40}\t{RECORD}\n" + "".join(f"100644 {blob} {stage}\t{RECORD}\n" for stage in (1, 2, 3))
+    subprocess.run(["git", "-C", str(harness), "update-index", "--index-info"], input=stages, text=True, check=True)
+    assert git(harness, "status", "--porcelain", "--", RECORD) == f"UU {RECORD}"
     assert refusal(suite, "harness") == RECORD
 
 

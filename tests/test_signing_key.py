@@ -9,7 +9,8 @@ config reaches the script through GIT_CONFIG_COUNT, which git reads as it reads 
 The script parses no key itself: git resolves user.signingkey and gpg.ssh.defaultKeyCommand. So the
 tests cover each outcome the script reports (match, mismatch with the signer git used, unresolved)
 through one of each way git can reach a key (private-key file, public-key file, literal and command
-through the agent), not every key type and file format git supports.
+through the agent), not every key type and file format git supports. One key is not ed25519: the
+script reads the signer from ssh-keygen's verdict line, which names the key type.
 """
 
 import contextlib
@@ -93,9 +94,9 @@ def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=60, **kw)
 
 
-def keygen(path: Path, passphrase: str = "") -> str:
+def keygen(path: Path, passphrase: str = "", kind: str = "ed25519") -> str:
     # One KDF round: the passphrase only has to make git unable to sign without asking.
-    res = run(["ssh-keygen", "-q", "-t", "ed25519", "-a", "1", "-N", passphrase, "-C", path.name, "-f", str(path)])
+    res = run(["ssh-keygen", "-q", "-t", kind, "-a", "1", "-N", passphrase, "-C", path.name, "-f", str(path)])
     assert res.returncode == 0, res.stderr
     return run(["ssh-keygen", "-E", "sha256", "-lf", str(path) + ".pub"]).stdout.split()[1]
 
@@ -107,6 +108,7 @@ def build_keys(home: Path) -> dict:
         "a": keygen(ssh / "registered"),
         "b": keygen(ssh / "other"),
         "locked": keygen(ssh / "locked", "secret"),
+        "ecdsa": keygen(ssh / "ecdsa", kind="ecdsa"),
     }
     # A public key with no private key beside it, and a private key whose .pub holds another key.
     lone = home / "lone"
@@ -141,7 +143,7 @@ def keys(tmp_path_factory) -> SimpleNamespace:
     return SimpleNamespace(
         home=home, a=ssh / "registered", b=ssh / "other", locked=ssh / "locked", lone=home / "lone",
         foreign=home / "foreign" / "priv", fp_a=fingerprints["a"], fp_b=fingerprints["b"],
-        fp_locked=fingerprints["locked"],
+        fp_locked=fingerprints["locked"], ecdsa=ssh / "ecdsa", fp_ecdsa=fingerprints["ecdsa"],
         pub_a=(ssh / "registered.pub").read_text().strip(), pub_b=(ssh / "other.pub").read_text().strip(),
     )
 
@@ -275,6 +277,8 @@ def test_a_private_key_file_signs_without_the_agent_and_the_repository_is_left_a
         res = rig.check(keys.fp_b, script=script, **config)
         assert_fails(res, keys.fp_b, keys.fp_a, "mismatch")
         assert_leaks_nothing(rig, res)
+    # A key of another type: the signer is read from the signature whatever the key type.
+    assert_ok(rig.check(keys.fp_ecdsa, **{"user.signingkey": str(keys.ecdsa)}))
     assert snapshot(rig) == before
     assert rig.git("fsck", "--lost-found", "--no-dangling") == ""
 

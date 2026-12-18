@@ -232,9 +232,10 @@ def test_an_unparseable_export_reports_neither_figure(tmp_path):
     assert (out["tokens"], out["tool calls"]) == (NOT_REPORTED, NOT_REPORTED)
 
 
-def test_an_absent_token_field_reports_tokens_only_and_tool_parts_count_in_assistant_messages_only(tmp_path):
+@pytest.mark.parametrize("field", ["input", "output", "reasoning"])
+def test_an_absent_token_field_reports_tokens_only_and_tool_parts_count_in_assistant_messages_only(tmp_path, field):
     broken = tokens(3785, 69, 12)
-    del broken["reasoning"]
+    del broken[field]
     messages = [{"id": "msg_u", "type": "user", "content": [tool()]}, assistant(tool()), {"type": "idle", "content": [tool()]}]
     out = run_snippet(tmp_path, "run-a", listed(("ses_a", "run-a")), {"ses_a": export(broken, messages)})
     assert (out["tokens"], out["tool calls"]) == (NOT_REPORTED, "1"), "an absent field is never read as zero"

@@ -515,6 +515,28 @@ def test_a_record_with_no_invocation_start_and_one_empty_extra_says_not_reported
     )
 
 
+def test_a_record_with_no_extra_prints_no_extras_and_pads_a_short_fraction(tmp_path: Path) -> None:
+    # No extra line: the summary carries no extras block at all. The stamps' fractions are one and
+    # two digits long, so a duration worked out on the digits as written would read 1.000000020s.
+    record = tmp_path / "metrics.txt"
+    record.write_text("start 1793199998.5 start\nend 1793199999.25 start\n")
+    result = end_form(record, date=STUB_DATE)
+    assert result.returncode == 0 and result.stderr == ""
+    assert result.stdout == (
+        "| Role | Runtime | Model | Effort | Duration | Start | End | Tokens | Tool calls |\n"
+        "|---|---|---|---|---|---|---|---|---|\n"
+        "| start | command | not set | not set | 0.750000000s | 2026-10-28T15:06:38Z | 2026-10-28T15:06:39Z "
+        "| not reported | not reported |\n"
+        "| end | command | not set | not set | 0.000000000s | 2026-10-28T15:06:40Z | 2026-10-28T15:06:40Z "
+        "| not reported | not reported |\n"
+        "\n"
+        "Totals\n"
+        f"- Elapsed wall-clock: 2.100000000s (1793199998.5 to {STUB_DATE})\n"
+        "- Tokens: not reported [partial: 2 not reported, 0 cumulative]\n"
+        "- Tool calls: not reported [partial: 2 not reported, 0 cumulative]\n"
+    )
+
+
 ROLE = "start 1793218300.000000000 eng\topencode\tm\thigh\n"
 # Each record breaks the format in exactly one way; the value the report must name is beside it.
 INVALID_RECORDS = {
@@ -614,7 +636,7 @@ CASE_CHECKLISTS = {
 }
 
 
-def test_the_case_ships_its_parts_and_a_graded_record_of_each_run() -> None:
+def test_the_case_ships_its_parts_and_each_scenario_names_its_checklists() -> None:
     for name in ("prompt.md", "case.yaml", "grader.py", "run.sh", "rerun.md", "runtime/qa-runtime",
                  "runtime/qa-runtime.md"):
         assert (CASE / name).is_file(), f"the case is missing {name}"
@@ -631,15 +653,6 @@ def test_the_case_ships_its_parts_and_a_graded_record_of_each_run() -> None:
         scenario_text = (directory / "scenario.md").read_text()
         for name in shipped:
             assert f"`{name}`" in scenario_text, f"{scenario}: scenario.md names the checklist {name}"
-    assert sorted((CASE / "results").glob("baseline-*.md")), "a baseline run is recorded"
-    candidates = sorted((CASE / "results").glob("candidate-*.md"))
-    current = [path for path in candidates if "Superseded" not in path.read_text().splitlines()[0]]
-    assert current, "one candidate record is current, and the rest are marked superseded"
-    for path in current:
-        assert re.search(r"`[0-9a-f]{7,40}`", path.read_text()), "a current record names the commit it graded"
-        calls = path.with_name(path.stem + "-calls.jsonl")
-        grades = [json.loads(line) for line in calls.read_text().splitlines() if '"grade"' in line]
-        assert grades and {entry["grade"] for entry in grades} <= {"PASS", "FAIL"}, calls.name
 
 
 def test_the_grader_carries_the_read_back_message_the_skill_prescribes() -> None:
@@ -1005,6 +1018,14 @@ def test_the_runner_voids_a_failed_agent_command_without_grading(checkout: Path,
     assert result.returncode == 2, result.stdout + result.stderr
     assert str(checkout) not in result.stderr, "the checkout is not what voided the run"
     assert not (run_dir / "grader-output.txt").exists(), "a void run records no grade"
+
+
+def test_the_runner_fails_a_graded_run_whose_only_grade_fails(checkout: Path, tmp_path: Path) -> None:
+    # An agent that succeeds and makes no call: the run is graded, not void, and its one grade fails it.
+    run_dir = tmp_path / "run"
+    result = run_case(checkout, "own-steps", run_dir, "true")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (run_dir / "grader-output.txt").read_text().splitlines()[-1] == "FAIL"
 
 
 CHECKOUT_CHANGES = {

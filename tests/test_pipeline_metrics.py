@@ -276,7 +276,8 @@ def launched(attempt: SimpleNamespace, log: Path) -> bool:
 
 def test_a_failed_sweep_launch_leaves_a_fresh_agent_log_and_a_refusal_leaves_it_stale(gate) -> None:
     """Every way a sweep launch fails after its agent started keeps a fresh `sweep-agent.err`
-    (the agent failed: 15; a predecessor input changed while it ran: 13), and every refusal before the agent starts leaves the earlier attempt's log
+    (the agent failed: 15; it changed the primary checkout: 18; a predecessor input changed while
+    it ran: 13), and every refusal before the agent starts leaves the earlier attempt's log
     standing and stale (a usage error: 2; a predecessor no longer accepted: 13). The exit code
     alone cannot tell the two 13s apart; the log's freshness does."""
     g = gate
@@ -290,6 +291,13 @@ def test_a_failed_sweep_launch_leaves_a_fresh_agent_log_and_a_refusal_leaves_it_
     failed = launch(g, "sweep", "--agent-cmd", f'{report}; exit 7')
     assert failed.code == 15, failed.output
     assert marker.exists() and launched(failed, log)
+
+    marker.unlink()
+    tracked = g.repo / "tracked.txt"
+    dirtied = launch(g, "sweep", "--agent-cmd", f"{report}; echo dirty >> {shlex.quote(str(tracked))}")
+    assert dirtied.code == 18, dirtied.output
+    assert marker.exists() and launched(dirtied, log)
+    tracked.write_text("one\n")  # the later launches start from the committed tree again
 
     marker.unlink()
     usage = launch(g, "sweep")  # no --agent-cmd

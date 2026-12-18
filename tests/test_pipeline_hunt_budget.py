@@ -13,16 +13,19 @@ throwaway repository. They check what the script decides, not how a sentence is 
   edit between the dossier and the record unaccepts the hunt and an edit to text the mode never
   emits does not.
 
-The states the tests read (each phase's dossier, in both modes) are built once per session, shared by
-every xdist worker under a file lock, and never touched again: a test that writes works on a copy.
+The states the tests read (each phase's dossier, in both modes) are built once per session through
+`build_once`, shared by every xdist worker, and never touched again: a test that writes works on a
+copy. The first test to ask for a state starts the others building in the background.
 """
 
-import fcntl
 import hashlib
+import itertools
 import os
 import re
 import shutil
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -120,17 +123,12 @@ def build_gate(g: Gate) -> None:
         directory.mkdir()
     g.spec.write_text(f"Story: shard the pre-PR hunt.\n\n{SPEC_LINE} `--shard 0/2` is a usage error.\n")
 
-    def git(*args: str) -> None:
-        subprocess.run(["git", *args], cwd=g.repo, env=g.env, check=True, capture_output=True)
-
-    git("init", "-q", "--initial-branch=main")
-    for content, message in (("def total(items):\n    return sum(items)\n", "base"),
-                             ("def total(items):\n    return sum(i for i in items if i > 0)\n", "head")):
-        (g.repo / "app.py").write_text(content)
-        git("add", "-A")
-        git("commit", "-q", "-m", message)
-        if message == "base":
-            git("tag", BASE_REF)
+    (g.root / "head.py").write_text("def total(items):\n    return sum(i for i in items if i > 0)\n")
+    (g.repo / "app.py").write_text("def total(items):\n    return sum(items)\n")
+    subprocess.run(
+        ["sh", "-c", "git init -q --initial-branch=main && git add -A && git commit -q -m base"
+                     f" && git tag {BASE_REF} && cp ../head.py app.py && git add -A && git commit -q -m head"],
+        cwd=g.repo, env=g.env, check=True, capture_output=True)
     checked(g.script("preflight", "--full-suite", "on", "--repo", str(g.repo), "--base", BASE_REF,
                      "--test-cmd", "true", "--scratch", str(g.scratch)))
 
@@ -164,7 +162,7 @@ TEMPLATES = {
 def clone(source: Path, dest: Path) -> Gate:
     """A private copy of a prepared state. A launch's primary-checkout baseline carries the hash of
     the repository's hooks path, which the script checks, so the copy's baselines name the copy."""
-    shutil.copytree(source, dest, symlinks=True)
+    shutil.copytree(source, dest, symlinks=True, dirs_exist_ok=True)
     hooks = [hashlib.sha256(str(root / "repo" / ".git" / "hooks").encode()).hexdigest()
              for root in (source, dest)]
     for baseline in dest.glob("repo/.git/adversarial-pipeline/runs/*/*.primary"):
@@ -172,43 +170,48 @@ def clone(source: Path, dest: Path) -> Gate:
     return Gate(dest)
 
 
-def template(store: Path, name: str) -> Path:
-    """The prepared state `name`, built at most once per session across every xdist worker."""
-    dest = store / name
-    done = store / f"{name}.done"
-    if done.exists():
-        return dest
-    store.mkdir(parents=True, exist_ok=True)
-    with open(store / f"{name}.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not done.exists():
-            shutil.rmtree(dest, ignore_errors=True)
-            parent, build = TEMPLATES[name]
-            gate = clone(template(store, parent), dest) if parent else Gate(dest)
-            if not parent:
-                dest.mkdir()
-            build(gate)
-            done.touch()
-    return dest
-
-
 @pytest.fixture(scope="session")
-def store(tmp_path_factory) -> Path:
-    base = tmp_path_factory.getbasetemp()
-    shared = base.parent if os.environ.get("PYTEST_XDIST_WORKER") else base
-    return shared / "pipeline-hunt-budget-states"
+def states(build_once):
+    """`states(name)`: the directory of the prepared state `name`, built at most once per session
+    across every xdist worker. The first worker to ask for any state also starts every state building
+    in the background, so the two modes' chains build side by side."""
+    over = threading.Event()
+    pool = ThreadPoolExecutor(max_workers=len(TEMPLATES))
+
+    def state(name: str) -> Path:
+        parent, step = TEMPLATES[name]
+
+        def fill(dest: Path) -> None:
+            source = state(parent) if parent else None
+            if over.is_set():
+                raise RuntimeError("the session ended before this state was needed")
+            step(clone(source, dest) if source else Gate(dest))
+
+        return build_once(f"pipeline-hunt-budget-{name}", fill)
+
+    def get(name: str) -> Path:
+        build_once("pipeline-hunt-budget-warming",
+                   lambda _: [pool.submit(state, each) for each in TEMPLATES])
+        return state(name)
+
+    yield get
+    # A state nobody has asked for yet is not finished for its own sake: the step in flight ends and
+    # the rest is left to the worker that needs it.
+    over.set()
+    pool.shutdown(wait=True, cancel_futures=True)
 
 
 @pytest.fixture
-def prepared(store):
+def prepared(states):
     """The read-only prepared state `name`."""
-    return lambda name: Gate(template(store, name))
+    return lambda name: Gate(states(name))
 
 
 @pytest.fixture
-def fresh(store, tmp_path):
-    """A private, writable copy of the prepared state `name`."""
-    return lambda name: clone(template(store, name), tmp_path / name)
+def fresh(states, tmp_path):
+    """A private, writable copy of the prepared state `name`; every call makes another."""
+    made = itertools.count()
+    return lambda name: clone(states(name), tmp_path / f"{name}-{next(made)}")
 
 
 def hunt_prompt(text: str) -> str:
@@ -277,19 +280,21 @@ def test_the_arbitrate_note_names_the_budget_and_the_modes_candidate_source(prep
 
 
 def test_the_arbitrate_note_reads_the_stamp_and_a_stamp_without_a_prompt_identity_is_refused(fresh):
-    g = fresh("accepted")
-    budgeted = arbitrate_note(g.kept("arbitrate"))
     # The note reads the stamp acceptance compared, never the mutable binding file beside it.
-    (g.run_dir / "hunt.binding").unlink()
-    g.keep_dossier("arbitrate")
-    assert arbitrate_note(g.kept("arbitrate")) == budgeted
+    unbound = fresh("accepted")
+    (unbound.run_dir / "hunt.binding").unlink()
     # Remove only the prompt line from the stamp: the artifact hash and every other bound input still
     # match, so arbitration refuses the hunt for the missing prompt identity alone.
-    stamp = g.run_dir / "phase2-hunt.md.stamp"
+    unstamped = fresh("accepted")
+    stamp = unstamped.run_dir / "phase2-hunt.md.stamp"
     kept = [line for line in stamp.read_text().splitlines() if not line.startswith("prompt=")]
     assert len(kept) == len(stamp.read_text().splitlines()) - 1
     stamp.write_text("\n".join(kept) + "\n")
-    refused = g.dossier("arbitrate")
+    # The two copies share nothing, so their dossiers are written side by side.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        written, refused = pool.map(lambda g: g.dossier("arbitrate"), (unbound, unstamped))
+    rewritten = Path(checked(written).stdout.strip().splitlines()[-1]).read_text()
+    assert arbitrate_note(rewritten) == arbitrate_note(unbound.kept("arbitrate"))
     assert refused.returncode == 13, refused.stdout + refused.stderr
 
 

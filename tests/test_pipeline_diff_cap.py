@@ -8,17 +8,15 @@ below the cap is the byte-identical `git diff --no-ext-diff --unified=1` output.
 `dossier` flows over a real two-commit repository (never `--base HEAD`, whose empty diff would pass
 vacuously), and compare every dossier section with the sections git itself produced.
 
-The cap is decided per file, so one repository carries every case as its own file. It is built once
-per test run (shared between xdist workers under a file lock), the six dossiers are written once,
-and each test reads the stored bytes.
+The cap is decided per file, so one repository carries every case as its own file. It is built and
+preflighted once per test run (shared between xdist workers), each of the six dossiers is written
+once on its own copy of it, and each test reads the stored bytes of the dossiers it names.
 """
 
-import fcntl
 import os
 import re
 import shutil
 import subprocess
-import traceback
 from pathlib import Path
 
 import pytest
@@ -63,30 +61,6 @@ def run_script(*args: str, env: dict[str, str]) -> subprocess.CompletedProcess:
         ["bash", str(SCRIPT), *args],
         capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=600,
     )
-
-
-def build_once(tmp_path_factory, name: str, build) -> Path:
-    """`build(directory)` runs once per test run, whichever xdist worker asks first; every caller
-    gets the directory it filled. The result is read-only for the tests."""
-    base = tmp_path_factory.getbasetemp()
-    if os.environ.get("PYTEST_XDIST_WORKER"):
-        base = base.parent  # the run's root, which all workers share
-    root = base / name
-    root.mkdir(exist_ok=True)
-    work = root / "w"
-    with open(root / "lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if (root / "failed").exists():
-            pytest.fail("the shared fixture failed to build:\n" + (root / "failed").read_text())
-        if not (root / "done").exists():
-            work.mkdir()
-            try:
-                build(work)
-            except BaseException:
-                (root / "failed").write_text(traceback.format_exc())
-                raise
-            (root / "done").touch()
-    return work
 
 
 def lines_of(data: bytes) -> list[bytes]:
@@ -198,19 +172,28 @@ def seed(tmp_path: Path, base: dict[str, bytes], head: dict[str, bytes | None],
     return repo
 
 
-def make_gate(tmp_path: Path, repo: Path, env_extra: dict[str, str] | None = None,
-              preflight: bool = True) -> dict:
-    scratch = tmp_path / "session-scratch"
-    scratch.mkdir()
-    (tmp_path / "runtime-tmp").mkdir()
-    env = neutral_env({"TMPDIR": str(tmp_path / "runtime-tmp"), **(env_extra or {})})
-    spec = tmp_path / "spec.md"
-    spec.write_text("Story SKL-87: cap the embedded diff.\n")
-    g = {"repo": repo, "scratch": scratch, "env": env, "spec": spec, "tmp": tmp_path}
+def gate_at(home: Path, env_extra: dict[str, str] | None = None) -> dict:
+    """The gate in `home`: the repository `seed` put there, the session scratch, TMPDIR and the spec."""
+    env = neutral_env({"TMPDIR": str(home / "runtime-tmp"), **(env_extra or {})})
+    return {"repo": home / "repo", "scratch": home / "session-scratch", "env": env,
+            "spec": home / "spec.md", "tmp": home}
+
+
+def make_gate(home: Path, env_extra: dict[str, str] | None = None, preflight: bool = True) -> dict:
+    g = gate_at(home, env_extra)
+    g["scratch"].mkdir()
+    (home / "runtime-tmp").mkdir()
+    g["spec"].write_text("Story SKL-87: cap the embedded diff.\n")
     if preflight:
-        result = run_script(*preflight_args(g), env=env)
+        result = run_script(*preflight_args(g), env=g["env"])
         assert result.returncode == 0, result.stdout + result.stderr
     return g
+
+
+def copy_of(prepared: Path, home: Path, env_extra: dict[str, str] | None = None) -> dict:
+    """A copy of a prepared gate; the script accepts the copied state as its own."""
+    shutil.copytree(prepared, home, symlinks=True)
+    return gate_at(home, env_extra)
 
 
 def preflight_args(g: dict) -> list[str]:
@@ -364,9 +347,13 @@ UNIFIED = ("diff", "--no-ext-diff", "--unified=1", f"{BASE_REF}...HEAD")
 DOSSIERS = [(phase, flow) for phase in PHASES for flow in FLOWS]
 
 
-def build_gate(work: Path) -> None:
-    """Writes git's own diff (`oracle`), the same call under the hostile config (`hostile`), the
-    pinned diffstat (`stat`) and the six dossiers (`<phase>-<flow>`) into `work/out`."""
+def hostile_config(base: Path) -> dict[str, str]:
+    return {"GIT_CONFIG_GLOBAL": str(base / "hostile.gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def build_base(work: Path) -> None:
+    """The preflighted gate (`work/g`), and in `work/out` git's own diff (`oracle`), the same call
+    under the hostile config (`hostile`) and the pinned diffstat (`stat`)."""
     # the pad that brings each edge file's measured span to exactly the cap, from an unpadded probe
     probe = work / "probe"
     probe.mkdir()
@@ -384,13 +371,14 @@ def build_gate(work: Path) -> None:
 
     # color, no or mnemonic prefixes and submodule logs in the user's config change git's output;
     # the dossier's sections must still be git's plain --unified=1 sections, capped
-    gitconfig = work / "hostile.gitconfig"
-    gitconfig.write_text(
+    (work / "hostile.gitconfig").write_text(
         "[color]\n\tui = always\n\tdiff = always\n"
         "[diff]\n\tnoprefix = true\n\tmnemonicPrefix = true\n\tsubmodule = log\n"
     )
-    repo = seed(work, *fixture_files(pads), head_ops)
-    g = make_gate(work, repo, {"GIT_CONFIG_GLOBAL": str(gitconfig), "GIT_CONFIG_NOSYSTEM": "1"})
+    home = work / "g"
+    home.mkdir()
+    repo = seed(home, *fixture_files(pads), head_ops)
+    g = make_gate(home, hostile_config(work))
     out = work / "out"
     out.mkdir()
     (out / "oracle").write_bytes(git_bytes(repo, *UNIFIED))
@@ -404,16 +392,40 @@ def build_gate(work: Path) -> None:
         "--src-prefix=a/", "--dst-prefix=b/", "--no-textconv", "--find-renames",
         "--submodule=short", "--inter-hunk-context=0", "--diff-algorithm=myers",
         "--no-indent-heuristic", "--stat-width=80", f"{BASE_REF}...HEAD", env=g["env"]))
-    # `dossier` first: the `run` of the same phase leaves the report the next phase needs
-    for phase in (*PHASES, "arbitrate"):
-        for flow in ("dossier", "run"):
-            (out / f"{phase}-{flow}").write_bytes(dossier_bytes(g, phase, flow))
+
+
+class Gate:
+    """`gate[name]` is the stored bytes of `oracle`, `hostile`, `stat` or the `<phase>-<flow>`
+    dossier. Each is built once per test run, on first use: a dossier on its own copy of the
+    preflighted gate, the arbitrate dossiers on a copy of the gate the hunt `run` accepted."""
+
+    def __init__(self, build_once):
+        self.build_once = build_once
+        self.read: dict[str, bytes] = {}
+
+    def stage(self, name: str) -> Path:
+        build = build_base if name == "base" else lambda work: self.write_dossier(name, work)
+        return self.build_once(f"diff-cap-{name}", build)
+
+    def write_dossier(self, name: str, work: Path) -> None:
+        phase, flow = name.split("-")
+        base = self.stage("base")
+        before = self.stage("hunt-run") if phase == "arbitrate" else base
+        g = copy_of(before / "g", work / "g", hostile_config(base))
+        (work / "dossier").write_bytes(dossier_bytes(g, phase, flow))
+
+    def __getitem__(self, name: str) -> bytes:
+        if name not in self.read:
+            if name in ("oracle", "hostile", "stat"):
+                self.read[name] = (self.stage("base") / "out" / name).read_bytes()
+            else:
+                self.read[name] = (self.stage(name) / "dossier").read_bytes()
+        return self.read[name]
 
 
 @pytest.fixture(scope="module")
-def gate(tmp_path_factory) -> dict[str, bytes]:
-    out = build_once(tmp_path_factory, "diff-cap-gate", build_gate) / "out"
-    return {path.name: path.read_bytes() for path in out.iterdir()}
+def gate(build_once) -> Gate:
+    return Gate(build_once)
 
 
 def split_sections(full: bytes) -> list[bytes]:
@@ -431,11 +443,12 @@ def blueprint_of(dossier: bytes) -> bytes:
     return dossier[start:dossier.index(b"\n===== DIFF (")]  # the blank line before it is not diffstat
 
 
-def case(gate: dict[str, bytes], token: str) -> tuple[bytes, bytes, re.Match | None]:
-    """(git's section, the section the sweep `run` dossier emitted, its marker or None) of the one
-    file whose `diff --git` line holds `token`."""
+def case(gate: Gate, token: str) -> tuple[bytes, bytes, re.Match | None]:
+    """(git's section, the section the sweep dossier emitted, its marker or None) of the one file
+    whose `diff --git` line holds `token`. The `dossier` flow's: every flow's sections are held to
+    the same rules in the test of every section, and this one is the cheapest to write."""
     sections = split_sections(gate["oracle"])
-    parsed = parse_diff_region(gate["sweep-run"])
+    parsed = parse_diff_region(gate["sweep-dossier"])
     assert len(parsed) == len(sections)
     found = [(full, *emitted) for full, emitted in zip(sections, parsed)
              if token.encode() in lines_of(full)[0]]
@@ -583,13 +596,33 @@ def test_the_arbitrate_dossier_carries_neither_diff_nor_marker(gate, flow):
 
 # --- a failing `git diff` still fails the dossier write --------------------------------------------
 
+@pytest.fixture(scope="module")
+def small(build_once):
+    """`small(tmp_path, preflight)`: a test's own copy of a one-file gate, preflighted or not."""
+    def build(work: Path) -> None:
+        for name, preflight in (("seeded", False), ("preflighted", True)):
+            (work / name).mkdir()
+            seed(work / name, {"a.txt": b"a\n"}, {"a.txt": b"b\n"})
+            make_gate(work / name, preflight=preflight)
+
+    def copy(tmp_path: Path, preflight: bool = True) -> dict:
+        prepared = build_once("diff-cap-small", build) / ("preflighted" if preflight else "seeded")
+        return copy_of(prepared, tmp_path / "g")
+
+    return copy
+
+
+def fake_bin_env(g: dict, name: str, script: str) -> dict[str, str]:
+    fakebin = g["tmp"] / "fakebin"
+    fakebin.mkdir()
+    (fakebin / name).write_text(script)
+    (fakebin / name).chmod(0o755)
+    return {**g["env"], "PATH": f"{fakebin}:{g['env']['PATH']}"}
+
+
 def failing_unified_diff_env(g: dict) -> dict[str, str]:
     """A git that fails the capped diff call (and only it), after the checkout and diffstat succeed."""
-    fakebin = g["tmp"] / "fakebin"
-    fakebin.mkdir(exist_ok=True)
-    real_git = shutil.which("git")
-    wrapper = fakebin / "git"
-    wrapper.write_text(
+    return fake_bin_env(g, "git", (
         "#!/usr/bin/env bash\n"
         'args=("$@")\n'
         'while [ "${#args[@]}" -ge 1 ]; do\n'
@@ -600,45 +633,32 @@ def failing_unified_diff_env(g: dict) -> dict[str, str]:
         '  esac\n'
         'done\n'
         'if [ "${args[0]:-}" = diff ] && [ "${args[1]:-}" = --no-ext-diff ]; then echo "capped diff refused" >&2; exit 3; fi\n'
-        f'exec "{real_git}" "$@"\n'
-    )
-    wrapper.chmod(0o755)
-    return {**g["env"], "PATH": f"{fakebin}:{g['env']['PATH']}"}
+        f'exec "{shutil.which("git")}" "$@"\n'
+    ))
 
 
-def registered_worktrees(repo: Path) -> list[str]:
-    out = git(repo, "worktree", "list", "--porcelain")
-    return [line.removeprefix("worktree ") for line in out.splitlines() if line.startswith("worktree ")]
-
-
-def test_a_failing_diff_call_fails_the_dossier_write_and_leaves_nothing_behind(tmp_path):
-    """Both phases on both flows, one after the other in one gate: each failure must leave the gate
-    as it found it."""
-    g = make_gate(tmp_path, seed(tmp_path, {"a.txt": b"a\n"}, {"a.txt": b"b\n"}))
+@pytest.mark.parametrize("phase,flow", DOSSIERS)
+def test_a_failing_diff_call_fails_the_dossier_write_and_leaves_nothing_behind(small, tmp_path, phase, flow):
+    g = small(tmp_path)
     env = failing_unified_diff_env(g)
-    run_dir = Path(git(g["repo"], "rev-parse", "--path-format=absolute", "--git-path", "adversarial-pipeline"))
-    for phase, flow in DOSSIERS:
-        if flow == "run":
-            result = run_script("run", phase, *common(g, "hunt"), "--agent-cmd", COPY_AGENT, env=env)
-        else:
-            result = run_script("dossier", phase, *common(g, "hunt"), env=env)
-        where = f"{flow} {phase}: {result.stdout}{result.stderr}"
-        assert result.returncode != 0, where
-        assert f"could not write the {phase} dossier" in result.stderr, where
-        assert not (g["scratch"] / "seen-dossier.md").exists(), f"the agent ran on a failed dossier: {where}"
-        assert not list(g["scratch"].rglob(f"{phase}-dossier.md")), f"a partial dossier was left: {where}"
-        assert registered_worktrees(g["repo"]) == [str(g["repo"].resolve())], f"a checkout was left registered: {where}"
-        left = [p.name for p in run_dir.rglob("*") if p.name in (f"{phase}.launch", f"{phase}.binding")]
-        assert left == [], f"the failed {phase} phase left {left}: {where}"
+    if flow == "run":
+        result = run_script("run", phase, *common(g, "hunt"), "--agent-cmd", COPY_AGENT, env=env)
+    else:
+        result = run_script("dossier", phase, *common(g, "hunt"), env=env)
+    where = result.stdout + result.stderr
+    assert result.returncode != 0, where
+    assert f"could not write the {phase} dossier" in result.stderr, where
+    assert not (g["scratch"] / "seen-dossier.md").exists(), f"the agent ran on a failed dossier: {where}"
+    assert not list(g["scratch"].rglob(f"{phase}-dossier.md")), f"a partial dossier was left: {where}"
+    registered = g["repo"] / ".git" / "worktrees"   # where git keeps every worktree but the main one
+    assert not registered.exists() or not list(registered.iterdir()), f"a checkout was left registered: {where}"
+    state = g["repo"] / ".git" / "adversarial-pipeline"
+    left = [p.name for p in state.rglob("*") if p.name in (f"{phase}.launch", f"{phase}.binding")]
+    assert left == [], f"the failed {phase} phase left {left}: {where}"
 
 
-def test_the_preflight_fails_when_python3_cannot_run(tmp_path):
-    g = make_gate(tmp_path, seed(tmp_path, {"a.txt": b"a\n"}, {"a.txt": b"b\n"}), preflight=False)
-    fakebin = tmp_path / "nopython"
-    fakebin.mkdir()
-    (fakebin / "python3").write_text("#!/bin/sh\nexit 127\n")
-    (fakebin / "python3").chmod(0o755)
-    env = {**g["env"], "PATH": f"{fakebin}:{g['env']['PATH']}"}
-    result = run_script(*preflight_args(g), env=env)
+def test_the_preflight_fails_when_python3_cannot_run(small, tmp_path):
+    g = small(tmp_path, preflight=False)
+    result = run_script(*preflight_args(g), env=fake_bin_env(g, "python3", "#!/bin/sh\nexit 127\n"))
     assert result.returncode == 1, result.stdout + result.stderr
     assert "FAIL - python3 is not runnable" in result.stdout, result.stdout

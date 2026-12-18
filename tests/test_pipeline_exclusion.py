@@ -8,15 +8,16 @@ the head under review, never the working tree, and the arbitrate dossier carries
 
 Every repository has a base commit and a head commit, and the head is reviewed against its base.
 Exclusion is decided per path, so one repository (`main_gate`) carries every per-path case as its own
-file under every non-head attribute source at once; it is built once per test run (shared between
-xdist workers under a file lock) and each test reads the stored dossiers.
+file under every non-head attribute source at once; it is built and preflighted once per test run
+(shared between xdist workers), each phase runs once on a copy of it, and each test reads the stored
+dossiers it names. The repositories of their own read the sweep dossier the `dossier` command writes.
 """
 
-import fcntl
 import os
 import re
+import shutil
 import subprocess
-import traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -92,55 +93,44 @@ AGENT = (
 )
 
 
-def gate_dossiers(tmp_path: Path, repo: Path, extra_env: dict[str, str] | None = None,
-                  phases: tuple[str, ...] = ("sweep",), shell: str | None = None) -> dict[str, str]:
-    """Runs preflight and each of `phases` and returns each phase's dossier text. `shell` is a bash
-    command line that ends by running "$@" (the script call)."""
-    scratch = tmp_path / "session-scratch"
-    scratch.mkdir()
-    (tmp_path / "runtime-tmp").mkdir()
-    env = clean_env({"TMPDIR": str(tmp_path / "runtime-tmp"), **(extra_env or {})})
-    spec = tmp_path / "spec.md"
-    spec.write_text("Story SKL-88.\n")
-    common = ["--repo", str(repo), "--base", BASE_REF, "--scratch", str(scratch)]
+def gate_at(home: Path, extra_env: dict[str, str] | None = None) -> dict:
+    """The gate in `home`: the repository `make_repo` put there, the session scratch and TMPDIR."""
+    return {"home": home, "repo": home / "repo", "scratch": home / "session-scratch",
+            "spec": home / "spec.md",
+            "env": clean_env({"TMPDIR": str(home / "runtime-tmp"), **(extra_env or {})})}
+
+
+def call(g: dict, *args: str, phase: str = "", shell: str | None = None) -> subprocess.CompletedProcess:
+    """One script call on the gate. `shell` is a bash command line that ends by running "$@"."""
     prefix = ["bash", "-c", shell, "bash"] if shell else []
-
-    def run(*args: str, phase: str) -> None:
-        result = subprocess.run(
-            [*prefix, "bash", str(SCRIPT), *args, *common], capture_output=True, text=True,
-            env={**env, "PHASE_NAME": phase}, cwd=str(ROOT), timeout=600)
-        assert result.returncode == 0, result.stdout + result.stderr
-
-    run("preflight", "--full-suite", "on", "--test-cmd", "true", phase="preflight")
-    seen = {}
-    for phase in phases:
-        run("run", phase, "--spec", str(spec), "--agent-cmd", AGENT, phase=phase)
-        seen[phase] = (scratch / f"seen-{phase}" / "dossier.md").read_text()
-    return seen
+    result = subprocess.run(
+        [*prefix, "bash", str(SCRIPT), *args, "--repo", str(g["repo"]), "--base", BASE_REF,
+         "--scratch", str(g["scratch"])],
+        capture_output=True, text=True, env={**g["env"], "PHASE_NAME": phase}, cwd=str(ROOT), timeout=600)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result
 
 
-def build_once(tmp_path_factory, name: str, build) -> Path:
-    """`build(directory)` runs once per test run, whichever xdist worker asks first; every caller
-    gets the directory it filled. The result is read-only for the tests."""
-    base = tmp_path_factory.getbasetemp()
-    if os.environ.get("PYTEST_XDIST_WORKER"):
-        base = base.parent  # the run's root, which all workers share
-    root = base / name
-    root.mkdir(exist_ok=True)
-    work = root / "w"
-    with open(root / "lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if (root / "failed").exists():
-            pytest.fail("the shared fixture failed to build:\n" + (root / "failed").read_text())
-        if not (root / "done").exists():
-            work.mkdir()
-            try:
-                build(work)
-            except BaseException:
-                (root / "failed").write_text(traceback.format_exc())
-                raise
-            (root / "done").touch()
-    return work
+def preflighted(home: Path, extra_env: dict[str, str] | None = None, shell: str | None = None) -> dict:
+    g = gate_at(home, extra_env)
+    g["scratch"].mkdir()
+    (home / "runtime-tmp").mkdir()
+    g["spec"].write_text("Story SKL-88.\n")
+    call(g, "preflight", "--full-suite", "on", "--test-cmd", "true", shell=shell)
+    return g
+
+
+def run_dossier(g: dict, phase: str, *extra: str) -> str:
+    """The dossier the phase's `run` hands its agent."""
+    call(g, "run", phase, "--spec", str(g["spec"]), "--agent-cmd", AGENT, *extra, phase=phase)
+    return (g["scratch"] / f"seen-{phase}" / "dossier.md").read_text()
+
+
+def sweep_dossier(home: Path, extra_env: dict[str, str] | None = None, shell: str | None = None) -> str:
+    """Preflight, then the sweep dossier the `dossier` command writes for the repository in `home`."""
+    g = preflighted(home, extra_env, shell)
+    written = call(g, "dossier", "sweep", "--spec", str(g["spec"]), shell=shell)
+    return Path(written.stdout.strip().splitlines()[-1]).read_text()
 
 
 def section(dossier: str, header: str) -> str:
@@ -281,7 +271,13 @@ def tag_of(path: str) -> str:
     return "F%03d" % [*ADDED, *CHANGED, *DELETED, *(p for pair in RENAMES for p in pair)].index(path)
 
 
+def main_env(base: Path) -> dict[str, str]:
+    # A sha256 default must not reach the attribute lookup of this sha1 repository.
+    return {"GIT_CONFIG_GLOBAL": str(base / "user-gitconfig"), "GIT_DEFAULT_HASH": "sha256"}
+
+
 def build_main_gate(work: Path) -> None:
+    """The preflighted gate in `work/g`; what its configuration names lies beside it."""
     base = {".gitattributes": "old.out linguist-generated\n",
             ".adversarial-exclude": "base-listed/*\n"}
     head: dict[str, str | None] = {".gitattributes": ATTRIBUTES, ".adversarial-exclude": EXCLUDE_LIST}
@@ -295,7 +291,9 @@ def build_main_gate(work: Path) -> None:
         base[before] = body(tag_of(before))
         head[before] = None
         head[after] = base[before] + "tail\n"
-    repo = make_repo(work, base, head)
+    home = work / "g"
+    home.mkdir()
+    repo = make_repo(home, base, head)
     status = git(repo, "diff", "--find-renames", "--name-status", BASE_REF, "HEAD")
     for before, after in RENAMES:
         assert re.search(rf"^R\d+\t{re.escape(before)}\t{re.escape(after)}$", status, re.M), status
@@ -319,19 +317,45 @@ def build_main_gate(work: Path) -> None:
     global_cfg = work / "user-gitconfig"
     global_cfg.write_text(f"[core]\n\tattributesFile = {global_attrs}\n[init]\n\ttemplateDir = {template}\n")
     assert git(repo, "status", "--porcelain", "--untracked-files=all") == ""
-    # A sha256 default must not reach the attribute lookup of this sha1 repository.
-    seen = gate_dossiers(work, repo, {"GIT_CONFIG_GLOBAL": str(global_cfg), "GIT_DEFAULT_HASH": "sha256"},
-                         phases=("sweep", "hunt", "arbitrate"))
-    out = work / "out"
-    out.mkdir()
-    for phase, dossier in seen.items():
-        (out / phase).write_text(dossier)
+    preflighted(home, main_env(work))
+
+
+class MainGate:
+    """`main_gate[phase]` is the dossier the phase's `run` handed its agent, written once per test
+    run on first use: the sweep and the hunt (`--no-sweep`) each on its own copy of the preflighted
+    gate, the arbitration on a copy of the gate that accepted the hunt."""
+
+    def __init__(self, build_once):
+        self.build_once = build_once
+        self.read: dict[str, str] = {}
+
+    def stage(self, name: str) -> Path:
+        build = build_main_gate if name == "base" else lambda work: self.write_dossier(name, work)
+        return self.build_once(f"exclusion-{name}", build)
+
+    def write_dossier(self, phase: str, work: Path) -> None:
+        base = self.stage("base")
+        before = self.stage("hunt") if phase == "arbitrate" else base
+        shutil.copytree(before / "g", work / "g", symlinks=True)
+        extra = () if phase == "sweep" else ("--no-sweep",)
+        (work / "dossier").write_text(run_dossier(gate_at(work / "g", main_env(base)), phase, *extra))
+
+    def __getitem__(self, phase: str) -> str:
+        if phase not in self.read:
+            self.read[phase] = (self.stage(phase) / "dossier").read_text()
+        return self.read[phase]
+
+    def all(self) -> dict[str, str]:
+        """Every phase's dossier, the sweep written while the hunt and the arbitration are."""
+        with ThreadPoolExecutor(2) as pool:
+            for phase in pool.map(self.stage, ("arbitrate", "sweep")):
+                assert phase.is_dir()
+        return {phase: self[phase] for phase in ("sweep", "hunt", "arbitrate")}
 
 
 @pytest.fixture(scope="module")
-def main_gate(tmp_path_factory) -> dict[str, str]:
-    out = build_once(tmp_path_factory, "exclusion-gate", build_main_gate) / "out"
-    return {path.name: path.read_text() for path in out.iterdir()}
+def main_gate(build_once) -> MainGate:
+    return MainGate(build_once)
 
 
 EXPECT_EXCLUDED = {
@@ -370,8 +394,7 @@ def test_the_embedded_diff_leaves_out_exactly_the_paths_the_head_marks(main_gate
 
 
 def test_a_path_cannot_forge_a_dossier_line(main_gate):
-    for phase in ("sweep", "hunt", "arbitrate"):
-        dossier = main_gate[phase]
+    for phase, dossier in main_gate.all().items():
         assert not re.search(r"^===== DIFF \(forged", dossier, re.M), phase
         assert len(re.findall(r"^===== DIFF ", dossier, re.M)) == (0 if phase == "arbitrate" else 1), phase
         assert len(re.findall(r"^===== EXCLUDED ", dossier, re.M)) == (0 if phase == "arbitrate" else 1), phase
@@ -398,7 +421,7 @@ def test_attributes_resolve_in_a_sha256_repository_through_a_relocated_object_di
     store = tmp_path / "object-store"
     (repo / ".git" / "objects").rename(store)
     (repo / ".git" / "objects").mkdir()
-    dossier = gate_dossiers(tmp_path, repo, {"GIT_OBJECT_DIRECTORY": str(store)})["sweep"]
+    dossier = sweep_dossier(tmp_path, {"GIT_OBJECT_DIRECTORY": str(store)})
     assert excluded(dossier) == {"gen/a.out": "linguist-generated"}
     assert sorted(diff_files(dossier)) == [".adversarial-exclude", ".gitattributes", "plain.py"]
     diff = section(dossier, "DIFF (")
@@ -406,30 +429,31 @@ def test_attributes_resolve_in_a_sha256_repository_through_a_relocated_object_di
 
 
 def test_a_list_of_comments_and_blank_lines_excludes_nothing(tmp_path):
-    repo = make_repo(tmp_path, {}, {
+    make_repo(tmp_path, {}, {
         ".adversarial-exclude": "\n  \n# only a comment\n",
         "a/b.json": body("JSON"), "plain.py": body("PLAIN"),
     })
-    dossier = gate_dossiers(tmp_path, repo)["sweep"]
+    dossier = sweep_dossier(tmp_path)
     assert "===== EXCLUDED" not in dossier
     assert sorted(diff_files(dossier)) == [".adversarial-exclude", "a/b.json", "plain.py"]
 
 
 def test_a_bulk_change_stays_within_the_exec_argument_limit(tmp_path):
-    # Two nested 250-character directory names make every path over 500 characters, so 300 paths
-    # outgrow the smallest argument limit Linux allows whether they are excluded or kept.
+    # Four nested 250-character directory names make every path over 1000 characters, so 135 paths
+    # outgrow the smallest argument limit Linux allows whether they are excluded or kept. (A deeper
+    # path would push a kept file's diff section over the embedded diff's per-file cap.)
     long_dir = "fixtures/" + "d" * 250
-    deep = f"{long_dir}/{'e' * 250}"
-    count = 300
+    deep = "/".join([long_dir] + ["e" * 250] * 3)
+    count = 135
     # The directory replaces a file of the same name, so one kept change sits over every excluded file.
     head: dict[str, str | None] = {long_dir: None}
     head.update({f"{deep}/golden-{n:04}.json": f"{MARK}-GOLDEN\n" for n in range(count)})
     head.update({f"{deep}/kept-{n:04}.py": f"KEPT {n}\n" for n in range(count)})
     head[".adversarial-exclude"] = "*.json\n"
     assert count * len(deep) > 128 * 1024
-    repo = make_repo(tmp_path, {long_dir: "plain file\n"}, head)
+    make_repo(tmp_path, {long_dir: "plain file\n"}, head)
     # A 128 KiB stack gives the smallest argument limit Linux allows (128 KiB of argv and env).
-    dossier = gate_dossiers(tmp_path, repo, shell='ulimit -s 128 && exec "$@"')["sweep"]
+    dossier = sweep_dossier(tmp_path, shell='ulimit -s 128 && exec "$@"')
     seen = excluded(dossier)
     assert len(seen) == count and set(seen.values()) == {"glob:*.json"}
     diff = section(dossier, "DIFF (")

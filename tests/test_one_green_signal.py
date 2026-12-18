@@ -24,7 +24,10 @@ def test_checks_job_runs_the_locked_suite_on_every_pull_request() -> None:
     assert any(str(step.get("uses", "")).startswith("actions/checkout") for step in steps)
     suite = [step for step in steps if step.get("name") == "Repository tests"]
     assert len(suite) == 1, suite
-    assert suite[0]["run"].split("\n")[0].startswith(SUITE_COMMAND), suite[0]
+    # One simple command: the locked suite and its options, with nothing after it that could swallow
+    # the exit status (`|| true`, a pipe) or run something else in its place.
+    command = suite[0]["run"].strip()
+    assert command.startswith(SUITE_COMMAND + " ") and not set(command) & set("|&;\n`$()<>"), suite[0]
     for key in SKIPPING_KEYS:
         assert key not in job, f"the checks job sets {key}"
         assert key not in suite[0], f"the Repository tests step sets {key}"

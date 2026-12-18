@@ -7,10 +7,12 @@ touching the artifact, fails a phase whose agent or probe changed the primary ch
 the streams it can see when a phase fails.
 
 Every scenario drives the script with fake agent and probe commands in a throwaway repository. The
-repository and its accepted preflight are built once per worker and copied per test: the gate's
-state lives under `<repo>/.git/adversarial-pipeline` and names no absolute path, so a copy is
-accepted as it stands. Nothing here sleeps to let time pass: a test that needs the agent to be
-running waits for a file the agent writes, and one that needs a process gone reads /proc.
+starting states (an accepted preflight; an accepted sweep and hunt after it; a linked worktree with
+its own preflight) are built once per session for every xdist worker and copied per test: the
+gate's state lives under `<repo>/.git/adversarial-pipeline` and names no absolute path, so a copy
+is accepted as it stands. A test that needs the agent to be running waits for a file the agent
+writes, and one that needs a process gone reads /proc. The only real time a test waits out is a
+deadline or a progress line of the script itself, which counts in whole wall-clock seconds.
 """
 
 import errno
@@ -80,8 +82,27 @@ class Gate:
         return self.repo / ".git" / "config.worktree"
 
     @property
+    def sib(self) -> Path:
+        """The linked worktree of the `linked` state."""
+        return self.base / "sib"
+
+    @property
+    def sib_config(self) -> Path:
+        """The linked worktree's own config.worktree."""
+        return self.repo / ".git" / "worktrees" / "sib" / "config.worktree"
+
+    @property
+    def head(self) -> str:
+        return (self.repo / ".git" / "refs" / "heads" / self.branch).read_text().strip()
+
+    @property
     def branch(self) -> str:
         return (self.repo / ".git" / "HEAD").read_text().strip().removeprefix("ref: refs/heads/")
+
+    def worktrees(self) -> list[str]:
+        """The linked worktrees git has registered for the repository."""
+        registered = self.repo / ".git" / "worktrees"
+        return sorted(p.name for p in registered.iterdir()) if registered.is_dir() else []
 
     def artifact(self, phase: str) -> Path:
         return self.repo / self.rel[phase]
@@ -115,39 +136,102 @@ class Gate:
         return run_script(*self.args("record", phase, "--model", "m", *extra), env=self.env)
 
 
-@pytest.fixture(scope="module")
-def template(tmp_path_factory) -> Gate:
-    """Built once per worker and never written to again: each test works in a copy."""
-    base = tmp_path_factory.mktemp("failfast-template")
+PATHS_FILE = "artifact-paths.txt"   # in a template: `<phase> <path relative to the repository>` lines
+
+
+def preflight(gate: Gate, repo: Path) -> None:
+    done = run_script("preflight", "--full-suite", "on", "--repo", str(repo), "--base", "HEAD",
+                      "--test-cmd", "true", "--scratch", str(gate.scratch), env=gate.env)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def build_preflighted(base: Path) -> None:
+    """A repository with one commit and an accepted preflight. `git init` copies no template, so the
+    hooks directory exists and is empty and a copy is a handful of files."""
     gate = Gate(base, {})
     for name in ("repo", "session-scratch", "runtime-tmp"):
         (base / name).mkdir()
-    git(gate.repo, "init", "-q")
+    git(gate.repo, "init", "-q", "--template=")
+    (gate.repo / ".git" / "hooks").mkdir()
     with open(gate.config, "a") as fh:
         fh.write("[user]\n\temail = agent-skills@example.com\n\tname = agent-skills\n")
     (gate.repo / "tracked.txt").write_text("one\n")
     git(gate.repo, "add", "tracked.txt")
     git(gate.repo, "commit", "-qm", "init")
-    preflight = run_script(
-        "preflight", "--full-suite", "on", "--repo", str(gate.repo), "--base", "HEAD", "--test-cmd", "true",
-        "--scratch", str(gate.scratch), env=gate.env,
-    )
-    assert preflight.returncode == 0, preflight.stdout + preflight.stderr
+    preflight(gate, gate.repo)
     listed = run_script("paths", "--repo", str(gate.repo), "--base", "HEAD", env=gate.env)
     assert listed.returncode == 0, listed.stdout + listed.stderr
+    rel = {}
     for line in listed.stdout.splitlines():
         name, _, path = line.partition(" ")
         if path.startswith(str(gate.repo)):
-            gate.rel[name] = str(Path(path).relative_to(gate.repo))
-    assert {"sweep", "hunt", "arbitrate"} <= set(gate.rel), listed.stdout
-    return gate
+            rel[name] = str(Path(path).relative_to(gate.repo))
+    assert {"sweep", "hunt", "arbitrate"} <= set(rel), listed.stdout
+    (base / PATHS_FILE).write_text("".join(f"{name} {path}\n" for name, path in rel.items()))
+
+
+def load(base: Path) -> Gate:
+    lines = (base / PATHS_FILE).read_text().splitlines()
+    return Gate(base, dict(line.split(" ", 1) for line in lines))
+
+
+def relocate_worktree(gate: Gate, built_at: Path) -> None:
+    """A linked worktree and its repository name each other by absolute path: point both at the copy."""
+    for link in (gate.sib / ".git", gate.repo / ".git" / "worktrees" / "sib" / "gitdir"):
+        link.write_text(link.read_text().replace(str(built_at), str(gate.base)))
+
+
+@pytest.fixture(scope="session")
+def templates(build_once):
+    """`templates(name)`: a starting state, built once for all workers and never written to again."""
+
+    def derived(name: str, extend) -> Path:
+        def build(base: Path) -> None:
+            shutil.copytree(templates("preflighted"), base, symlinks=True, dirs_exist_ok=True)
+            extend(load(base))
+        return build_once(f"failfast-{name}", build)
+
+    def hunted(gate: Gate) -> None:
+        assert_exit(gate.sweep(), 0)
+        assert_exit(gate.run("hunt"), 0, "hunt")
+
+    def sibling(gate: Gate) -> None:
+        git(gate.repo, "worktree", "add", "-q", "-b", "sib", str(gate.sib))
+        preflight(gate, gate.sib)
+
+    def templates(name: str) -> Path:
+        if name == "preflighted":
+            return build_once("failfast-preflighted", build_preflighted)
+        return derived(name, {"hunted": hunted, "sibling": sibling}[name])
+
+    return templates
+
+
+def copy_of(template: Path, tmp_path: Path) -> Gate:
+    base = tmp_path / "gate"
+    shutil.copytree(template, base, symlinks=True)
+    return load(base)
 
 
 @pytest.fixture
-def gate(template, tmp_path) -> Gate:
-    base = tmp_path / "gate"
-    shutil.copytree(template.base, base, symlinks=True)
-    return Gate(base, template.rel)
+def gate(templates, tmp_path) -> Gate:
+    """An accepted preflight, and nothing after it."""
+    return copy_of(templates("preflighted"), tmp_path)
+
+
+@pytest.fixture
+def hunted(templates, tmp_path) -> Gate:
+    """An accepted preflight, sweep and hunt: the state arbitration starts from."""
+    return copy_of(templates("hunted"), tmp_path)
+
+
+@pytest.fixture
+def linked(templates, tmp_path) -> Gate:
+    """A second worktree of the repository, `sib` on its own branch, with its own accepted preflight."""
+    template = templates("sibling")
+    gate = copy_of(template, tmp_path)
+    relocate_worktree(gate, template)
+    return gate
 
 
 def completion_lines(stderr: str, phase: str = "sweep") -> list[str]:
@@ -221,10 +305,14 @@ def release(fifo: Path, proc: subprocess.Popen) -> None:
 
 
 def run_until_started(gate: Gate, started: Path, attempt, reset=lambda: None) -> subprocess.CompletedProcess:
-    """A phase killed by its deadline, in which the command under test did start. The deadline is
-    counted in whole seconds from the phase start, so on a loaded machine the shortest one can
-    expire first; the attempt is then repeated with a longer one instead of always waiting for it."""
-    for seconds in ("2", "6", "30"):
+    """A phase killed by its deadline, in which the command under test did start. The script counts
+    the deadline in whole wall-clock seconds, so `--timeout 1` expires at the next second boundary:
+    the attempt is launched early in a second, and when the boundary still comes first (a loaded
+    machine) it is repeated with a longer deadline instead of always waiting for a long one."""
+    for seconds in ("1", "2", "6", "30"):
+        into_second = time.time() % 1
+        if into_second > 0.3:
+            time.sleep(1 - into_second)
         result = attempt(seconds)
         assert_exit(result, 19)
         if started.exists():
@@ -405,41 +493,46 @@ def test_a_passing_probe_gets_the_model_verbatim_in_a_fresh_directory_outside_th
     assert gate.stamp("sweep").exists()
 
 
-def test_progress_is_reported_on_stderr_while_the_probe_and_then_the_agent_run(gate):
-    """The probe names the model only through the exported variable, which is a supported channel."""
-    probe_go, agent_go = gate.base / "probe-go", gate.base / "agent-go"
-    os.mkfifo(probe_go)
-    os.mkfifo(agent_go)
+def run_until_progress(gate: Gate, state: str, probe: str, agent: str, go: Path) -> subprocess.CompletedProcess:
+    """Run a sweep whose probe or agent blocks on the FIFO `go`, and release it once a progress line
+    with the given availability state is on stderr. The first line of a command comes at the next
+    whole second, so this waits for the script's clock and for nothing else."""
+    os.mkfifo(go)
     stderr_path = gate.base / "gate-stderr.txt"
+    pattern = re.compile(
+        rf"phase=sweep elapsed=\d+s timeout=900s model=gpt-6\.2-sol; availability check: {state}$", re.M)
     with open(stderr_path, "w") as stderr:
         proc = subprocess.Popen(
-            ["bash", str(SCRIPT), *gate.args(
-                "run", "sweep", "--model", "gpt-6.2-sol",
-                "--probe-cmd", f'test -n "$ADVERSARIAL_PROBE_MODEL"; read -r _ < {q(probe_go)}',
-                "--agent-cmd", then_ok(f"read -r _ < {q(agent_go)}"))],
+            ["bash", str(SCRIPT), *gate.args("run", "sweep", "--model", "gpt-6.2-sol",
+                                             "--probe-cmd", probe, "--agent-cmd", agent)],
             env=gate.env, cwd=str(ROOT), stdout=subprocess.DEVNULL, stderr=stderr,
         )
-
-    def beat(state: str):
-        pattern = re.compile(rf"phase=sweep elapsed=\d+s timeout=900s model=gpt-6\.2-sol; availability check: {state}$",
-                             re.M)
-        return lambda: pattern.search(stderr_path.read_text())
-
     try:
-        wait_for(beat("running"), "a progress line appeared while the probe ran", proc)
-        release(probe_go, proc)
-        wait_for(beat("probe ok"), "a progress line appeared while the agent ran", proc)
-        release(agent_go, proc)
+        wait_for(lambda: pattern.search(stderr_path.read_text()), f"a progress line said {state!r}", proc)
+        release(go, proc)
         proc.wait(timeout=WAIT)
     finally:
         if proc.poll() is None:
             proc.kill()
-    result = subprocess.CompletedProcess(proc.args, proc.returncode, "", stderr_path.read_text())
+    return subprocess.CompletedProcess(proc.args, proc.returncode, "", stderr_path.read_text())
+
+
+def test_progress_is_reported_on_stderr_while_the_probe_runs(gate):
+    """The probe names the model only through the exported variable, which is a supported channel."""
+    go = gate.base / "probe-go"
+    result = run_until_progress(gate, "running", f'test -n "$ADVERSARIAL_PROBE_MODEL"; read -r _ < {q(go)}',
+                                OK_AGENT, go)
+    assert_exit(result, 0)
+
+
+def test_progress_is_reported_on_stderr_while_the_agent_runs_and_never_reaches_the_artifact(gate):
+    go = gate.base / "agent-go"
+    result = run_until_progress(gate, "probe ok", ": {model}", then_ok(f"read -r _ < {q(go)}"), go)
     assert_exit(result, 0)
     assert gate.artifact("sweep").read_text() == "REVIEW-RAN: yes\nsweep ok\n", "progress leaked into the artifact"
 
 
-def test_a_probe_that_times_out_or_has_no_model_fails_the_phase_before_the_agent(gate):
+def test_a_probe_with_no_model_or_past_its_own_timeout_fails_the_phase_before_the_agent(gate):
     ran = gate.base / "agent-ran"
     agent = then_ok(f"touch {q(ran)}")
     unnamed = gate.sweep("--probe-cmd", ": {model}", agent=agent, model=None)
@@ -449,9 +542,16 @@ def test_a_probe_that_times_out_or_has_no_model_fails_the_phase_before_the_agent
     slow = gate.sweep("--probe-cmd", ": {model}; sleep 60", "--probe-timeout", "1", agent=agent)
     assert_exit(slow, 20)
     assert "--probe-timeout" in slow.stderr, slow.stderr
-    # The phase deadline is shorter than the probe's own: the phase timeout kills it, exit 19. A probe
-    # left to run would end on its own inside its 90s limit, so the status proves the bound.
-    bounded = gate.sweep("--probe-cmd", ": {model}; sleep 60", "--timeout", "1", "--probe-timeout", "90", agent=agent)
+    assert not ran.exists(), "the agent ran although the availability check failed"
+    assert not gate.artifact("sweep").exists() and not gate.stamp("sweep").exists()
+
+
+def test_a_probe_never_runs_past_the_phase_deadline(gate):
+    """The phase deadline is shorter than the probe's own: the phase timeout kills it, exit 19. A
+    probe left to run would end on its own inside its 90s limit, so the status proves the bound."""
+    ran = gate.base / "agent-ran"
+    bounded = gate.sweep("--probe-cmd", ": {model}; sleep 60", "--timeout", "1", "--probe-timeout", "90",
+                         agent=then_ok(f"touch {q(ran)}"))
     assert_exit(bounded, 19)
     assert "--timeout" in bounded.stderr, bounded.stderr
     assert not ran.exists(), "the agent ran although the availability check failed"
@@ -521,10 +621,14 @@ def test_a_failed_agent_is_diagnosed_and_neither_recorded_nor_shown_by_the_next_
     assert not gate.artifact("sweep").exists() and not gate.stamp("sweep").exists()
 
 
-def test_a_missing_or_unattested_report_is_rejected(gate):
+def test_a_missing_report_is_rejected(gate):
     missing = gate.sweep(agent="true")
     assert_exit(missing, 15)
     assert "no report" in missing.stderr, missing.stderr
+    assert not gate.stamp("sweep").exists()
+
+
+def test_an_unattested_report_is_rejected(gate):
     unattested = gate.sweep(agent='{ printf "sweep ok\\n"; } > {output_file}')
     assert_exit(unattested, 17)
     assert "phase=sweep exit=17 model=m" in unattested.stderr, unattested.stderr
@@ -642,12 +746,15 @@ def test_an_interrupted_gate_kills_its_agents_group_reports_the_signal_and_canno
 ON_WORKTREE = 'if [ "$1" = worktree ] && [ "$2" = {verb} ]; then {action}; fi'
 
 
-def test_a_failed_checkout_keeps_gits_status_and_a_refused_cleanup_keeps_the_phases(gate):
+def test_a_failed_checkout_keeps_gits_status(gate):
     for status in (128, 137):   # 137 is also what a SIGKILL leaves: a fast one is git's own failure
         env = fake_git(gate, ON_WORKTREE.format(verb="add", action=f"exit {status}"))
         failed = gate.sweep("--timeout", "600", env=env)
         assert_exit(failed, status)
         assert not gate.stamp("sweep").exists()
+
+
+def test_a_refused_checkout_cleanup_keeps_the_phases_status(gate):
     env = fake_git(gate, ON_WORKTREE.format(verb="remove", action="echo 'refusing to remove' >&2; exit 1"))
     kept = gate.sweep(agent="exit 1", env=env)
     assert_exit(kept, 15)
@@ -662,17 +769,18 @@ def test_a_checkout_that_stalls_past_the_deadline_is_killed_and_leaves_nothing(g
     env = fake_git(gate, ON_WORKTREE.format(verb="add", action=f"touch {q(started)}; exec sleep 300"))
     run_until_started(gate, started, lambda seconds: gate.sweep("--timeout", seconds, env=env))
     assert not list(gate.scratch.rglob("adversarial-checkout.*")), "the stalled checkout's directory was kept"
-    assert git(gate.repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+    assert not gate.worktrees(), "the stalled checkout is still registered with git"
     assert not gate.stamp("sweep").exists()
 
 
-# --- a failed re-run discards the earlier acceptance, and arbitration delivers its report -----------
+# --- arbitration delivers its report, and a failed re-run discards the earlier acceptance -----------
 
-def test_arbitration_delivers_its_report_and_a_failed_rerun_discards_every_later_phase(gate):
-    assert_exit(gate.sweep(), 0)
-    assert_exit(gate.run("hunt"), 0, "hunt")
-    body = '{ printf "REVIEW-RAN: yes\\nARBITRATION-BODY\\n%s\\n" "$(head -c 70000 /dev/zero | tr \'\\\\0\' x)"; }'
-    arbitrate = gate.run("arbitrate", agent=f"{body} > {{output_file}}")
+ARBITER = ('{ printf "REVIEW-RAN: yes\\nARBITRATION-BODY\\n%s\\n" "$(head -c 70000 /dev/zero | tr \'\\\\0\' x)"; }'
+           " > {output_file}")
+
+
+def test_arbitration_delivers_its_report_on_stdout_before_the_completion_line(hunted):
+    arbitrate = hunted.run("arbitrate", agent=ARBITER)
     assert_exit(arbitrate, 0, "arbitrate")
     assert "ARBITRATION-BODY" in arbitrate.stdout, arbitrate.stdout
     # The report is echoed, then the artifact line, then the completion line.
@@ -681,14 +789,18 @@ def test_arbitration_delivers_its_report_and_a_failed_rerun_discards_every_later
     named = next(i for i, line in enumerate(lines) if line.startswith("Phase arbitrate -> "))
     assert named < done, lines
     assert done == len(lines) - 1 or lines[done + 1].startswith("WARNING:"), lines
-    # A report that cannot reach stdout: the phase is accepted, and the run still exits 1.
-    with open("/dev/full", "w") as full:
-        undelivered = gate.run("arbitrate", agent=f"{body} > {{output_file}}", stdout=full, stderr=subprocess.PIPE)
-    assert_exit(undelivered, 1, "arbitrate")
-    assert gate.stamp("arbitrate").exists(), "the accepted phase lost its stamp"
 
-    # A sweep re-run whose probe fails discards the accepted sweep and the phases after it.
-    assert gate.stamp("sweep").exists() and gate.stamp("hunt").exists(), "the first run was not accepted"
+
+def test_an_arbitration_report_that_cannot_reach_stdout_is_accepted_and_the_run_exits_1(hunted):
+    with open("/dev/full", "w") as full:
+        undelivered = hunted.run("arbitrate", agent=ARBITER, stdout=full, stderr=subprocess.PIPE)
+    assert_exit(undelivered, 1, "arbitrate")
+    assert hunted.stamp("arbitrate").exists(), "the accepted phase lost its stamp"
+
+
+def test_a_failed_rerun_discards_the_accepted_phase_and_every_phase_after_it(hunted):
+    gate = hunted
+    assert gate.stamp("sweep").exists() and gate.stamp("hunt").exists(), "the starting state was not accepted"
     ran = gate.base / "agent-ran"
     dossiers = len(list(gate.scratch.rglob("sweep-dossier.md")))
     rerun = gate.sweep("--probe-cmd", ": {model}; echo 'rate limit exceeded' >&2; exit 7",
@@ -723,16 +835,29 @@ def assert_tripped(gate: Gate, what: str, *tokens: str) -> None:
     assert not gate.stamp("sweep").exists(), what
 
 
-def test_every_part_of_the_fingerprint_fails_the_phase_and_no_part_stores_the_hooks_path(gate):
-    repo = gate.repo
+def baseline_with_a_hooks_path(gate: Gate) -> Path:
+    """A dossier's baseline of a checkout with a dirty tracked file (so a staged or further edit
+    moves one component, not two) and an effective hooks directory outside the repository; then a
+    valid report, so only the comparison can refuse a record."""
     hooks = gate.base / "tok3n-hooks-path"
     hooks.mkdir()
-    git(repo, "config", "core.hooksPath", str(hooks))
-    tracked = repo / "tracked.txt"
-    tracked.write_text("one\ndirty\n")   # so a staged or further edit moves one component, not two
+    with open(gate.config, "a") as fh:
+        fh.write(f"[core]\n\thooksPath = {hooks}\n")
+    (gate.repo / "tracked.txt").write_text("one\ndirty\n")
     gate.dossier()
     gate.artifact("sweep").write_text("REVIEW-RAN: yes\nsweep ok\n")
+    return hooks
 
+
+def assert_restored_is_accepted(gate: Gate) -> None:
+    accepted = gate.record()
+    assert accepted.returncode == 0, f"a restored checkout was not accepted: {accepted.stdout}{accepted.stderr}"
+    assert gate.stamp("sweep").exists()
+
+
+def test_a_change_to_the_status_the_diff_or_the_index_fails_the_phase(gate):
+    repo, tracked = gate.repo, gate.repo / "tracked.txt"
+    baseline_with_a_hooks_path(gate)
     git(repo, "add", "tracked.txt")      # the status moves, the diff against HEAD does not
     assert_tripped(gate, "status of a tracked file")
     git(repo, "reset", "-q")
@@ -744,24 +869,25 @@ def test_every_part_of_the_fingerprint_fails_the_phase_and_no_part_stores_the_ho
     index.write_bytes(b"garbage")
     assert_tripped(gate, "unreadable index", "status, the diff")
     index.write_bytes(saved)
+    assert_restored_is_accepted(gate)
+
+
+def test_a_new_file_in_the_checkout_or_either_hooks_dir_fails_the_phase_and_the_hooks_path_is_not_stored(gate):
+    hooks = baseline_with_a_hooks_path(gate)
     for what, path in (
-        ("untracked file", repo / "new-untracked.txt"),
-        ("default hooks dir", repo / ".git" / "hooks" / "post-checkout"),
+        ("untracked file", gate.repo / "new-untracked.txt"),
+        ("default hooks dir", gate.repo / ".git" / "hooks" / "post-checkout"),
         ("effective hooks dir", hooks / "pre-commit"),
     ):
         path.write_text("")
         assert_tripped(gate, what)
         path.unlink()
-
-    accepted = gate.record()
-    assert accepted.returncode == 0, f"a restored checkout was not accepted: {accepted.stdout}{accepted.stderr}"
-    assert gate.stamp("sweep").exists()
+    assert_restored_is_accepted(gate)
     assert b"tok3n-hooks-path" not in gate.state_bytes(), "the effective hooks path was stored"
 
 
-def test_a_config_file_created_deleted_or_made_unparseable_fails_the_phase(gate):
+def test_a_config_worktree_created_or_unparseable_or_a_config_deleted_fails_the_phase(gate):
     config, own = gate.config, gate.worktree_config
-    saved = config.read_bytes()
     gate.dossier()   # baseline: config present, config.worktree absent
     gate.artifact("sweep").write_text("REVIEW-RAN: yes\nsweep ok\n")
     own.write_text("[core]\n\tx = 1\n")
@@ -771,8 +897,11 @@ def test_a_config_file_created_deleted_or_made_unparseable_fails_the_phase(gate)
     own.unlink()
     config.unlink()
     assert_tripped(gate, "config deleted", "config was deleted")
-    config.write_bytes(saved)
 
+
+def test_a_config_worktree_deleted_or_a_config_created_fails_the_phase(gate):
+    config, own = gate.config, gate.worktree_config
+    saved = config.read_bytes()
     own.write_text("")
     config.unlink()
     gate.dossier()   # baseline: config absent, config.worktree present and empty
@@ -783,8 +912,7 @@ def test_a_config_file_created_deleted_or_made_unparseable_fails_the_phase(gate)
     config.write_bytes(saved)
     assert_tripped(gate, "config created", "config was created")
     config.unlink()
-    accepted = gate.record()
-    assert accepted.returncode == 0, f"a restored checkout was not accepted: {accepted.stdout}{accepted.stderr}"
+    assert_restored_is_accepted(gate)
 
 
 def test_an_agent_that_moves_head_fails_its_own_run(gate):
@@ -856,12 +984,14 @@ def test_a_probe_that_changes_the_shared_config_fails_the_phase_before_the_agent
     assert not gate.stamp("sweep").exists()
 
 
-def test_other_branches_entries_and_formatting_are_not_changes_unless_head_is_detached(gate):
+def test_another_branchs_entries_formatting_and_a_comment_only_config_worktree_are_not_changes(gate):
     r, config = q(gate.repo), gate.config
     config.write_text(
         "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n"
         "[user]\n\temail = agent-skills@example.com\n\tname = agent-skills\n"
     )
+    # A config.worktree with nothing in it parses: it is not the same as an unparseable one.
+    gate.worktree_config.write_text("# only a comment\n")
     # The fingerprint is git's parse, sorted: comments, spacing, case and order do not count.
     rewritten = (
         "# reordered\\n[USER]\\n  NAME=agent-skills\\n[user]\\n\\tEmail = agent-skills@example.com\\n\\n"
@@ -871,12 +1001,13 @@ def test_other_branches_entries_and_formatting_are_not_changes_unless_head_is_de
     accepted = gate.sweep(agent=then_ok(f"printf '{rewritten}' > {q(config)}",
                                         f"git -C {r} config branch.other.remote origin"))
     assert_exit(accepted, 0)
-    assert "branch.other.remote = origin" in git(gate.repo, "config", "--list").replace("=", " = ")
+    written = config.read_text()
+    assert "# reordered" in written and "remote = origin" in written, f"the agent's writes did not land: {written}"
 
-    # On a detached HEAD no branch is checked out, so no branch's entries are left out.
-    head = git(gate.repo, "rev-parse", "HEAD")
-    (gate.repo / ".git" / "HEAD").write_text(head + "\n")
-    detached = gate.sweep(agent=then_ok(f"git -C {r} config branch.another.remote origin"))
+
+def test_on_a_detached_head_no_branchs_entries_are_left_out(gate):
+    (gate.repo / ".git" / "HEAD").write_text(gate.head + "\n")
+    detached = gate.sweep(agent=then_ok(f"git -C {q(gate.repo)} config branch.another.remote origin"))
     assert_exit(detached, 18)
     assert config_changes(detached.stderr) == {"config added": '"branch.another.remote"'}
 
@@ -911,16 +1042,12 @@ def test_an_unreadable_primary_checkout_at_launch_fails_before_the_agent(gate):
     assert not ran.exists(), "the agent ran without a tripwire baseline"
     assert not gate.stamp("sweep").exists()
 
-    # A config.worktree with nothing in it parses: it is not the same as an unparseable one.
-    own.write_text("# only a comment\n")
-    assert_exit(gate.sweep(agent=agent), 0)
-    assert ran.exists()
-
 
 def test_a_config_value_git_rejects_is_never_shown_and_cleanup_removes_the_kept_checkout(gate):
     """A syntactically valid config with an invalid typed value: git's own error quotes the value,
     in the fingerprint and in the checkout teardown that follows the phase."""
     repo = gate.repo
+    saved = gate.config.read_bytes()
     result = gate.sweep(agent=then_ok(f"git -C {q(repo)} config core.filemode tok3n-typed"))
     assert_exit(result, 18)
     assert config_changes(result.stderr) == {"config changed": '"core.filemode"'}
@@ -931,47 +1058,53 @@ def test_a_config_value_git_rejects_is_never_shown_and_cleanup_removes_the_kept_
     registry = repo / ".git" / "adversarial-pipeline" / "checkouts.registry"
     kept = [line for line in registry.read_text().splitlines() if line]
     assert len(kept) == 1 and Path(kept[0]).is_dir(), kept
-    git(repo, "config", "core.filemode", "true")
+    assert len(gate.worktrees()) == 1, "the kept checkout is not registered with git"
+    gate.config.write_bytes(saved)
     cleanup = run_script("cleanup", kept[0], "--repo", str(repo), env=gate.env)
     assert cleanup.returncode == 0, cleanup.stdout + cleanup.stderr
     assert not Path(kept[0]).exists(), kept[0]
-    assert kept[0] not in git(repo, "worktree", "list", "--porcelain")
+    assert not gate.worktrees(), "git still has the removed checkout registered"
     assert kept[0] not in registry.read_text()
 
 
-def test_a_sibling_worktrees_writes_are_accepted_and_a_linked_primary_compares_its_own_config(gate):
-    repo, sib = gate.repo, gate.base / "sib"
-    git(repo, "worktree", "add", "-q", "-b", "sib", str(sib))
-    own = Path(git(sib, "rev-parse", "--path-format=absolute", "--git-path", "config.worktree"))
-    assert own.parent != repo / ".git", own
-    section = "printf '[core]\\n\\tx = 1\\n' > "
-    # From the main checkout: a sibling session's branch entries in the shared config, its own
-    # branch's included, and its own config.worktree, are not this checkout's.
-    sibling_writes = then_ok(
-        f"git -C {q(sib)} config branch.x.remote origin",
-        f"git -C {q(sib)} config branch.x.merge refs/heads/x",
-        f"git -C {q(sib)} config branch.sib.remote origin",
-        f"git -C {q(sib)} config --unset branch.x.merge",
-        section + q(own),
-    )
-    assert_exit(gate.sweep(agent=sibling_writes), 0)
-    assert "branch.sib.remote=origin" in git(repo, "config", "--list"), "the sibling writes did not land"
+SECTION = "printf '[core]\\n\\tx = 1\\n' > "   # an agent command that writes a config file whole
 
-    # From the linked worktree, after its own preflight: the main worktree's config.worktree is not
-    # its own...
-    preflight = run_script("preflight", "--full-suite", "on", "--repo", str(sib), "--base", "HEAD",
-                           "--test-cmd", "true", "--scratch", str(gate.scratch), env=gate.env)
-    assert preflight.returncode == 0, preflight.stdout + preflight.stderr
-    assert_exit(gate.sweep(agent=then_ok(section + q(gate.worktree_config)), repo=sib), 0)
-    # ...and its own is compared in full, another branch's entries included.
-    failed = gate.sweep(agent=then_ok(f"git config --file {q(own)} branch.other.remote origin"), repo=sib)
+
+def test_a_sibling_worktrees_writes_are_accepted_from_the_main_checkout(linked):
+    """A sibling session's branch entries in the shared config, its own branch's included, and its
+    own config.worktree, are not this checkout's."""
+    sib = q(linked.sib)
+    sibling_writes = then_ok(
+        f"git -C {sib} config branch.x.remote origin",
+        f"git -C {sib} config branch.x.merge refs/heads/x",
+        f"git -C {sib} config branch.sib.remote origin",
+        f"git -C {sib} config --unset branch.x.merge",
+        SECTION + q(linked.sib_config),
+    )
+    assert_exit(linked.sweep(agent=sibling_writes), 0)
+    assert '[branch "sib"]\n\tremote = origin' in linked.config.read_text(), "the sibling writes did not land"
+    assert linked.sib_config.exists(), "the sibling's config.worktree was not written"
+
+
+def test_the_main_worktrees_config_worktree_is_not_a_linked_primarys_own(linked):
+    assert_exit(linked.sweep(agent=then_ok(SECTION + q(linked.worktree_config)), repo=linked.sib), 0)
+    assert linked.worktree_config.exists(), "the main worktree's config.worktree was not written"
+
+
+def test_a_linked_primarys_own_config_worktree_is_compared_in_full(linked):
+    """Another branch's entries included: only the shared config leaves those out."""
+    sib, own = linked.sib, linked.sib_config
+    failed = linked.sweep(agent=then_ok(f"git config --file {q(own)} branch.other.remote origin"), repo=sib)
     assert_exit(failed, 18)
     assert config_changes(failed.stderr) == {"config.worktree added": '"branch.other.remote"'}
-    # Unparseable at the baseline, it fails the phase before the agent and is named by its own path.
+
+
+def test_a_linked_primarys_unparseable_config_worktree_fails_before_the_agent_under_its_own_path(linked):
+    own = linked.sib_config
     own.write_text("[broken\n")
-    ran = gate.base / "agent-ran"
-    unreadable = gate.sweep(agent=then_ok(f"touch {q(ran)}"), repo=sib)
+    ran = linked.base / "agent-ran"
+    unreadable = linked.sweep(agent=then_ok(f"touch {q(ran)}"), repo=linked.sib)
     assert_exit(unreadable, 18)
     assert f"git could not parse {own})" in unreadable.stderr, unreadable.stderr
-    assert f"{gate.config})" not in unreadable.stderr, unreadable.stderr
+    assert f"{linked.config})" not in unreadable.stderr, unreadable.stderr
     assert not ran.exists(), "the agent ran without a tripwire baseline"

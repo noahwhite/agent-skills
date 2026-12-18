@@ -8,14 +8,13 @@ dossier input.
 Every test drives the real script with fake agents in a throwaway repository.
 
 Speed: the expensive states (a repository, an accepted run, a run that reused it) are built once
-per session as templates under the session's temporary directory, shared by every xdist worker
-behind a file lock. A test that runs the script works on its own copy of a template; a template is
-only ever read. The script keeps no absolute path that a copy invalidates: the run store lives
-under the repository's git directory and is keyed by commit ids, which the fixed dates make the
-same in every copy.
+per session as templates through conftest's `build_once`, shared by every xdist worker. A test that
+runs the script works on its own copy of a template; a template is only ever read. The script keeps
+no absolute path that a copy invalidates: the run store lives under the repository's git directory
+and is keyed by commit ids, which the fixed dates make the same in every copy. For the same reason a
+run built in one copy can be grafted into another copy's store.
 """
 
-import fcntl
 import hashlib
 import json
 import os
@@ -221,6 +220,13 @@ class Gate:
         ok(self.run_phase("arbitrate", f"{tag}-arbitrate", base, no_sweep=True))
         return self.run_dir(base)
 
+    def graft(self, donor: "Gate") -> None:
+        """Adds the donor's runs and retained arbitration rounds to this store. The donor was built
+        from the same commits, so its runs name commits this repository has."""
+        for part in ("runs", "arbitration-rounds"):
+            if (donor.store / part).exists():
+                shutil.copytree(donor.store / part, self.store / part, dirs_exist_ok=True)
+
     # what a template's own script runs printed, kept for the tests that assert on them
     def keep(self, name: str, result: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
         path = self.root / "kept.json"
@@ -266,7 +272,11 @@ def delta_run_name(gate: Gate) -> str:
 #   regate    accepted + an empty commit E + the preflight for A..E
 #   reused    regate + sweep and hunt, both reused from A-B
 #   chained   reused + arbitrate: the accepted run A-E, whose sweep and hunt came from A-B
-#   two-runs  accepted + a second accepted run M-B at the same head, in the --no-sweep mode
+#   attempt   fresh + a run M-B in the --no-sweep mode that got as far as a failed arbitration
+#   second    attempt + a passing arbitration: the accepted run M-B, and no run A-B
+#
+# `attempt` and `second` hold only the run M-B, so they build beside the A-B chain, not after it;
+# a test grafts that run into its copy of `accepted` to get both runs at the one head B.
 
 def _build_fresh(g: Gate) -> None:
     init_repo(g.repo, g.env)
@@ -310,8 +320,15 @@ def _build_chained(g: Gate) -> None:
     ok(g.keep("regate-arbitrate", g.run_phase("arbitrate", "regate-arbitrate")))
 
 
-def _build_two_runs(g: Gate) -> None:
-    g.accept_without_sweep("mid", "second")
+def _build_attempt(g: Gate) -> None:
+    ok(g.preflight("mid"))
+    ok(g.run_phase("hunt", "second-hunt", base="mid", no_sweep=True))
+    failed = g.run_phase("arbitrate", "failed-arbitrate", base="mid", no_sweep=True, text=NOT_A_REVIEW)
+    assert failed.returncode != 0, failed.stdout + failed.stderr
+
+
+def _build_second(g: Gate) -> None:
+    ok(g.run_phase("arbitrate", "second-arbitrate", base="mid", no_sweep=True))
 
 
 TEMPLATES = {
@@ -322,55 +339,40 @@ TEMPLATES = {
     "regate": ("accepted", _build_regate),
     "reused": ("regate", _build_reused),
     "chained": ("reused", _build_chained),
-    "two-runs": ("accepted", _build_two_runs),
+    "attempt": ("fresh", _build_attempt),
+    "second": ("attempt", _build_second),
 }
 
 
-def copy_root(src: Path, dest: Path) -> Path:
-    shutil.copytree(src, dest, symlinks=True)
-    return dest
+def build_template(build_once, name: str) -> Path:
+    """The template's root, built at most once per session, on a copy of its parent template."""
+    parent, builder = TEMPLATES[name]
 
+    def build(root: Path) -> None:
+        if parent is not None:
+            shutil.copytree(build_template(build_once, parent), root, symlinks=True,
+                            dirs_exist_ok=True)
+        builder(Gate(root))
 
-def build_template(shared: Path, name: str) -> Path:
-    """The template's root, built at most once per session: workers serialize on a file lock."""
-    final, ready = shared / name, shared / f"{name}.ready"
-    if ready.exists():
-        return final
-    with open(shared / f"{name}.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not ready.exists():
-            if final.exists():   # an earlier build of it failed part-way
-                shutil.rmtree(final)
-            parent, builder = TEMPLATES[name]
-            if parent is None:
-                final.mkdir()
-            else:
-                copy_root(build_template(shared, parent), final)
-            builder(Gate(final))
-            ready.touch()
-    return final
-
-
-@pytest.fixture(scope="session")
-def shared_templates(tmp_path_factory) -> Path:
-    base = tmp_path_factory.getbasetemp()
-    if os.environ.get("PYTEST_XDIST_WORKER"):
-        base = base.parent   # the session's directory, common to every worker
-    shared = base / "delta-reuse-templates"
-    shared.mkdir(exist_ok=True)
-    return shared
+    return build_once(f"delta-reuse-{name}", build)
 
 
 @pytest.fixture
-def template(shared_templates):
+def template(build_once):
     """template(name) -> a Gate on the shared template itself. Read its files; never run on it."""
-    return lambda name: Gate(build_template(shared_templates, name))
+    return lambda name: Gate(build_template(build_once, name))
 
 
 @pytest.fixture
-def gate_from(shared_templates, tmp_path):
-    """gate_from(name) -> a Gate on this test's own copy of the template."""
-    return lambda name: Gate(copy_root(build_template(shared_templates, name), tmp_path / name))
+def gate_from(build_once, tmp_path):
+    """gate_from(name) -> a Gate on this test's own copy of the template; with `graft`, the copy's
+    store also holds the runs of that other template."""
+    def make(name: str, graft: str | None = None) -> Gate:
+        gate = Gate(shutil.copytree(build_template(build_once, name), tmp_path / name, symlinks=True))
+        if graft is not None:
+            gate.graft(Gate(build_template(build_once, graft)))
+        return gate
+    return make
 
 
 # --- AC1: delta base ------------------------------------------------------------------------------
@@ -530,7 +532,7 @@ def test_a_story_base_is_named_as_given_with_its_merge_base(gate_from):
 def test_delta_with_two_accepted_runs_at_one_head_asks_git_once_for_that_head(gate_from):
     """A-B and M-B share head B: the delta base is B whichever run the tie-break names, and
     `paths --delta` checks that head's ancestry and date once, not once per run."""
-    gate = gate_from("two-runs")
+    gate = gate_from("accepted", graft="second")
     head_b = gate.sha()
     head_c = gate.commit_change("three\n")
     assert gate.runs() == sorted(f"{gate.sha(base)}-{head_b}" for base in ("base", "mid"))
@@ -674,12 +676,10 @@ def test_reuse_refuses_at_exit_13_when_the_producing_run_no_longer_accepts(gate_
 def test_a_retry_refused_over_a_lapsed_donor_leaves_no_local_sweep_to_record(gate_from):
     """A sweep launched fresh, then retried after an identical-tree donor appeared and lapsed, must
     not leave the earlier local report acceptable to `record sweep`."""
-    gate = gate_from("accepted")
-    donor = gate.run_dir()
+    gate = gate_from("regate")
+    donor = gate.run_dir("base", "HEAD~1")
     aside = gate.root / "donor-not-there-yet"
     donor.rename(aside)
-    gate.commit_empty()
-    ok(gate.preflight())
     first = ok(gate.run_phase("sweep", "first-sweep"))
     assert gate.marker("first-sweep").exists() and one_reuse_line(first.stderr) == MISS_NONE
     # The donor with the same tree identity appears, already lapsed.
@@ -713,7 +713,8 @@ def test_a_hit_blocked_by_this_runs_own_predecessor_is_a_miss_at_exit_13(gate_fr
 def test_a_no_sweep_hunt_is_not_reused_into_a_sweep_run(gate_from):
     """Run M-B was accepted in the --no-sweep mode. A re-gate at B's tree with the sweep enabled
     launches both phases: that run has no sweep to give, and its hunt read no sweep report."""
-    gate = gate_from("two-runs")
+    gate = gate_from("accepted", graft="second")
+    assert (gate.run_dir("mid") / "arbitrate.accepted.log").exists()
     gate.commit_empty()
     ok(gate.preflight(base="mid"))
     for phase in ("sweep", "hunt"):
@@ -791,11 +792,11 @@ def test_a_two_hop_reuse_chain_follows_provenance(gate_from):
 def test_a_never_accepted_attempt_at_the_same_tree_does_not_block_a_fresh_phase(gate_from):
     """Run M-B gets as far as a failed arbitration while A-B, accepted, retains a round at B. A new
     head with M-B's tree identity must launch fresh, not treat M-B as lapsed."""
-    gate = gate_from("accepted")
-    ok(gate.preflight("mid"))
-    ok(gate.run_phase("hunt", "failed-hunt", base="mid", no_sweep=True))
-    failed = gate.run_phase("arbitrate", "failed-arbitrate", base="mid", no_sweep=True, text=NOT_A_REVIEW)
-    assert failed.returncode != 0, failed.stdout + failed.stderr
+    gate = gate_from("accepted", graft="attempt")
+    attempt = gate.run_dir("mid")
+    assert (attempt / "phase2-hunt.md.stamp").exists()
+    assert not (attempt / "arbitrate.accepted.log").exists()
+    assert (gate.run_dir() / "arbitrate.accepted.log").exists()
     gate.commit_empty()
     ok(gate.preflight("mid"))
     hunt = ok(gate.run_phase("hunt", "fresh-hunt", base="mid", no_sweep=True))

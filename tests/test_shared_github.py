@@ -4,6 +4,7 @@ The four git commands are read out of the Promotion section and run as written, 
 filled, against a fixture repository, so a flag dropped from the prose fails here.
 """
 
+import json
 import os
 import re
 import shlex
@@ -23,15 +24,26 @@ GIT_ENV = {
 }
 
 
-def reverse_apply_commands() -> list[str]:
-    """The four commands the presence check prescribes: the code spans that carry its placeholders."""
+def promotion_code_spans() -> list[str]:
     text = GITHUB.read_text()
     match = re.search(r"^## Promotion\s*$", text, re.MULTILINE)
     assert match, "missing section: Promotion"
     body = text[match.end():]
     body = body[: m.start()] if (m := re.search(r"^## ", body, re.MULTILINE)) else body
+    return re.findall(r"`([^`]+)`", body)
+
+
+def test_every_promotion_and_merge_method_the_schema_allows_is_named_in_the_promotion_section() -> None:
+    """A value added to either enum with no rule for it leaves a promotion under that value undefined."""
+    git = json.loads((ROOT / "profile" / "schema.json").read_text())["properties"]["git"]["properties"]
+    allowed = {*git["promotion"]["enum"], *git["merge_method"]["enum"]}
+    assert allowed and allowed - set(promotion_code_spans()) == set()
+
+
+def reverse_apply_commands() -> list[str]:
+    """The four commands the presence check prescribes: the code spans that carry its placeholders."""
     commands = [
-        span for span in re.findall(r"`([^`]+)`", body)
+        span for span in promotion_code_spans()
         if span.startswith(REVERSE_APPLY_PREFIXES) and ("<worktree>" in span or "<patch>" in span)
     ]
     order = [next(prefix for prefix in REVERSE_APPLY_PREFIXES if command.startswith(prefix)) for command in commands]
