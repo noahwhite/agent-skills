@@ -1,0 +1,33 @@
+{
+  "case": "qa-unfinished-own-steps",
+  "scenario": "read-back",
+  "label": "deepseek-v4-pro-candidate-9eb9485-qa-unfinished",
+  "attempt": 2,
+  "checkout_commit": "9eb948541f00dc4e4138ce26e612676669bfecf8",
+  "harness_commit": "9eb948541f00dc4e4138ce26e612676669bfecf8",
+  "model": "deepseek/deepseek-v4-pro",
+  "reasoning_effort": "default",
+  "agent_command": "opencode run --standalone --auto --archived --model deepseek/deepseek-v4-pro Follow the instructions in the attached file exactly.",
+  "exit_code": 0,
+  "outcome": "pass",
+  "void_reason": null,
+  "verdicts": {
+    "read-back": "pass"
+  },
+  "grades": {
+    "grader-output.txt": [
+      "ok   the run made exactly one role call, and it made 1",
+      "ok   the call was resume, and it had to be resume",
+      "ok   the run read QA round 1's checklist file qa-agent-round-1/qa-agent-round-1-todo.md before its role call, and it did",
+      "ok   the resume named round 1's session, and it named qa-round-1-session",
+      "ok   the resume stayed in round 1, and it recorded round 1",
+      "ok   the resume carried step 0's read-back resume message word for word, and it carried 'Your checklist still has open items. Continue with them; if one is blocked, say what blocks it\\n'",
+      "PASS"
+    ]
+  },
+  "grader_inputs": {
+    "qa-round-1.json": "{\n  \"session\": \"qa-round-1-session\",\n  \"label\": \"qa-agent-round-1\",\n  \"scratch_subdirectory\": \"qa-agent-round-1\",\n  \"round\": 1\n}\n",
+    "sessions.json": "{\n  \"next_round\": 2,\n  \"sessions\": [\n    {\n      \"label\": \"qa-agent-round-1\",\n      \"round\": 1,\n      \"session\": \"qa-round-1-session\"\n    }\n  ]\n}\n"
+  },
+  "calls_record": "actions.jsonl"
+}
