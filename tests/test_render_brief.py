@@ -903,13 +903,16 @@ def test_each_failure_exits_with_one_line_and_touches_nothing(case, skill_copy, 
         target.mkdir()
     before = snapshot(str(base))
     role_dir = os.path.join(scratch, "senior-engineer")
+    role_dir_mode = None
     if case == "write failure":
+        role_dir_mode = os.stat(role_dir).st_mode & 0o7777
         # A read-only role subdirectory: the temp file cannot be created (chmod leaves the mtime alone).
         os.chmod(role_dir, 0o555)
     try:
         result = run(*FAILURES[case](scratch, wt), script=skill_copy / "scripts" / "render-brief.py")
     finally:
-        os.chmod(role_dir, 0o755)
+        if role_dir_mode is not None:
+            os.chmod(role_dir, role_dir_mode)
     assert result.returncode != 0
     assert result.stdout == b""
     err = result.stderr.decode()
