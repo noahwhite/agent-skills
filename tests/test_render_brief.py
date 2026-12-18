@@ -883,6 +883,8 @@ def test_each_failure_exits_with_one_line_and_touches_nothing(case, skill_copy, 
     wt = os.path.realpath(tempfile.mkdtemp(prefix="worktree", dir=base))
     if case == "scratch symlink":
         os.symlink(scratch, scratch + "-link")
+    elif case == "worktree pattern":
+        os.mkdir(wt + "/sp ace")
     elif case == "worktree symlink":
         os.symlink(wt, wt + "-link")
     elif case == "worktree is a file":
@@ -914,6 +916,8 @@ def test_each_failure_exits_with_one_line_and_touches_nothing(case, skill_copy, 
     assert err.endswith("\n") and err.count("\n") == 1, err
     if "worktree" in case:
         assert "--worktree" in err, (case, err)
+    if case == "worktree pattern":
+        assert "does not match its pattern" in err, err
     assert "Traceback" not in err
     assert CANARY not in err
     assert snapshot(str(base)) == before
