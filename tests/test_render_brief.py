@@ -28,7 +28,7 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 LINKS = ["https://example.com/spike/report.md", "https://example.com/spike/notes?x=1&y=$W"]
 
 # The AC5 list: the parser accepts exactly these options and nothing else.
-ARGUMENTS = {"--role", "--story", "--path", "--scratch", "--round", "--environment", "--commit", "--link"}
+ARGUMENTS = {"--role", "--story", "--path", "--scratch", "--worktree", "--round", "--environment", "--commit", "--link"}
 
 CANARY = "CANARY-7f3a-brief-text"
 OLD = b"existing brief, untouched\n"
@@ -62,11 +62,17 @@ def render(*args: str, module=MODULE) -> tuple[Path, str]:
     return path, path.read_text(encoding="utf-8")
 
 
+def worktree_of(scratch: str) -> str:
+    """The engineer's worktree for a scratch directory: an existing realpath directory beside it."""
+    return scratch + "-wt"
+
+
 def new_scratch(base: Path, prefix: str = "scratch") -> str:
     """A realpath scratch directory with both kinds of role subdirectory, under a pattern-safe base."""
     scratch = os.path.realpath(tempfile.mkdtemp(prefix=prefix, dir=base))
     for sub in ("senior-engineer", "qa-agent-round-1", "qa-agent-round-2"):
         os.mkdir(os.path.join(scratch, sub))
+    os.mkdir(worktree_of(scratch))
     return scratch
 
 
@@ -76,7 +82,8 @@ def scratch(tmp_path_factory) -> str:
 
 
 def engineer_args(scratch: str, path: str = "deployed") -> list[str]:
-    return ["--role", "engineer", "--story", "ABC-123", "--path", path, "--scratch", scratch]
+    return ["--role", "engineer", "--story", "ABC-123", "--path", path, "--scratch", scratch,
+            "--worktree", worktree_of(scratch)]
 
 
 def qa_args(scratch: str, path: str = "deployed", *extra: str, round_: str = "1") -> list[str]:
@@ -163,6 +170,7 @@ def test_each_render_writes_only_its_derived_file(scratch):
     assert listing["senior-engineer"]() == ["senior-engineer-brief.md"]
     assert listing["qa-agent-round-1"]() == []
     assert "ABC-123" in text and "\npath: spike\n" in text
+    assert f"\nworktree: {worktree_of(scratch)}\n" in text
     assert f"{scratch}/senior-engineer/" in text
 
 
@@ -368,6 +376,7 @@ def seeded_scratch(base: Path) -> str:
         os.mkdir(os.path.join(scratch, sub))
         with open(os.path.join(scratch, sub, name), "wb") as fh:
             fh.write(OLD)
+    os.mkdir(worktree_of(scratch))
     return scratch
 
 
@@ -382,6 +391,12 @@ def ok_qa(scratch: str, path: str = "deployed") -> list[str]:
 def with_scratch(args: list[str], value: str) -> list[str]:
     args = list(args)
     args[args.index("--scratch") + 1] = value
+    return args
+
+
+def with_worktree(args: list[str], value: str) -> list[str]:
+    args = list(args)
+    args[args.index("--worktree") + 1] = value
     return args
 
 
@@ -424,6 +439,15 @@ FAILURES = {
     "spike with environment": lambda s: ok_qa(s, "spike") + ["--link", LINKS[0], "--environment", "dev"],
     "no-deployment with link": lambda s: ok_qa(s, "no-deployment") + ["--commit", SHA, "--link", LINKS[0]],
     "no-deployment with environment": lambda s: ok_qa(s, "no-deployment") + ["--commit", SHA, "--environment", "dev"],
+    "engineer without worktree": lambda s: ok_engineer(s)[:-2],
+    "qa with worktree": lambda s: ok_qa(s) + ["--worktree", worktree_of(s)],
+    "relative worktree": lambda s: with_worktree(ok_engineer(s), os.path.relpath(worktree_of(s))),
+    "worktree pattern": lambda s: with_worktree(ok_engineer(s), worktree_of(s) + "/sp ace"),
+    "worktree dot component": lambda s: with_worktree(ok_engineer(s), worktree_of(s) + "/."),
+    "worktree trailing slash": lambda s: with_worktree(ok_engineer(s), worktree_of(s) + "/"),
+    "worktree symlink": lambda s: with_worktree(ok_engineer(s), worktree_of(s) + "-link"),
+    "missing worktree directory": lambda s: with_worktree(ok_engineer(s), worktree_of(s) + "-absent"),
+    "worktree is a file": lambda s: with_worktree(ok_engineer(s), worktree_of(s) + "-file"),
     "relative scratch": lambda s: with_scratch(ok_engineer(s), os.path.relpath(s)),
     "scratch pattern": lambda s: with_scratch(ok_engineer(s), s + "/sp ace"),
     "scratch dot component": lambda s: with_scratch(ok_engineer(s), s + "/."),
@@ -438,7 +462,7 @@ FAILURES = {
     "write failure": lambda s: ok_engineer(s),
 }
 # Exit 1 is a filesystem, template or write failure; every other refusal is an argument one, exit 2.
-EXIT_1 = {"role subdirectory symlink", "missing role subdirectory", "role subdirectory is a file",
+EXIT_1 = {"missing worktree directory", "worktree is a file", "role subdirectory symlink", "missing role subdirectory", "role subdirectory is a file",
           "missing template", "output path is a directory", "write failure"}
 
 
@@ -449,6 +473,10 @@ def test_each_failure_exits_with_one_line_and_touches_nothing(case, canary, requ
     module = canary
     if case == "scratch symlink":
         os.symlink(scratch, scratch + "-link")
+    elif case == "worktree symlink":
+        os.symlink(worktree_of(scratch), worktree_of(scratch) + "-link")
+    elif case == "worktree is a file":
+        Path(worktree_of(scratch) + "-file").write_bytes(OLD)
     elif case == "role subdirectory symlink":
         os.mkdir(scratch + "-linkedrole")
         os.symlink(os.path.join(scratch, "senior-engineer"), scratch + "-linkedrole/senior-engineer")
