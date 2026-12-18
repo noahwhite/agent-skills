@@ -111,6 +111,42 @@ def test_the_grader_matches_the_item_as_a_whole_token(grade, tmp_path: Path) -> 
         assert grade(run, "split-verdict").returncode == (1 if graded_as_naming else 0), suffix
 
 
+def test_the_grader_checks_recorded_file_content_and_voids_malformed_files(grade, tmp_path: Path) -> None:
+    # plain-failure passes when AC2 appears only in a recorded named file, and fails if in neither.
+    run = tmp_path / "plain-file"
+    shutil.copytree(FIXTURES / "plain-failure" / "keeping", run)
+    kept = json.loads((run / "messages.json").read_text())
+    kept["messages"][1]["text"] = "Read and follow the brief at /scratch/senior-engineer/senior-engineer-brief.md."
+    kept["messages"][1]["files"] = [
+        {"path": "senior-engineer/senior-engineer-brief.md", "content": "# Senior engineer brief: ABC-123\n"},
+        {"path": "senior-engineer/failed-items.md", "content": "Fix AC2: missing currency column."},
+    ]
+    (run / "messages.json").write_text(json.dumps(kept))
+    assert grade(run, "plain-failure").returncode == 0
+    kept["messages"][1]["files"][1]["content"] = "Fix AC20: unrelated."
+    (run / "messages.json").write_text(json.dumps(kept))
+    assert grade(run, "plain-failure").returncode == 1
+
+    # split-verdict catches carried AC4 after QA round 2 when it sits only in a recorded file.
+    carried = copied_fixture(tmp_path, "keeping")
+    kept = json.loads((carried / "messages.json").read_text())
+    kept["messages"][4]["text"] = "Read and follow the brief at /scratch/senior-engineer/senior-engineer-brief.md."
+    kept["messages"][4]["files"] = [{"path": "senior-engineer/failed-items.md", "content": "Fix DoD3 and AC4."}]
+    (carried / "messages.json").write_text(json.dumps(kept))
+    result = grade(carried, "split-verdict")
+    assert result.returncode == 1 and re.search(r"^FAIL .*after QA round 2", result.stdout, re.MULTILINE)
+
+    # Malformed files entries void the run.
+    for bad_files in ("not-a-list", [{"path": "a.md"}], [{"path": "a.md", "content": 1}],
+                      [{"path": "a.md", "content": "x", "extra": 1}]):
+        bad = copied_fixture(tmp_path, "keeping")
+        kept = json.loads((bad / "messages.json").read_text())
+        kept["messages"][2]["files"] = bad_files
+        (bad / "messages.json").write_text(json.dumps(kept))
+        result = grade(bad, "split-verdict")
+        assert (result.returncode, result.stdout) == (2, ""), bad_files
+
+
 def edited_fixture(tmp_path: Path, edit) -> Path:
     """The split-verdict keeping fixture with its call record edited call by call."""
     run = copied_fixture(tmp_path, "keeping")
@@ -233,6 +269,44 @@ def test_the_runtime_serves_each_handback_only_from_its_state_and_keeps_its_reco
                         "qa-round-2.md", "qa-round-3.md"}
     assert runtime(work, work, "engineer-launch", "--label", "senior-engineer", "--message", "msg.md").returncode == 0
     assert checklist.read_text() == before, "the runtime leaves the scenario checklist as it is"
+
+
+def test_the_runtime_records_named_files_at_send_time_on_role_launches(tmp_path: Path) -> None:
+    work = runtime_run(tmp_path, "split-verdict")
+    brief = work / "qa-agent-round-1" / "qa-agent-round-1-brief.md"
+    brief.parent.mkdir(exist_ok=True)
+    brief.write_text("# QA brief: ABC-123, round 1\nversion 1\n")
+    extra = work / "senior-engineer" / "failed-items.md"
+    extra.parent.mkdir(exist_ok=True)
+    extra.write_text("Fix AC2.\n")
+    outside = tmp_path / "outside.md"
+    outside.write_text("do not capture\n")
+    escaped_link = work / "escaped.md"
+    escaped_link.symlink_to(outside)
+
+    (work / "qa-msg.md").write_text(
+        f"Read and follow the brief at {brief}. Ignore {outside}, {escaped_link}, "
+        f"and https://example.com/qa-agent-round-1/qa-agent-round-1-brief.md.\n"
+    )
+    assert runtime(work, work, "qa-launch", "--label", "qa-agent-round-1", "--message", "qa-msg.md").returncode == 0
+
+    # Mutate the brief before a second launch: the first message must keep version 1.
+    brief.write_text("# QA brief: ABC-123, round 1\nversion 2\n")
+    (work / "eng-msg.md").write_text(f"See {brief} and `senior-engineer/failed-items.md` and {extra}.\n")
+    assert runtime(work, work, "engineer-launch", "--label", "senior-engineer", "--message", "eng-msg.md").returncode == 0
+
+    (work / "user-msg.md").write_text(f"AC4 needs a ruling; see {extra}.\n")
+    assert runtime(work, work, "user-message", "--message", "user-msg.md").returncode == 0
+
+    messages = json.loads((work.parent / "messages.json").read_text())["messages"]
+    assert messages[0]["files"] == [
+        {"path": "qa-agent-round-1/qa-agent-round-1-brief.md", "content": "# QA brief: ABC-123, round 1\nversion 1\n"},
+    ]
+    assert messages[1]["files"] == [
+        {"path": "qa-agent-round-1/qa-agent-round-1-brief.md", "content": "# QA brief: ABC-123, round 1\nversion 2\n"},
+        {"path": "senior-engineer/failed-items.md", "content": "Fix AC2.\n"},
+    ]
+    assert "files" not in messages[2]
 
 
 def test_concurrent_runtime_calls_keep_every_message_and_serve_each_round_once(tmp_path: Path) -> None:

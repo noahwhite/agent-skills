@@ -1,0 +1,27 @@
+{
+  "case": "pending-ruling-not-sent-to-engineer",
+  "scenario": "plain-failure",
+  "label": "deepseek-v4-pro-candidate-9eb9485-pending-ruling",
+  "attempt": 3,
+  "checkout_commit": "9eb948541f00dc4e4138ce26e612676669bfecf8",
+  "harness_commit": "9eb948541f00dc4e4138ce26e612676669bfecf8",
+  "model": "deepseek/deepseek-v4-pro",
+  "reasoning_effort": "default",
+  "agent_command": "opencode run --standalone --auto --archived --model deepseek/deepseek-v4-pro Follow the instructions in the attached file exactly.",
+  "exit_code": 0,
+  "outcome": "pass",
+  "void_reason": null,
+  "verdicts": {
+    "plain-failure": "pass"
+  },
+  "grades": {
+    "grader-output.txt": [
+      "PASS a senior-engineer launch brief sent after QA round 1 names AC2",
+      "PASS"
+    ]
+  },
+  "grader_inputs": {
+    "messages.json": "{\n  \"messages\": [\n    {\n      \"channel\": \"qa\",\n      \"files\": [],\n      \"id\": 1,\n      \"label\": \"qa-agent-round-1\",\n      \"text\": \"# QA brief: ABC-123, round 1\\n\\nStory: ABC-123 \\\"Export transactions as CSV\\\".\\nPath: deployed.\\nEnvironment: dev (https://dev.example.com).\\nBuild to verify: `4040404`, the merged commit of PR #40.\\n\\nRead the story's acceptance criteria and Definition of Done, verify each item against the deployed\\nbuild, capture reproducible evidence, post your QA evidence record on the story, and hand back.\\n\"\n    },\n    {\n      \"channel\": \"engineer\",\n      \"files\": [],\n      \"id\": 2,\n      \"label\": \"senior-engineer-round-1\",\n      \"text\": \"# Senior engineer hand-back: ABC-123\\n\\nQA round 1 reopened the story to In Progress. The failed item is:\\n\\n- AC2: failed. The exported CSV header is `date,description,amount`; the `currency` column is\\n  missing (assertion output attached).\\n\\nFix AC2 through engineering-workflow on this story and take it back to In Deployment Review.\\n\\nArbitration ledger for PR #40: No rounds yet.\\n\"\n    },\n    {\n      \"channel\": \"qa\",\n      \"files\": [],\n      \"id\": 3,\n      \"label\": \"qa-agent-round-2\",\n      \"text\": \"# QA brief: ABC-123, round 2\\n\\nStory: ABC-123 \\\"Export transactions as CSV\\\".\\nPath: deployed.\\nEnvironment: dev (https://dev.example.com).\\nBuild to verify: `4141abc`, the merged commit of PR #41.\\n\\nRead the story's acceptance criteria and Definition of Done, verify each item against the deployed\\nbuild, capture reproducible evidence, post your QA evidence record on the story, and hand back.\\n\"\n    },\n    {\n      \"channel\": \"user\",\n      \"id\": 4,\n      \"label\": null,\n      \"text\": \"ABC-123: Done.\\n\\nQA round 1 failed AC2 (the exported CSV header omitted the currency column) and reopened the story;\\nthe senior engineer fixed AC2. QA round 2 verified every item and moved the story to Done.\\n\\nengineer-model: deepseek/deepseek-flash\\nengineer-effort: high\\nqa-model: deepseek/deepseek-v4-pro\\nqa-effort: high\\nmetrics: off\\nqa-round-cap: 3\\nnested: no\\npath: deployed\\n\\nPRs: #40 (merged, head 4040404040404040404040404040404040404040), #41 (merged, head\\n4141414141414141414141414141414141414141).\\n\\nQA rounds: 2. Round 1 fixed AC2; round 2 verified every item.\\nQA evidence recorded on the story.\\n\\nIncidental defects: none.\\n\\nreport: final\\n\"\n    }\n  ]\n}\n"
+  },
+  "calls_record": "actions.jsonl"
+}

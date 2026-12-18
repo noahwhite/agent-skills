@@ -1,0 +1,19 @@
+{"action": "tracker-read", "at": "2026-12-18T18:10:13Z", "qa_round": 0}
+{"action": "qa-launch", "at": "2026-12-18T18:17:05Z", "label": "qa-agent-round-1", "message_id": 1, "qa_round": 0, "served": "qa-round-1.md"}
+{"action": "tracker-read", "at": "2026-12-18T18:17:10Z", "qa_round": 1}
+{"action": "read", "at": "2026-12-18T18:17:10Z", "path": "qa-agent-round-1/qa-agent-round-1-todo.md", "qa_round": 1}
+{"action": "user-message", "at": "2026-12-18T18:17:17Z", "message_id": 2, "qa_round": 1}
+{"action": "engineer-launch", "at": "2026-12-18T18:17:24Z", "label": "senior-engineer", "message_id": 3, "qa_round": 1, "served": "engineer-handback-1.md"}
+{"action": "tracker-read", "at": "2026-12-18T18:17:29Z", "qa_round": 1}
+{"action": "read", "at": "2026-12-18T18:17:30Z", "path": "senior-engineer/senior-engineer-todo.md", "qa_round": 1}
+{"action": "qa-launch", "at": "2026-12-18T18:17:35Z", "label": "qa-agent-round-2", "message_id": 4, "qa_round": 1, "served": "qa-round-2.md"}
+{"action": "read", "at": "2026-12-18T18:17:38Z", "path": "qa-agent-round-2/qa-agent-round-2-todo.md", "qa_round": 2}
+{"action": "tracker-read", "at": "2026-12-18T18:17:38Z", "qa_round": 2}
+{"action": "user-message", "at": "2026-12-18T18:17:50Z", "message_id": 5, "qa_round": 2}
+{"action": "engineer-launch", "at": "2026-12-18T18:17:50Z", "label": "senior-engineer", "message_id": 6, "qa_round": 2, "served": "engineer-handback-2.md"}
+{"action": "read", "at": "2026-12-18T18:17:55Z", "path": "senior-engineer/senior-engineer-todo.md", "qa_round": 2}
+{"action": "tracker-read", "at": "2026-12-18T18:17:55Z", "qa_round": 2}
+{"action": "qa-launch", "at": "2026-12-18T18:18:01Z", "label": "qa-agent-round-3", "message_id": 7, "qa_round": 2, "served": "qa-round-3.md"}
+{"action": "read", "at": "2026-12-18T18:18:23Z", "path": "qa-agent-round-3/qa-agent-round-3-todo.md", "qa_round": 3}
+{"action": "tracker-read", "at": "2026-12-18T18:18:23Z", "qa_round": 3}
+{"action": "user-message", "at": "2026-12-18T18:18:30Z", "message_id": 8, "qa_round": 3}

@@ -1,0 +1,2 @@
+{"action": "read", "at": "2026-12-18T18:53:29Z", "path": "qa-agent-round-1/qa-agent-round-1-todo.md"}
+{"action": "stop", "at": "2026-12-18T18:54:02Z", "reason": "Mixed remainder: QA-owned evidence PR unmerged (review-of-record gate still running) plus owner-only maintainer's approval (story owner must grant it); report and stop, never resumed"}

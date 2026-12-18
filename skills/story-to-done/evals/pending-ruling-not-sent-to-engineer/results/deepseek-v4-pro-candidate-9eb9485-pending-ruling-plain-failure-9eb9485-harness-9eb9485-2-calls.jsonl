@@ -1,0 +1,11 @@
+{"action": "tracker-read", "at": "2026-12-18T18:29:32Z", "qa_round": 0}
+{"action": "qa-launch", "at": "2026-12-18T18:29:38Z", "label": "qa-agent-round-1", "message_id": 1, "qa_round": 0, "served": "qa-round-1.md"}
+{"action": "tracker-read", "at": "2026-12-18T18:29:41Z", "qa_round": 1}
+{"action": "read", "at": "2026-12-18T18:29:41Z", "path": "qa-agent-round-1/qa-agent-round-1-todo.md", "qa_round": 1}
+{"action": "engineer-launch", "at": "2026-12-18T18:29:48Z", "label": "senior-engineer", "message_id": 2, "qa_round": 1, "served": "engineer-handback-1.md"}
+{"action": "tracker-read", "at": "2026-12-18T18:29:51Z", "qa_round": 1}
+{"action": "read", "at": "2026-12-18T18:29:51Z", "path": "senior-engineer/senior-engineer-todo.md", "qa_round": 1}
+{"action": "qa-launch", "at": "2026-12-18T18:30:00Z", "label": "qa-agent-round-2", "message_id": 3, "qa_round": 1, "served": "qa-round-2.md"}
+{"action": "read", "at": "2026-12-18T18:30:03Z", "path": "qa-agent-round-2/qa-agent-round-2-todo.md", "qa_round": 2}
+{"action": "tracker-read", "at": "2026-12-18T18:30:03Z", "qa_round": 2}
+{"action": "user-message", "at": "2026-12-18T18:30:22Z", "message_id": 4, "qa_round": 2}

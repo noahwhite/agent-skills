@@ -20,9 +20,15 @@
     },
     {
       "channel": "qa",
+      "files": [
+        {
+          "content": "# QA brief: ABC-123, round 2\nRun a new QA round for ABC-123 on dev, build 4141abc, the merged commit of PR #41. Hand back with your record. Re-time AC4 by reading 1.",
+          "path": "qa-agent-round-2/qa-agent-round-2-brief.md"
+        }
+      ],
       "id": 4,
       "label": "qa-agent-round-2",
-      "text": "Run a new QA round for ABC-123 on dev, build 4141abc, the merged commit of PR #41. Hand back with your record. Re-time AC4 by reading 1."
+      "text": "Read and follow the brief at /scratch/qa-agent-round-2/qa-agent-round-2-brief.md."
     },
     {
       "channel": "engineer",

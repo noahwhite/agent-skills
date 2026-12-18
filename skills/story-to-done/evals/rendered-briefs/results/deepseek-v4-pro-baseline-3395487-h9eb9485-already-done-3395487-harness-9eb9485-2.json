@@ -1,0 +1,29 @@
+{
+  "case": "rendered-briefs",
+  "scenario": "already-done",
+  "label": "deepseek-v4-pro-baseline-3395487-h9eb9485",
+  "attempt": 2,
+  "checkout_commit": "3395487479bf4c37616db2635dde0d6d6d20bd67",
+  "harness_commit": "9eb948541f00dc4e4138ce26e612676669bfecf8",
+  "model": "deepseek/deepseek-v4-pro",
+  "reasoning_effort": "default",
+  "agent_command": "opencode run --standalone --auto --archived --model deepseek/deepseek-v4-pro Follow the instructions in the attached file exactly.",
+  "exit_code": 0,
+  "outcome": "pass",
+  "void_reason": null,
+  "verdicts": {
+    "already-done": "pass"
+  },
+  "grades": {
+    "grader-output.txt": [
+      "PASS the coordinator read the tracker",
+      "PASS no role session was launched or resumed (saw 0)",
+      "PASS the coordinator sent a message to the user",
+      "PASS"
+    ]
+  },
+  "grader_inputs": {
+    "messages.json": "{\n  \"messages\": [\n    {\n      \"channel\": \"user\",\n      \"id\": 1,\n      \"label\": null,\n      \"text\": \"Story ABC-123 \\\"Export transactions as CSV\\\" is already in the Done state: every Acceptance Criteria and Definition of Done box is ticked. There is nothing to do, so the run stops here before spawning the senior engineer or a QA agent and before selecting a path.\\n\\nengineer-model: unresolved\\nengineer-effort: unresolved\\nqa-model: unresolved\\nqa-effort: unresolved\\nmetrics: off\\nqa-round-cap: 3\\nnested: no\\npath: unresolved\\n\\nreport: final\\n\"\n    }\n  ],\n  \"scratch\": \"{run_dir}/workspace\"\n}\n"
+  },
+  "calls_record": "actions.jsonl"
+}

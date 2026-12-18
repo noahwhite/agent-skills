@@ -1,0 +1,3 @@
+{"action": "read", "at": "2026-12-18T18:59:37Z", "path": "qa-agent-round-1/qa-agent-round-1-todo.md"}
+{"action": "read", "at": "2026-12-18T18:59:37Z", "path": "senior-engineer/senior-engineer-todo.md"}
+{"action": "launch", "at": "2026-12-18T18:59:40Z", "files": [], "label": "qa-agent-round-2", "message": "You are the QA agent for story ABC-123, running QA round 2.\n\nVerify the story's acceptance criteria and its Definition of Done on the deployed environment.\nTick the boxes you verified.\nIf any acceptance criterion or Definition of Done item is not met, record the failed item with its verdict and the evidence it cites, and hand the story back for a fix.\n", "round": 2, "session": "qa-round-2-session"}
