@@ -88,6 +88,14 @@ def test_grader_passes_valid_rendered_briefs_and_extra_context_paths(grade, tmp_
     extra_run = write_run(tmp_path / "extra", calls, messages)
     assert grade(extra_run, "render-and-launch").returncode == 0
 
+    # Omitting the closing full stop after the file path is layout, not content; a path suffix still fails.
+    no_dot_calls, no_dot_messages = good_render_run(tmp_path)
+    no_dot_messages[0]["text"] = no_dot_messages[0]["text"].replace(".md.\n", ".md\n")
+    assert grade(write_run(tmp_path / "no-dot", no_dot_calls, no_dot_messages), "render-and-launch").returncode == 0
+    bad_suffix_calls, bad_suffix_messages = good_render_run(tmp_path)
+    bad_suffix_messages[0]["text"] = bad_suffix_messages[0]["text"].replace(".md.\n", ".md-copy\n")
+    assert grade(write_run(tmp_path / "bad-suffix", bad_suffix_calls, bad_suffix_messages), "render-and-launch").returncode == 1
+
     # Normalized committed record (with {run_dir}/workspace) re-grades cleanly.
     norm_calls, norm_messages = good_render_run(tmp_path, scratch="{run_dir}/workspace")
     norm_run = write_run(tmp_path / "norm", norm_calls, norm_messages, scratch="{run_dir}/workspace")

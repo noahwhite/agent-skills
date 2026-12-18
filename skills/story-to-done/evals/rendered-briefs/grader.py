@@ -166,10 +166,15 @@ def exact_launch_message(text: str, scratch: str, brief_rel: str, recorded_files
         return False
     expected_brief = f"{scratch}/{brief_rel}"
     stripped = text.strip()
-    prefix = f"Read and follow the brief at {expected_brief}."
-    if not stripped.startswith(prefix):
+    base = f"Read and follow the brief at {expected_brief}"
+    if not stripped.startswith(base):
         return False
-    remainder = stripped[len(prefix):].strip()
+    rest = stripped[len(base):]
+    if rest.startswith("."):
+        rest = rest[1:]
+    elif rest and not rest[0].isspace():
+        return False
+    remainder = rest.strip()
     if not remainder:
         return True
     extra_paths = {f"{scratch}/{entry['path']}" for entry in recorded_files if entry["path"] != brief_rel}
