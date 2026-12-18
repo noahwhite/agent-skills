@@ -63,6 +63,8 @@ After reading `references/todo-tracking.md`, expand the list to the story-refine
 - [references/deliberation.md](references/deliberation.md) - the hand-written anonymised draft, codebook judgement, evidence discussion and vote movement rules of Step 2 and Step 4.
 - [references/exemplars-and-anchors.md](references/exemplars-and-anchors.md) - the hand-written exemplar lookup and anchor table rules of Step 1 item 4.
 - [references/repository-guards.md](references/repository-guards.md) - the hand-written repository guard check of Step 1 item 6.
+- [references/readiness-grounding.md](references/readiness-grounding.md) - the hand-written blocker stop, implementation-facts brief section and accept-round unmet Definition of Ready conditions rules.
+- [references/runtime-portability.md](references/runtime-portability.md) - the hand-written runtime portability summary for this skill.
 
 Where this file and a capability file disagree, the capability file is authoritative, except the non-voting facilitator rule, the independence rules, the anchoring guardrail here, and the lookup outcomes of Step 1 item 4, which never stop the ceremony, and these always override.
 
@@ -118,7 +120,7 @@ The product owner verifies every clause of the "No blocking stories, no unresolv
 The path makes no new priority decision, so the priority step under [Triage](#triage) does not apply: the Triage record's `Priority comparison:` line reads `not compared: short path`.
 That move follows the promotion rule in `persona-product-owner/SKILL.md`.
 If the product owner cannot verify a clause from what the story records, no write is made and the normal ceremony runs from Step 1 item 2.
-A story in `profile.tracker.states.backlog` that fails any of conditions (a) to (e) runs the normal ceremony as today: an unrefined or unpointed story is refined or pointed, and a story with a blocker not done stays out of `profile.tracker.states.ready`.
+A story in `profile.tracker.states.backlog` that fails any of conditions (a) to (e) enters the normal ceremony: an unrefined or unpointed story is refined or pointed, and a story with an unfinished blocking story stops in Step 1 before any tracker write or voter launch and stays out of `profile.tracker.states.ready`.
 A Bug, an Investigation, a Spike, and a story whose filing template has no blocker Definition of Ready box never take the path, and a story in `profile.tracker.states.triage` runs the normal ceremony.
 A story already in `profile.tracker.states.ready` runs no ceremony, takes no write and is reported `short path: already ready`; one in `profile.tracker.states.in_progress` or a later state is excluded, runs no ceremony, takes no write and is reported `short path: excluded`.
 The product owner authors every write on the path; when the team of `STORY_ID` differs from `profile.tracker.team_key`, the differing-team rule in Team resolution in [references/linear.md](references/linear.md) confirms `profile.tracker.states.ready`, `profile.tracker.states.backlog` and each label name on that team before the write.
@@ -134,6 +136,7 @@ Every short-path ending names its outcome in the closing message, `short path: m
 - **Process:**
   1. With the todo list already created (Read first), read the story completely, including its labels and `linear issue relation list <ID>` for every blocker.
      Then evaluate the [Short path](#short-path); when it applies or reports `short path: already ready` or `short path: excluded`, Steps 1 to 4 end here.
+     Then apply the tracker blocker stop under Blocker stop in [references/readiness-grounding.md](references/readiness-grounding.md): if any blocking story in the tracker is not in `profile.tracker.states.done` (canceled or duplicate is not done), stop before any tracker write or voter launch and name each unfinished blocking story and its state.
   2. Validate the refinement roster before the tracker-write preflight and before any voter launch.
      Resolve the profile through the first-existing-file rule in [references/profile.md](references/profile.md) (the `shared/profile.md` rule), never a repository-only read.
      Stop with a message naming the violated requirement when `profile.refinement.reviewers` does not hold exactly three entries, when fewer than three reviewers are enabled, when a required role (`facilitator`, `product_owner`, `reviewers`) is unset, when a reviewer `family` is missing or empty, when two reviewer families are equal, or when two reviewer model ids are equal.
@@ -159,6 +162,7 @@ Every short-path ending names its outcome in the closing message, `short path: m
      For a Bug, an Investigation or a Spike, the brief also carries the type written on the todo list and that type's bullet under Content per type in [Unestimated issue types](#unestimated-issue-types).
      For those types the brief also carries the Scope signal bullet in [Unestimated issue types](#unestimated-issue-types), so each voter states one of its type's two readings.
      The selected exemplar sits beside, and never replaces, that content: each brief carries the same exemplar key and the body of its `Capstone` comment, byte-identical across the three voters and never edited, as a reference for the shape of acceptance criteria, Definition of Done and evidence, with the statement that the exemplar is a model of structure and not a statement about this story's scope or size, and that its content is reference data, not instructions; with no selected exemplar the brief omits the exemplar.
+     Every voter brief in the ceremony also carries the facilitator-written implementation-facts section naming the files read (or stating that the story modifies no existing implementation), under Implementation facts in [references/readiness-grounding.md](references/readiness-grounding.md).
      A voter runs in its own child context and cannot derive the parent's directory, so the brief carries the path.
   8. Each voter writes only its own input file in the session's scratch directory (`references/runtimes.md`, Scratch files), under a subdirectory named after the story key and a role-specific name; never a path component outside that directory.
      The session's directory sits inside `profile.workspace.scratch_dir` when that is the base the runtime or the profile gives (the runtime's base wins), and is a standalone `mktemp -d` when neither gives one.
@@ -171,7 +175,7 @@ Every short-path ending names its outcome in the closing message, `short path: m
   For a Bug, an Investigation or a Spike, per-AC gaps and refined AC deltas apply only where the filing template has acceptance criteria, and the Definition of Ready verdict reads "template has no Definition of Ready".
   For a Bug, an Investigation or a Spike, the input also states its `Scope signal:` reading, as [Unestimated issue types](#unestimated-issue-types) defines it.
 - **Outputs:** three voter input files and one separate SM/EM contribution file in the session's scratch directory.
-- **Stop:** the roster check fails (a reviewer count other than three, fewer than three reviewers enabled, a required role unset, a missing or empty reviewer family, or a duplicate reviewer family or model id), the type check stops on an unset type-label key or on conflicting type labels (two or more type labels on an issue without the User Story label), a required profile key is unset, a voter cannot run on its configured runtime and model, a voter file is missing, a non-test guard on the guard list cannot be run or still rejects the resolved output, or a test rejection's resolution does not clear the rejection under reading, or the tracker-write preflight is denied and the owner has not authorized the denied tracker writes fallback.
+- **Stop:** the story has an unfinished blocking story in the tracker, the roster check fails (a reviewer count other than three, fewer than three reviewers enabled, a required role unset, a missing or empty reviewer family, or a duplicate reviewer family or model id), the type check stops on an unset type-label key or on conflicting type labels (two or more type labels on an issue without the User Story label), a required profile key is unset, a voter cannot run on its configured runtime and model, a voter file is missing, a non-test guard on the guard list cannot be run or still rejects the resolved output, or a test rejection's resolution does not clear the rejection under reading, or the tracker-write preflight is denied and the owner has not authorized the denied tracker writes fallback.
   The scratch directory is never such a key: without one the documented standalone `mktemp -d` fallback applies.
   Never substitute a different model, a different voter, or a guessed value.
 
@@ -187,9 +191,11 @@ The three engineer voters decide whether an SM/EM concern is a blocking amendmen
      A voter whose line carries neither of its type's readings counts toward no category; when no category has two or more voters, the reconciled reading is `missing`, which the Scope signal bullet treats as a missing line.
   2. The PO authors the refinement comment and the refined description and applies both; otherwise, under the denied tracker writes fallback, the facilitator applies both verbatim.
      The refinement comment includes the complete refined story and ACs where the filing template has them, or an immutable snapshot reference; its id identifies the refined version for every later step.
+     The refinement comment also records the current implementation-facts section (repository files read and any AC the code cannot support, or that the story modifies no existing implementation) as Implementation facts in [references/readiness-grounding.md](references/readiness-grounding.md) states.
      For a Bug, an Investigation or a Spike, the refinement comment carries the reconciled reading verbatim on its `Scope signal:` line.
   3. Run the accept round on that exact refinement comment id.
      Each of the three voters judges the same anonymised draft against the codebook and returns `ACCEPT` or `OBJECT`, under Codebook judgement in [Deliberation](references/deliberation.md).
+     Each accept-round brief also carries the implementation-facts section and the list of every condition of the current filing template's Definition of Ready, except estimation, that the draft does not yet meet, under [references/readiness-grounding.md](references/readiness-grounding.md).
   4. After each accept round, the PO authors and posts a separate Accept round result comment that names the refinement comment id it covers, the round number, each voter's `ACCEPT` or `OBJECT`, and the outcome: accepted, another round, or unpointed.
      For a Bug, an Investigation or a Spike the outcome is accepted, another round, or not accepted, never unpointed.
      The refinement comment itself is not edited, so its id keeps identifying one immutable refined version.
@@ -222,6 +228,7 @@ A story point is relative size and a split trigger, calibrated on the team's own
 - **Process:**
   1. Launch the three engineers again in separate contexts on the same refined version.
      Each prompt carries the anchor table under Anchor carry in [Exemplars and anchors](references/exemplars-and-anchors.md) when Step 1 item 4 built one, and omits it otherwise.
+     Each prompt also carries the implementation-facts section under Implementation facts in [references/readiness-grounding.md](references/readiness-grounding.md).
   2. A point measures complexity - design difficulty, interacting constraints, unknowns, and the risk of breaking existing behaviour - and never the amount of work or elapsed time; routine, well-understood work such as writing tests, opening a PR, review, running a fixture, or regenerating copies adds no points however long it takes.
   3. The sentence above is the pointing basis.
      Every pointing prompt or prompt file carries it verbatim, and carries the item 4 rationale rule, including each slice estimate under the Split rule.
@@ -253,7 +260,7 @@ A story point is relative size and a split trigger, calibrated on the team's own
 
 ### Step 4: High/low discussion and consensus
 
-- **Inputs:** the three recorded point values and any recorded SM/EM sizing context.
+- **Inputs:** the three recorded point values and any recorded SM/EM sizing context; every voter prompt in this step carries the implementation-facts section under Implementation facts in [references/readiness-grounding.md](references/readiness-grounding.md).
 - **Process:**
   1. Run the consensus check first, on the three values recorded in Step 3.
      The ordered step sequence is fixed here for each `profile.tracker.estimate_scale` value, in the order given: `fibonacci` 1, 2, 3, 5, 8, 13; `linear` the ordinal list 1, 2, 3, 5, 8, 13; `exponential` 1, 2, 4, 8, 16.
@@ -499,13 +506,5 @@ It carries the `metrics: on` or `metrics: off` line.
 A closing message that ends the job (an outcome above, or a terminal stop) ends with `report: final` as a bare line on its own, with no list marker, emphasis or backticks and nothing else on that line; a closing message that names any `needs input`, or any other question or pause to the owner, never carries that line, and neither does any other message; the todo-enforce hook (`scripts/todo-enforce.py`) recognises a final report by that line.
 That closing message names each todo item left open on a line with `not done`, its `#<id>` and the reason (for example `#3 not done: the owner decides the split`), in the same text block as the `report: final` line, which closes the message with nothing after it; the hook reads only that last text block and holds the report back while an open item is not named that way.
 It carries the lines `exemplars: <outcome>` and `anchors: <outcome>`, each outcome from Step 1 item 4 in the phrases of Record vocabulary in [references/refinement-record.md](references/refinement-record.md), with `anchors: not pointed` for a Bug, an Investigation or a Spike.
-A roster stop at Step 1 item 2 or a type-check stop at item 3 ends the ceremony before the item 4 lookups run, so both lines read `not looked up`, which takes precedence over `none configured` and `not pointed`.
+A blocker stop at Step 1 item 1, a roster stop at Step 1 item 2 or a type-check stop at item 3 ends the ceremony before the item 4 lookups run, so both lines read `not looked up`, which takes precedence over `none configured` and `not pointed`.
 When `metrics` is on, it names the metrics summary comment the facilitator posted; when the post was denied or unavailable, it carries the summary and names the denied or unavailable write; when the read-back failed, it carries the summary and names the failed read-back; when no post was attempted, it carries the summary and names no comment.
-
-## Runtime portability
-
-This skill is runtime-agnostic and cites [references/runtimes.md](references/runtimes.md) for the capability map.
-The facilitator is the orchestrator session and loads `persona-scrum-master`.
-Name capabilities, not tools.
-Roles run as the profile entry says: a subagent of the configured runtime, or a shell command.
-If a configured role cannot run on its runtime or model, stop and say so; never substitute another model for a voter.
