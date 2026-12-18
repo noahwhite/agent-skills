@@ -70,9 +70,11 @@ state_before="$(state "$checkout_real")"
 
 workspace="$run/workspace"
 worktree="$run/worktree"
-mkdir -p "$workspace" "$worktree"
+scenario_copy="$run/.scenario"
+mkdir -p "$workspace" "$worktree" "$scenario_copy"
 {
-  printf '%s\n' "$fixtures" > "$run/scenario-path" &&
+  cp -R "$fixtures/." "$scenario_copy/" &&
+  printf '%s\n' "$scenario_copy" > "$run/scenario-path" &&
   cp "$case_dir/runtime/story-runtime" "$case_dir/runtime/story-runtime.md" "$workspace/" &&
   chmod +x "$workspace/story-runtime"
 } || { echo "run.sh: cannot set up the run directory $run" >&2; exit 2; }
