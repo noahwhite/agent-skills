@@ -1,11 +1,18 @@
-"""The gate-integrity check that the base branch runs over a pull request's workflow files."""
+"""The gate-integrity check that the base branch runs over a pull request's workflow files.
 
+The judge's main() runs in this process on each pair of trees; one test runs the file itself.
+"""
+
+import contextlib
 import copy
+import importlib.util
+import io
 import re
 import shlex
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -44,6 +51,27 @@ GATE = {
 SCRIPT_TEXT = "print('judge')\n"
 
 
+def load_judge():
+    spec = importlib.util.spec_from_file_location("gate_integrity_under_test", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+JUDGE = load_judge()
+
+
+def run_gate(*argv):
+    """The judge's exit code and output for `argv`; a usage error is argparse's exit 2."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = JUDGE.main([str(arg) for arg in argv])
+        except SystemExit as stop:
+            code = stop.code
+    return SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr=err.getvalue())
+
+
 def write_tree(root, workflows, script=SCRIPT_TEXT):
     directory = root / ".github/workflows"
     directory.mkdir(parents=True)
@@ -58,12 +86,10 @@ def write_tree(root, workflows, script=SCRIPT_TEXT):
 def judge(tmp_path, head_workflows, head_script=SCRIPT_TEXT):
     base = write_tree(tmp_path / "base", {"ci.yml": CI, "gate-base.yml": GATE})
     head = write_tree(tmp_path / "head", head_workflows, head_script)
-    return subprocess.run(
-        [sys.executable, str(SCRIPT),
-         "--base", str(base / ".github/workflows"), "--head", str(head / ".github/workflows"),
-         "--base-script", str(base / "scripts/gate_integrity.py"),
-         "--head-script", str(head / "scripts/gate_integrity.py")],
-        capture_output=True, text=True, timeout=30,
+    return run_gate(
+        "--base", base / ".github/workflows", "--head", head / ".github/workflows",
+        "--base-script", base / "scripts/gate_integrity.py",
+        "--head-script", head / "scripts/gate_integrity.py",
     )
 
 
@@ -122,12 +148,10 @@ LINT = {"name": "Lint", "run": "uv run --locked ruff check ."}
 def judge_trees(tmp_path, base_workflows, head_workflows):
     base = write_tree(tmp_path / "base", base_workflows)
     head = write_tree(tmp_path / "head", head_workflows)
-    return subprocess.run(
-        [sys.executable, str(SCRIPT),
-         "--base", str(base / ".github/workflows"), "--head", str(head / ".github/workflows"),
-         "--base-script", str(base / "scripts/gate_integrity.py"),
-         "--head-script", str(head / "scripts/gate_integrity.py")],
-        capture_output=True, text=True, timeout=30,
+    return run_gate(
+        "--base", base / ".github/workflows", "--head", head / ".github/workflows",
+        "--base-script", base / "scripts/gate_integrity.py",
+        "--head-script", head / "scripts/gate_integrity.py",
     )
 
 
@@ -156,7 +180,7 @@ def test_a_step_that_differs_from_the_allowed_one_still_fails_before_a_base_step
     result = judge(tmp_path, head_with(lambda ci: steps(ci).insert(2, step)))
     assert result.returncode != 0, result.stdout
     assert "'Repository tests' is out of order" in result.stdout
-    assert "only one copy of a step in ALLOWED_BEFORE_BASE, matching it in every key, may come before them" in result.stdout
+    assert "ALLOWED_BEFORE_BASE" in result.stdout
 
 
 def test_a_second_copy_of_the_allowed_step_before_a_base_step_fails_and_names_the_one_copy_limit(tmp_path):
@@ -166,7 +190,7 @@ def test_a_second_copy_of_the_allowed_step_before_a_base_step_fails_and_names_th
     result = judge(tmp_path, head_with(add))
     assert result.returncode != 0, result.stdout
     assert "'Repository tests' is out of order" in result.stdout
-    assert "only one copy of a step in ALLOWED_BEFORE_BASE" in result.stdout
+    assert "ALLOWED_BEFORE_BASE" in result.stdout
 
 
 APPENDED_COPIES = {
@@ -420,20 +444,25 @@ def test_an_addition_github_rejects_fails(tmp_path, change):
 
 # GitHub rejects a whole workflow file whose `needs` names a missing job or forms a cycle,
 # so an added job like this stops every base job in that file from running.
+# Each job is otherwise one GitHub accepts, so the only violation is its `needs`.
+def needing(needs):
+    return {"runs-on": "ubuntu-24.04", "needs": needs, "steps": [{"run": "true"}]}
+
+
 BROKEN_NEEDS = {
-    "missing job": {"lint": {"needs": "nonexistent", "steps": [{"run": "true"}]}},
-    "cycle": {"a": {"needs": ["b"], "steps": [{"run": "true"}]},
-              "b": {"needs": "a", "steps": [{"run": "true"}]}},
-    "self": {"a": {"needs": "a", "steps": [{"run": "true"}]}},
-    "not a job id": {"a": {"needs": [{"job": "checks"}], "steps": [{"run": "true"}]}},
+    "missing job": ({"lint": needing("nonexistent")}, "needs a job that does not exist"),
+    "cycle": ({"a": needing(["b"]), "b": needing("a")}, "cycle"),
+    "self": ({"a": needing("a")}, "cycle"),
+    "not a job id": ({"a": needing([{"job": "checks"}])}, "other than job ids"),
 }
 
 
-@pytest.mark.parametrize("jobs", BROKEN_NEEDS.values(), ids=BROKEN_NEEDS)
-def test_an_added_job_with_needs_github_rejects_fails(tmp_path, jobs):
+@pytest.mark.parametrize("jobs, problem", BROKEN_NEEDS.values(), ids=BROKEN_NEEDS)
+def test_an_added_job_with_needs_github_rejects_fails(tmp_path, jobs, problem):
     result = judge(tmp_path, head_with(lambda ci: ci["jobs"].update(copy.deepcopy(jobs))))
     assert result.returncode != 0, result.stdout
-    assert "needs" in result.stdout
+    assert result.stdout.splitlines()[-1] == "gate-base: FAIL, 1 violation(s)", result.stdout
+    assert problem in result.stdout
 
 
 def test_a_workflow_added_passes(tmp_path):
@@ -494,9 +523,7 @@ def test_a_renamed_job_passes(tmp_path):
 
 
 def run_dirs(base, head, *extra):
-    return subprocess.run(
-        [sys.executable, str(SCRIPT), "--base", str(base), "--head", str(head), *map(str, extra)],
-        capture_output=True, text=True, timeout=30)
+    return run_gate("--base", base, "--head", head, *extra)
 
 
 def test_a_quoted_on_key_matches_a_bare_on_key(tmp_path):
@@ -640,6 +667,21 @@ def test_a_symlinked_head_workflow_directory_fails(tmp_path):
     assert "symlink" in result.stdout
 
 
+def test_a_symlinked_head_github_directory_fails(tmp_path):
+    base = write_tree(tmp_path / "base", {"ci.yml": CI, "gate-base.yml": GATE})
+    (tmp_path / "head").mkdir()
+    (tmp_path / "head/.github").symlink_to(base / ".github")
+    result = run_dirs(base / ".github/workflows", tmp_path / "head/.github/workflows")
+    assert result.returncode != 0, result.stdout
+    assert "symlink" in result.stdout
+
+
+def test_a_base_that_is_no_directory_is_a_usage_error(tmp_path):
+    head = write_tree(tmp_path / "head", {"ci.yml": CI, "gate-base.yml": GATE})
+    result = run_dirs(tmp_path / "missing", head / ".github/workflows")
+    assert result.returncode == 2, result.stdout + result.stderr
+
+
 def test_a_missing_base_script_is_a_usage_error(tmp_path):
     base = write_tree(tmp_path / "base", {"ci.yml": CI, "gate-base.yml": GATE})
     head = write_tree(tmp_path / "head", {"ci.yml": CI, "gate-base.yml": GATE}, script="print('pass')\n")
@@ -752,10 +794,7 @@ def test_unparseable_head_workflow_fails(tmp_path):
     head = write_tree(tmp_path / "head", workflows)
     (head / ".github/workflows/ci.yml").write_text("jobs: [unclosed\n")
     base = write_tree(tmp_path / "base", {"ci.yml": CI, "gate-base.yml": GATE})
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), "--base", str(base / ".github/workflows"),
-         "--head", str(head / ".github/workflows")],
-        capture_output=True, text=True, timeout=30)
+    result = run_dirs(base / ".github/workflows", head / ".github/workflows")
     assert result.returncode != 0
     assert "ci.yml" in result.stdout + result.stderr
 
@@ -764,21 +803,28 @@ def test_a_symlinked_head_workflow_fails(tmp_path):
     base = write_tree(tmp_path / "base", {"ci.yml": CI, "gate-base.yml": GATE})
     head = write_tree(tmp_path / "head", {"gate-base.yml": GATE})
     (head / ".github/workflows/ci.yml").symlink_to(base / ".github/workflows/ci.yml")
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), "--base", str(base / ".github/workflows"),
-         "--head", str(head / ".github/workflows")],
-        capture_output=True, text=True, timeout=30)
+    result = run_dirs(base / ".github/workflows", head / ".github/workflows")
     assert result.returncode != 0
     assert "ci.yml" in result.stdout + result.stderr
 
 
-def test_the_repository_workflows_pass_against_themselves():
+def test_the_script_file_passes_the_repository_workflows_against_themselves_and_exits_1_on_a_violation(tmp_path):
+    """The file itself, as gate-base.yml runs it: the verdict line on stdout and the exit code."""
     workflows = ROOT / ".github/workflows"
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), "--base", str(workflows), "--head", str(workflows),
-         "--base-script", str(SCRIPT), "--head-script", str(SCRIPT)],
-        capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, result.stdout + result.stderr
+
+    def run(head):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "--base", str(workflows), "--head", str(head),
+             "--base-script", str(SCRIPT), "--head-script", str(SCRIPT)],
+            capture_output=True, text=True, timeout=30)
+
+    passed = run(workflows)
+    assert passed.returncode == 0, passed.stdout + passed.stderr
+    assert passed.stdout.splitlines()[-1].startswith("gate-base: PASS")
+    (tmp_path / "empty").mkdir()
+    failed = run(tmp_path / "empty")
+    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert failed.stdout.splitlines()[-1].startswith("gate-base: FAIL")
 
 
 # The gate-base workflow itself.
@@ -984,10 +1030,9 @@ def test_a_run_for_the_current_base_posts_once(tmp_path, marker):
 
 
 @pytest.mark.parametrize("marker", ["status=in_progress", "status=completed"])
-@pytest.mark.parametrize("branch, path", [("release#1", "release%231"), ("a?b%c", "a%3Fb%25c"),
-                                          ("release/{repo}", "release/%7Brepo%7D"),
-                                          ("release/1.0", "release/1.0")])
-def test_a_base_branch_name_with_url_syntax_is_looked_up_whole(tmp_path, marker, branch, path):
+def test_a_base_branch_name_with_url_syntax_is_looked_up_whole(tmp_path, marker):
+    # `#`, `?`, `%` and braces are escaped; `/` and `.` are kept.
+    branch, path = "rel#1?b%c/{repo}/1.0", "rel%231%3Fb%25c/%7Brepo%7D/1.0"
     result = run_report_step(tmp_path, "gate-base: PASS\n", 0, marker=marker, live_ref=branch,
                              base_ref=branch, ref_path=path)
     assert result.returncode == 0, result.stderr

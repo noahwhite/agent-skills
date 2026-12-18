@@ -47,6 +47,7 @@ def test_hits_never_echo_the_match(tmp_path, monkeypatch):
 
 
 def test_private_patterns_are_reported_by_number_only(tmp_path):
+    """The real command line: a hit exits 1 and names a private pattern by its number alone."""
     (tmp_path / "x.md").write_text("internal-host-7\n")
     env = {"LEAK_DENYLIST": r"internal-host-\d+", "PATH": "/usr/bin:/bin"}
     res = subprocess.run(
@@ -58,28 +59,48 @@ def test_private_patterns_are_reported_by_number_only(tmp_path):
     assert "internal-host" not in res.stdout
 
 
-def run_scan(tmp_path, env_extra, *args):
-    env = {"PATH": "/usr/bin:/bin", **env_extra}
-    return subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "leak_scan.py"), *args],
-        capture_output=True, text=True, env=env, cwd=tmp_path,
-    )
+def run_main(monkeypatch, capsys, env, *args):
+    """leak_scan.main as the command line runs it with ENV, without the interpreter start."""
+    for name in ("LEAK_DENYLIST", "LEAK_DENYLIST_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(sys, "argv", ["leak_scan.py", *args])
+    return leak_scan.main(), capsys.readouterr().out
 
 
-def test_private_patterns_load_from_file(tmp_path):
+def test_private_patterns_load_from_file(tmp_path, monkeypatch, capsys):
     (tmp_path / "x.md").write_text("internal-host-7\n")
     (tmp_path / "deny.txt").write_text("# comment line\ninternal-host-\\d+\n")
-    res = run_scan(tmp_path, {"LEAK_DENYLIST_FILE": str(tmp_path / "deny.txt")}, str(tmp_path / "x.md"))
-    assert res.returncode == 1
-    assert "private pattern #1" in res.stdout
+    code, out = run_main(monkeypatch, capsys, {"LEAK_DENYLIST_FILE": str(tmp_path / "deny.txt")},
+                         "--require-private", str(tmp_path / "x.md"))
+    assert code == 1
+    assert "private pattern #1" in out and "INCOMPLETE" not in out
 
 
-def test_missing_private_patterns_is_reported(tmp_path):
+def test_missing_private_patterns_is_reported(tmp_path, monkeypatch, capsys):
     (tmp_path / "x.md").write_text("plain\n")
-    res = run_scan(tmp_path, {}, str(tmp_path / "x.md"))
-    assert res.returncode == 0 and "INCOMPLETE" in res.stdout
-    res = run_scan(tmp_path, {}, "--require-private", str(tmp_path / "x.md"))
-    assert res.returncode == 2 and "INCOMPLETE" in res.stdout
+    code, out = run_main(monkeypatch, capsys, {}, str(tmp_path / "x.md"))
+    assert code == 0 and "INCOMPLETE" in out
+    code, out = run_main(monkeypatch, capsys, {}, "--require-private", str(tmp_path / "x.md"))
+    assert code == 2 and "INCOMPLETE" in out
+
+
+def test_a_scan_of_no_named_file_covers_what_git_lists_but_no_ignored_or_exempt_file(tmp_path, monkeypatch, capsys):
+    """CI's command names no FILE: tracked and untracked files are scanned, a git-ignored file,
+    an exempt file and a listed path that is no file are not, and a public hit alone exits 1."""
+    monkeypatch.setattr(leak_scan, "ROOT", tmp_path)
+    exempt = ("scripts/leak-patterns.txt", "LICENSE", "uv.lock")
+    for name in ("tracked.md", "untracked.md", "ignored.local", *exempt):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(PUBLIC[0][1] + "\n")
+    (tmp_path / ".gitignore").write_text("*.local\n")
+    (tmp_path / "linked-dir").symlink_to("scripts")  # git lists the link, which is no file to read
+    for args in (("init", "-q"), ("add", "tracked.md", *exempt)):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+    code, out = run_main(monkeypatch, capsys, {})
+    assert code == 1 and "INCOMPLETE" in out
+    assert {line.split(":", 1)[0] for line in out.splitlines() if ": matches " in line} == {"tracked.md", "untracked.md"}
 
 
 def test_non_utf8_files_are_still_scanned(tmp_path, monkeypatch):
@@ -106,11 +127,3 @@ def test_non_utf8_files_are_still_scanned(tmp_path, monkeypatch):
         texts.append(name)
     hits = leak_scan.scan(["latin1.md", "bin.png", *texts[1:]], PUBLIC, [])
     assert [h.split(":", 1)[0] for h in hits] == texts
-
-
-def test_repository_is_clean():
-    res = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "leak_scan.py")],
-        capture_output=True, text=True,
-    )
-    assert res.returncode == 0, res.stdout

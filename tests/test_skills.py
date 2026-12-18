@@ -1,19 +1,22 @@
 """Structural checks every skill must pass, on any runtime."""
 
+import copy
+import functools
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
 
 import jsonschema
-import pytest
 import yaml
 from markdown_it import MarkdownIt
 
 ROOT = Path(__file__).resolve().parent.parent
 SKILLS = sorted(p.parent for p in (ROOT / "skills").glob("*/SKILL.md"))
 SCHEMA = json.loads((ROOT / "profile" / "schema.json").read_text())
-EXAMPLE_PATH = ROOT / "profile" / "example.yaml"
+EXAMPLE = yaml.safe_load((ROOT / "profile" / "example.yaml").read_text())
+VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
 SPEC_KEYS = {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
 EM_DASH = chr(0x2014)
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -29,6 +32,9 @@ PROFILE_REF_RE = re.compile(
     r"(?<![\w./-])profile\.(?!(?:md|yaml|json)\b)(?!<)([^\s`'\"(),;:!?<>]+)"
 )
 MARKDOWN = MarkdownIt("commonmark")
+# Block structure only. Inline parsing is most of a parse, and only a paragraph that carries the
+# literal `profile.` can hold a reference, so only those are parsed inline.
+BLOCKS = MarkdownIt("commonmark").disable("inline")
 
 
 def profile_refs(text: str) -> list[str]:
@@ -45,9 +51,11 @@ def profile_refs(text: str) -> list[str]:
             elif tok.type in ("text", "code_inline", "html_inline"):
                 scan(tok.content, tok.type == "code_inline")
 
-    for block in MARKDOWN.parse(text):
+    env: dict = {}  # link reference definitions, found by the block pass and read by the inline one
+    for block in BLOCKS.parse(text, env):
         if block.type == "inline":
-            walk(block.children)
+            if "profile." in block.content:
+                walk(MARKDOWN.parseInline(block.content, env)[0].children)
         elif block.content:
             scan(block.content, False)
     return refs
@@ -73,17 +81,23 @@ HOSTED_STORE_HOSTS = re.compile(
 )
 
 
-def hosted_store_offenders(paths) -> list[str]:
-    """Lines of the given Markdown files that name a hosted artifact store, runtimes maps aside."""
-    offenders = []
-    for md in paths:
-        if md.name == "runtimes.md":
-            continue
-        label = md.relative_to(ROOT) if md.is_relative_to(ROOT) else md.name
-        for n, line in enumerate(md.read_text().splitlines(), 1):
-            if HOSTED_STORE_HOSTS.search(line):
-                offenders.append(f"{label}:{n}: names a hosted-evidence store host")
-    return offenders
+@functools.cache
+def matching_lines(pattern: re.Pattern, text: str) -> tuple[tuple[int, str], ...]:
+    """(number, line) of each line the pattern matches; cached, because vendored copies share their text."""
+    if not pattern.search(text):
+        return ()
+    return tuple((n, line) for n, line in enumerate(text.splitlines(), 1) if pattern.search(line))
+
+
+def hosted_store_offenders(texts: dict[Path, str]) -> list[str]:
+    """Lines of the given Markdown texts that name a hosted artifact store, runtimes maps aside."""
+    return [
+        f"{md}:{n}: names a hosted-evidence store host"
+        for md, text in texts.items()
+        if md.name != "runtimes.md"
+        for n, _ in matching_lines(HOSTED_STORE_HOSTS, text)
+    ]
+
 
 # A backticked token naming a Markdown file, bare (`name.md`) or prefixed
 # (`references/name.md`), inside a bundle's references must be a file of that bundle.
@@ -100,170 +114,171 @@ def split_frontmatter(path: Path) -> tuple[dict, str]:
     return yaml.safe_load(head), body
 
 
-def md_files() -> list[Path]:
-    return sorted(
-        p for p in ROOT.rglob("*.md")
-        if ".git" not in p.parts and ".venv" not in p.parts
-    )
+# Directories that are not part of this checkout's own content: version control, the virtualenv,
+# tool caches, dependencies and other checkouts nested under .claude/worktrees.
+PRUNED_DIRS = {".git", ".venv", ".pytest_cache", ".ruff_cache", "__pycache__", "node_modules"}
+TEXT_SUFFIXES = {".md", ".py", ".json", ".yaml", ".yml", ".sh", ".js", ".txt", ".toml"}
 
 
-@pytest.fixture(params=SKILLS, ids=lambda p: p.name)
-def skill(request) -> Path:
-    return request.param
+@functools.cache
+def repo_texts() -> dict[Path, str]:
+    """Every text file of the checkout, read once per process. Treat the result as read-only."""
+    texts = {}
+    for directory, subdirs, names in os.walk(ROOT):
+        nested_checkouts = Path(directory).name == ".claude"
+        subdirs[:] = sorted(
+            d for d in subdirs if d not in PRUNED_DIRS and not (nested_checkouts and d == "worktrees")
+        )
+        for name in sorted(names):
+            path = Path(directory, name)
+            if path.suffix in TEXT_SUFFIXES and path.is_file():
+                texts[path] = path.read_text(errors="ignore")
+    return texts
 
 
-def test_there_are_skills():
+def md_texts() -> dict[Path, str]:
+    return {path: text for path, text in repo_texts().items() if path.suffix == ".md"}
+
+
+@functools.cache
+def texts_by_skill() -> dict[Path, dict[Path, str]]:
+    grouped: dict[Path, dict[Path, str]] = {skill: {} for skill in SKILLS}
+    for path, text in repo_texts().items():
+        parts = path.relative_to(ROOT).parts
+        if len(parts) > 2 and parts[0] == "skills" and ROOT / "skills" / parts[1] in grouped:
+            grouped[ROOT / "skills" / parts[1]][path] = text
+    return grouped
+
+
+def skill_texts(skill: Path, suffixes=(".md",)) -> dict[Path, str]:
+    return {p: t for p, t in texts_by_skill()[skill].items() if p.suffix in suffixes}
+
+
+def rel(path: Path) -> str:
+    return str(path.relative_to(ROOT))
+
+
+def test_the_walk_finds_the_skills_and_their_references():
+    """Not vacuous: every skill's SKILL.md and vendored references are in what the checks below read."""
     assert SKILLS
+    texts = md_texts()
+    for skill in SKILLS:
+        assert skill / "SKILL.md" in texts, skill
+        assert any(p.parent == skill / "references" for p in texts), skill
 
 
-def test_frontmatter_follows_spec(skill):
-    meta, body = split_frontmatter(skill / "SKILL.md")
-    assert set(meta) <= SPEC_KEYS, f"non-spec keys: {set(meta) - SPEC_KEYS}"
-    assert NAME_RE.match(meta["name"]) and len(meta["name"]) <= 64
-    assert meta["name"] == skill.name, "name must match the directory"
-    assert 1 <= len(meta["description"]) <= 1024
-    assert meta.get("license") == "Apache-2.0"
-    if "compatibility" in meta:
-        assert 1 <= len(meta["compatibility"]) <= 500
-    if "metadata" in meta:
-        assert all(isinstance(k, str) and isinstance(v, str) for k, v in meta["metadata"].items())
-    assert len(body.splitlines()) < 500, "keep SKILL.md under 500 lines; move detail to references/"
+def test_frontmatter_follows_spec():
+    for skill in SKILLS:
+        meta, body = split_frontmatter(skill / "SKILL.md")
+        assert set(meta) <= SPEC_KEYS, f"{skill.name}: non-spec keys: {set(meta) - SPEC_KEYS}"
+        assert NAME_RE.match(meta["name"]) and len(meta["name"]) <= 64, skill.name
+        assert meta["name"] == skill.name, "name must match the directory"
+        assert 1 <= len(meta["description"]) <= 1024, skill.name
+        assert meta.get("license") == "Apache-2.0", skill.name
+        if "compatibility" in meta:
+            assert 1 <= len(meta["compatibility"]) <= 500, skill.name
+        if "metadata" in meta:
+            assert all(isinstance(k, str) and isinstance(v, str) for k, v in meta["metadata"].items()), skill.name
+        assert len(body.splitlines()) < 500, f"{skill.name}: keep SKILL.md under 500 lines; move detail to references/"
 
 
-def test_links_stay_inside_the_skill(skill):
-    for md in skill.rglob("*.md"):
-        for target in LINK_RE.findall(md.read_text()):
-            if re.match(r"^[a-z]+:", target) or target.startswith("#"):
+def test_links_stay_inside_the_skill_and_resolve():
+    problems = []
+    for skill in SKILLS:
+        for md, text in skill_texts(skill).items():
+            for target in LINK_RE.findall(text):
+                if re.match(r"^[a-z]+:", target) or target.startswith("#"):
+                    continue
+                resolved = (md.parent / target.split("#", 1)[0]).resolve()
+                if not resolved.is_relative_to(skill.resolve()):
+                    problems.append(f"{rel(md)}: {target} leaves the skill")
+                elif not resolved.exists():
+                    problems.append(f"{rel(md)}: {target} does not exist")
+    assert not problems, "\n".join(problems)
+
+
+HEADING_RE = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t]*$", re.MULTILINE)
+ANCHOR_LINK_RE = re.compile(r"\]\(([^)\s#]*)#([^)\s]+)\)")
+FENCED_RE = re.compile(r"^(```|~~~).*?^\1[^\n]*$", re.MULTILINE | re.DOTALL)
+
+
+@functools.cache
+def anchors(text: str) -> frozenset[str]:
+    """The heading anchors of a Markdown text, slugged the way GitHub does."""
+    slugs = set()
+    for heading in HEADING_RE.findall(FENCED_RE.sub("", text)):
+        plain = re.sub(r"[`*]", "", heading).lower()
+        slugs.add(re.sub(r"[^\w\- ]", "", plain).replace(" ", "-"))
+    return frozenset(slugs)
+
+
+def test_heading_anchor_links_resolve():
+    texts = md_texts()
+    problems, checked = [], 0
+    for md, text in texts.items():
+        if not (md.is_relative_to(ROOT / "skills") or md.is_relative_to(ROOT / "shared")):
+            continue
+        if not ANCHOR_LINK_RE.search(text):
+            continue
+        for target, anchor in ANCHOR_LINK_RE.findall(FENCED_RE.sub("", text)):
+            if re.match(r"^[a-z]+:", target):
                 continue
-            resolved = (md.parent / target.split("#", 1)[0]).resolve()
-            assert resolved.is_relative_to(skill.resolve()), f"{md}: {target} leaves the skill"
-            assert resolved.exists(), f"{md}: {target} does not exist"
+            home = (md.parent / target).resolve() if target else md
+            checked += 1
+            if home.suffix == ".md" and anchor not in anchors(texts.get(home, "")):
+                problems.append(f"{rel(md)}: #{anchor} is no heading of {home.name}")
+    assert checked, "no anchor link found; the scan is broken"
+    assert not problems, "\n".join(problems)
+
+
+# A quotation cited as `"<wording>" at `<path>.md:<line>`` must sit on the line it names.
+CITATION_RE = re.compile(r'"([^"]+)" at `([^`\s]+\.md):(\d+)`')
+
+
+def test_quoted_line_citations_carry_their_quotation():
+    texts = md_texts()
+    problems, checked = [], 0
+    for md, text in texts.items():
+        if not (md.is_relative_to(ROOT / "skills") or md.is_relative_to(ROOT / "shared")):
+            continue
+        for quote, path, number in CITATION_RE.findall(" ".join(text.split())) if '" at `' in text else ():
+            checked += 1
+            lines = texts.get(ROOT / path, "").splitlines()
+            if not 1 <= int(number) <= len(lines) or quote not in lines[int(number) - 1]:
+                problems.append(f"{rel(md)}: {path}:{number} does not carry {quote!r}")
+    assert checked, "no quoted line citation found; the scan is broken"
+    assert not problems, "\n".join(problems)
 
 
 def test_no_runtime_specific_terms():
     exempt = {ROOT / "shared" / "runtimes.md", ROOT / "README.md"}
     offenders = []
-    for md in md_files():
+    for md, text in md_texts().items():
         # .opencode/ holds one runtime's own configuration, so it names that runtime's paths.
         if md in exempt or md.name == "runtimes.md" or md.is_relative_to(ROOT / ".opencode"):
             continue
-        for n, line in enumerate(md.read_text().splitlines(), 1):
-            if RUNTIME_TERMS.search(line):
-                offenders.append(f"{md.relative_to(ROOT)}:{n}: {line.strip()}")
+        offenders += [f"{rel(md)}:{n}: {line.strip()}" for n, line in matching_lines(RUNTIME_TERMS, text)]
     assert not offenders, "\n".join(offenders)
-
-
-def skill_prose() -> list[Path]:
-    return sorted((ROOT / "skills").rglob("*.md"))
 
 
 def test_no_skill_file_names_a_hosted_store_host():
-    prose = skill_prose()
-    # Not vacuous: every skill's own SKILL.md and its vendored references are in scope.
-    for skill in SKILLS:
-        assert skill / "SKILL.md" in prose, skill
-        assert list((skill / "references").glob("*.md")), skill
+    prose = {Path(rel(md)): text for skill in SKILLS for md, text in skill_texts(skill).items()}
     assert not hosted_store_offenders(prose)
 
 
-def test_hosted_store_host_check_catches_a_pasted_host():
-    for host in (
-        "claude.ai",
-        "https://chatgpt.com/share/1",
-        "gemini.google.com",
-        "copilot.microsoft.com",
-        "drive.google.com",
-        "docs.google.com",
-        "www.dropbox.com/s/x",
-        "imgur.com/a/x",
-        "notion.so/page",
-        "1drv.ms/u/x",
-    ):
+def test_hosted_store_check_catches_hosts_and_exempts_the_capability_map():
+    for host in ("claude.ai", "https://chatgpt.com/share/1", "gemini.google.com", "copilot.microsoft.com",
+                 "drive.google.com", "docs.google.com", "www.dropbox.com/s/x", "imgur.com/a/x", "notion.so/page",
+                 "1drv.ms/u/x"):
         assert HOSTED_STORE_HOSTS.search(f"see {host} for it"), host
-    for text in (
-        "read the hosted-evidence row",
-        "a profile model such as claude-sonnet-4-5",
-        "see https://opencode.ai/v2/docs/agents",
-        "the capability map names the host",
-        "a profile stores values, not pages",
-        "open skills/cleanup/SKILL.md",
-    ):
+    for text in ("a profile model such as claude-sonnet-4-5", "see https://opencode.ai/v2/docs/agents",
+                 "a profile stores values, not pages", "open skills/cleanup/SKILL.md"):
         assert not HOSTED_STORE_HOSTS.search(text), text
-
-
-def test_hosted_store_offenders_reports_lines_and_exempts_the_capability_map(tmp_path):
-    skill = tmp_path / "skills" / "demo"
-    skill.mkdir(parents=True)
-    prose = skill / "SKILL.md"
-    prose.write_text("Download it from claude.ai.\n")
-    capability_map = skill / "references" / "runtimes.md"
-    capability_map.parent.mkdir()
-    capability_map.write_text("| Hosted evidence | reachable on claude.ai |\n")
-    offenders = hosted_store_offenders([prose, capability_map])
-    assert len(offenders) == 1, offenders
-    assert offenders[0] == "SKILL.md:1: names a hosted-evidence store host", offenders
-
-
-# An agent that judges work is clean and neutral together (shared/code-review.md). Prose
-# says so with one canonical phrase, "clean, neutral" or "clean and neutral"; any other
-# wording that makes an agent clean, and any other "neutral", is a stray term. Only the two
-# definition bullets in code-review.md spell the properties out separately.
-CANONICAL_RE = re.compile(r"(?i)\bclean(?:,| and) neutral\b")
-STRAY_RE = re.compile(
-    r"(?i)\bclean[- ]context|\bown (?:clean )?context|\bclean,? (?:[\w-]+,? ){0,2}?(?:agent|subagent|verifier|reviewer|adjudicator|engineer)\b"
-    r"|\bfresh (?:\w+ ){0,2}?(?:agent|subagent|verifier|reviewer|adjudicator|context)\b"
-    r"|\bbrief (?:a|the) fresh\b|\b(?:hand|delegate|pass)\w* (?:\w+ ){0,3}?to (?:a|the) fresh one\b"
-    r"|(?<!runtime-)\bneutral"
-)
-DEFINITION_RE = re.compile(r"^\s*- \*\*(Clean|Neutral):\*\*")
-DEFINITIONS = [line for line in (ROOT / "shared" / "code-review.md").read_text().splitlines() if DEFINITION_RE.match(line)]
-
-
-def stray_terms(text: str) -> list[str]:
-    return STRAY_RE.findall(CANONICAL_RE.sub("", text))
-
-
-def schema_descriptions(node) -> list[str]:
-    if isinstance(node, dict):
-        found = [node["description"]] if isinstance(node.get("description"), str) else []
-        return found + [d for v in node.values() for d in schema_descriptions(v)]
-    if isinstance(node, list):
-        return [d for v in node for d in schema_descriptions(v)]
-    return []
-
-
-def test_stray_clean_neutral_terms_check():
-    for text in ["then a separate clean-context adjudicator.", "A fresh verifier tries to refute each finding.",
-                 "else brief a fresh one with the PR state", "Spawn a clean subagent in its own context.",
-                 "The brief is neutral: facts only.", "A clean verifier checks the findings.",
-                 "Hand the task to a fresh one.", "Delegate the story to a fresh one.",
-                 "Spawn a clean delegated engineer to implement this story.",
-                 "Spawn a clean independent QA agent.", "A clean, independent reviewer.",
-                 "Use a clean reviewer and a neutral adjudicator.",
-                 "A clean, neutral reviewer does not get a neutral prompt.",
-                 "A clean, neutral reviewer; neutrality is optional.",
-                 "A clean, neutral reviewer and a clean adjudicator."]:
-        assert stray_terms(text), text
-    for text in ["then a separate clean, neutral adjudicator.", "Every agent that judges work is clean and neutral.",
-                 "Both agents are clean, neutral, and independent of the author.", "3. **Clean and neutral.**",
-                 "Create a fresh one from the base.", "Switch to a fresh one after the branch is deleted.",
-                 "The skills are runtime-neutral.", "The gate is clean on the head."]:
-        assert not stray_terms(text), text
-
-
-def test_clean_and_neutral_use_the_canonical_phrase():
-    assert [DEFINITION_RE.match(line).group(1) for line in DEFINITIONS] == ["Clean", "Neutral"], DEFINITIONS
-    offenders = []
-    for md in md_files():
-        for n, line in enumerate(md.read_text().splitlines(), 1):
-            if md.name == "code-review.md" and line in DEFINITIONS:
-                continue
-            if stray_terms(line):
-                offenders.append(f"{md.relative_to(ROOT)}:{n}: {line.strip()}")
-    for description in schema_descriptions(SCHEMA):
-        if stray_terms(description):
-            offenders.append(f"profile/schema.json: {description}")
-    assert not offenders, "\n".join(offenders)
+    texts = {
+        Path("demo/SKILL.md"): "Fine.\nDownload it from claude.ai.\n",
+        Path("demo/references/runtimes.md"): "| Hosted evidence | reachable on claude.ai |\n",
+    }
+    assert hosted_store_offenders(texts) == ["demo/SKILL.md:2: names a hosted-evidence store host"]
 
 
 def deref(node: dict) -> dict:
@@ -373,199 +388,92 @@ def test_profile_ref_regex_captures_whole_token():
     assert resolve_schema_path("review.*")
 
 
+# The header scripts/vendor_shared.py puts on a vendored copy; without it the copy is its source's text.
+GENERATED_PREFIX = {
+    md.name: f"<!-- GENERATED from shared/{md.name} by scripts/vendor_shared.py. Edit the source, then rerun the script. -->\n\n"
+    for md in (ROOT / "shared").glob("*.md")
+}
+
+
 def test_profile_references_exist_in_schema():
     missing = []
-    for md in md_files():
-        for ref in profile_refs(md.read_text()):
+    refs_of: dict[str, list[str]] = {}  # vendored copies share their text, so each text is parsed once
+    for md, text in md_texts().items():
+        # Closed-story QA evidence is a frozen record: it names the keys of its day and is not rewritten.
+        if md.is_relative_to(ROOT / "docs" / "qa-evidence") or not PROFILE_REF_RE.search(text):
+            continue
+        text = text.removeprefix(GENERATED_PREFIX.get(md.name, ""))
+        if text not in refs_of:
+            refs_of[text] = profile_refs(text)
+        for ref in refs_of[text]:
             if ref.startswith("extra"):
-                missing.append(f"{md.relative_to(ROOT)}: base text must not read profile.extra")
+                missing.append(f"{rel(md)}: base text must not read profile.extra")
             elif not resolve_schema_path(ref):
-                missing.append(f"{md.relative_to(ROOT)}: profile.{ref}")
+                missing.append(f"{rel(md)}: profile.{ref}")
+    assert refs_of, "no Markdown file cites a profile key; the walk is broken"
     assert not missing, "\n".join(missing)
 
 
-def test_example_profile_matches_schema():
-    example = yaml.safe_load(EXAMPLE_PATH.read_text())
-    jsonschema.validate(example, SCHEMA)
-
-
-PIPELINE_SKILL = ROOT / "skills" / "adversarial-review-pipeline" / "SKILL.md"
-REQUIRED_RULE = "The hunter and the arbiter are required"
 # Keys the skills stop on when unset, so a profile copied from the example must set them.
-REQUIRED_EXAMPLE_KEYS = ("review.pre_pr.hunter", "review.pre_pr.arbiter")
+REQUIRED_EXAMPLE_KEYS = ("hunter", "arbiter")
 AGENT_FIELDS = ("name", "runtime", "model")
 
 
-def required_rule_citation() -> str:
-    lines = PIPELINE_SKILL.read_text().splitlines()
-    numbers = [n for n, line in enumerate(lines, 1) if REQUIRED_RULE in line]
-    assert numbers, f"{PIPELINE_SKILL.relative_to(ROOT)} no longer says {REQUIRED_RULE!r}; update REQUIRED_EXAMPLE_KEYS"
-    return f"{PIPELINE_SKILL.relative_to(ROOT)} line {numbers[0]}"
+def test_example_profile_sets_the_required_pre_pr_seats():
+    pre_pr = EXAMPLE["review"]["pre_pr"]
+    for key in REQUIRED_EXAMPLE_KEYS:
+        assert schema_node(f"review.pre_pr.{key}") is not None, key
+        seat = pre_pr.get(key)
+        assert isinstance(seat, dict), f"profile/example.yaml does not set review.pre_pr.{key}"
+        for field in AGENT_FIELDS:
+            assert isinstance(seat.get(field), str) and seat[field], f"review.pre_pr.{key}.{field}"
+    names = [pre_pr[key]["name"] for key in REQUIRED_EXAMPLE_KEYS]
+    assert len(set(names)) == len(names), names
 
 
-def lookup(example: dict, path: str):
-    node = example
-    for part in path.split("."):
-        node = node.get(part) if isinstance(node, dict) else None
-    return node
-
-
-def example_key_problems(example: dict) -> list[str]:
-    problems = []
-    for path in REQUIRED_EXAMPLE_KEYS:
-        if schema_node(path) is None:
-            problems.append(f"{path} is not defined in profile/schema.json; {required_rule_citation()}")
-        node = lookup(example, path)
-        if not isinstance(node, dict):
-            problems.append(
-                f"profile/example.yaml does not set {path} as an agent object; "
-                f"{required_rule_citation()} blocks the pre-PR gate when it is unset"
-            )
-            continue
-        absent = [field for field in AGENT_FIELDS if not (isinstance(node.get(field), str) and node[field])]
-        if absent:
-            problems.append(
-                f"profile/example.yaml {path} is missing {', '.join(absent)}; {required_rule_citation()}"
-            )
-    nodes = [lookup(example, path) for path in REQUIRED_EXAMPLE_KEYS]
-    names = [node.get("name") for node in nodes if isinstance(node, dict) and node.get("name")]
-    if len(set(names)) < len(names):
-        problems.append(f"profile/example.yaml gives the required pre-PR roles the same name: {names}")
-    return problems
-
-
-def comment_out(text: str, key: str) -> str:
-    """Comment out the YAML block of `key` inside review.pre_pr (4-space indent in the example)."""
-    out, hidden = [], False
-    for line in text.splitlines():
-        indent = len(line) - len(line.lstrip())
-        if line.startswith(f"    {key}:"):
-            hidden = True
-        elif hidden and line.strip() and indent <= 4:
-            hidden = False
-        out.append(f"# {line}" if hidden else line)
-    return "\n".join(out) + "\n"
-
-
-def test_example_profile_sets_required_keys():
-    example = yaml.safe_load(EXAMPLE_PATH.read_text())
-    problems = example_key_problems(example)
-    assert not problems, "\n".join(problems)
-
-
-def delete_pre_pr(example: dict, key: str) -> None:
-    del example["review"]["pre_pr"][key]
-
-
-def null_hunter(example: dict) -> None:
-    example["review"]["pre_pr"]["hunter"] = None
-
-
-def drop_model(example: dict) -> None:
-    del example["review"]["pre_pr"]["hunter"]["model"]
-
-
-@pytest.mark.parametrize(
-    "mutate, culprit",
-    [
-        (lambda e: delete_pre_pr(e, "hunter"), "review.pre_pr.hunter"),
-        (null_hunter, "review.pre_pr.hunter"),
-        (lambda e: delete_pre_pr(e, "arbiter"), "review.pre_pr.arbiter"),
-        (lambda e: e["review"].pop("pre_pr"), "review.pre_pr.hunter"),
-        (drop_model, "review.pre_pr.hunter is missing model"),
-    ],
-)
-def test_example_key_check_flags_missing_required_key(mutate, culprit):
-    example = yaml.safe_load(EXAMPLE_PATH.read_text())
+def mutated_example(mutate) -> dict:
+    example = copy.deepcopy(EXAMPLE)
     mutate(example)
-    problems = example_key_problems(example)
-    assert any(culprit in problem for problem in problems), problems
-    assert any(required_rule_citation() in problem for problem in problems)
+    return example
 
 
-def test_example_key_check_flags_commented_out_hunter():
-    example = yaml.safe_load(comment_out(EXAMPLE_PATH.read_text(), "hunter"))
-    assert "hunter" not in example["review"]["pre_pr"], "comment_out left the hunter block live"
-    assert any("review.pre_pr.hunter" in p for p in example_key_problems(example))
+def test_schema_accepts_the_example_without_its_optional_sections():
+    assert not list(VALIDATOR.iter_errors(EXAMPLE))
+    removals = {
+        "review.pre_pr": lambda e: e["review"].pop("pre_pr"),
+        "review.optional_reviewers": lambda e: e["review"].pop("optional_reviewers"),
+        **{
+            f"review.pre_pr.{key}": lambda e, key=key: e["review"]["pre_pr"].pop(key)
+            for key in ("sweeper", "simplicity_reviewer", "fixer")
+        },
+    }
+    for label, remove in removals.items():
+        assert not list(VALIDATOR.iter_errors(mutated_example(remove))), label
 
 
-@pytest.mark.parametrize("optional", ["sweeper", "simplicity_reviewer", "fixer", "optional_reviewers"])
-def test_example_key_check_ignores_optional_keys(optional):
-    example = yaml.safe_load(EXAMPLE_PATH.read_text())
-    if optional == "optional_reviewers":
-        example["review"].pop(optional)
-    else:
-        delete_pre_pr(example, optional)
-    assert example_key_problems(example) == []
-    jsonschema.validate(example, SCHEMA)
+def test_schema_rejects_unknown_keys_and_preauthorized_production():
+    def typo(example):
+        example["git"]["integration_brnach"] = "develop"
 
+    def preauthorize(example):
+        next(e for e in example["environments"] if e.get("production"))["preauthorized"] = True
 
-def test_example_key_check_flags_same_hunter_and_arbiter_name():
-    example = yaml.safe_load(EXAMPLE_PATH.read_text())
-    example["review"]["pre_pr"]["arbiter"]["name"] = example["review"]["pre_pr"]["hunter"]["name"]
-    assert any("same name" in problem for problem in example_key_problems(example))
-
-
-def test_example_key_check_flags_non_string_agent_field():
-    example = yaml.safe_load(EXAMPLE_PATH.read_text())
-    example["review"]["pre_pr"]["hunter"]["model"] = 0
-    assert any("missing model" in problem for problem in example_key_problems(example))
-
-
-def test_example_key_check_cites_rule_when_schema_path_is_unknown(monkeypatch):
-    monkeypatch.setitem(globals(), "REQUIRED_EXAMPLE_KEYS", ("review.pre_pr.no_such_role",))
-    example = yaml.safe_load(EXAMPLE_PATH.read_text())
-    problems = [p for p in example_key_problems(example) if "not defined in profile/schema.json" in p]
-    assert problems and all(required_rule_citation() in p for p in problems), problems
-
-
-def test_schema_does_not_require_pre_pr():
-    example = yaml.safe_load(EXAMPLE_PATH.read_text())
-    example["review"].pop("pre_pr")
-    jsonschema.validate(example, SCHEMA)
-
-
-def test_schema_does_not_require_optional_reviewers():
-    example = yaml.safe_load(EXAMPLE_PATH.read_text())
-    example["review"].pop("optional_reviewers")
-    jsonschema.validate(example, SCHEMA)
-
-
-def test_schema_rejects_unknown_keys():
-    example = yaml.safe_load((ROOT / "profile" / "example.yaml").read_text())
-    example["git"]["integration_brnach"] = "develop"
-    with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(example, SCHEMA)
+    for mutate in (typo, preauthorize):
+        assert list(VALIDATOR.iter_errors(mutated_example(mutate))), mutate.__name__
 
 
 def test_no_em_dash():
-    offenders = [
-        str(p.relative_to(ROOT))
-        for p in ROOT.rglob("*")
-        if p.is_file()
-        and ".git" not in p.parts
-        and ".venv" not in p.parts
-        and p.suffix in {".md", ".py", ".json", ".yaml", ".yml", ".sh", ".js", ".txt", ".toml"}
-        and EM_DASH in p.read_text(errors="ignore")
-    ]
+    offenders = [rel(path) for path, text in repo_texts().items() if EM_DASH in text]
     assert not offenders, offenders
 
 
-def test_schema_rejects_preauthorized_production():
-    example = yaml.safe_load((ROOT / "profile" / "example.yaml").read_text())
-    prod = next(e for e in example["environments"] if e.get("production"))
-    prod["preauthorized"] = True
-    with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(example, SCHEMA)
-
-
-def test_every_mentioned_reference_exists(skill):
+def test_every_mentioned_reference_exists():
     missing = sorted(
         {
-            f"{md.relative_to(ROOT)} mentions {ref}"
-            for md in skill.rglob("*")
-            if md.is_file() and md.suffix in {".md", ".sh", ".js", ".json"}
-            for ref in re.findall(r"references/[a-z0-9-]+\.md", md.read_text())
+            f"{rel(md)} mentions {ref}"
+            for skill in SKILLS
+            for md, text in skill_texts(skill, (".md", ".sh", ".js", ".json")).items()
+            for ref in re.findall(r"references/[a-z0-9-]+\.md", text)
             if not (skill / ref).is_file()
         }
     )

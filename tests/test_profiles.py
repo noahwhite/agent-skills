@@ -8,6 +8,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA = json.loads((ROOT / "profile" / "schema.json").read_text())
+VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
 REPO_PROFILE = ROOT / ".agent-skills" / "profile.yaml"
 EXAMPLE_PROFILE = ROOT / "profile" / "example.yaml"
 
@@ -37,7 +38,7 @@ def test_repo_and_example_profiles_validate():
     repo = load(REPO_PROFILE)
     example = load(EXAMPLE_PROFILE)
     for path, profile in ((REPO_PROFILE, repo), (EXAMPLE_PROFILE, example)):
-        jsonschema.validate(profile, SCHEMA)
+        assert not list(VALIDATOR.iter_errors(profile)), path
         assert reviewer_problems(profile) == [], path
         refinement = profile["refinement"]
         product_owner = refinement["product_owner"]

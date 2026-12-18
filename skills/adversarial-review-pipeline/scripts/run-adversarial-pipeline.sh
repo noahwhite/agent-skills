@@ -2220,7 +2220,7 @@ RUN_ELAPSED=0
 GUARDED_PID=""
 run_guarded() {
   local line="$1" secs="$2" stdin_path="$3" stdout_path="$4" stderr_path="$5" hb_phase="$6"
-  local rcfile pid start elapsed next_hb rc_extra=""
+  local rcfile pid start elapsed next_hb rc_extra="" poll=0.01
   RUN_RC=0
   RUN_TIMED_OUT=0
   RUN_ELAPSED=0
@@ -2256,7 +2256,15 @@ run_guarded() {
       progress_line "$hb_phase" "$elapsed"
       next_hb=$(( elapsed + HEARTBEAT_SECONDS ))
     fi
-    sleep "$POLL_SECONDS"
+    # The poll starts short and backs off to POLL_SECONDS, so a command that returns at once
+    # costs milliseconds while a long phase is still polled at the steady interval.
+    sleep "$poll"
+    case "$poll" in
+      0.01) poll=0.02 ;;
+      0.02) poll=0.05 ;;
+      0.05) poll=0.1 ;;
+      *) poll="$POLL_SECONDS" ;;
+    esac
   done
   RUN_RC="$(cat -- "$rcfile" 2>/dev/null || echo "")"
   case "$RUN_RC" in ''|*[!0-9]*) RUN_RC=1 ;; esac

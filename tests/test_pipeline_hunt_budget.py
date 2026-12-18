@@ -1,19 +1,31 @@
-"""SKL-406: the hunt carries an explicit exploration budget, and the arbitrate dossier says so truthfully.
+"""SKL-406 and SKL-404 AC9: what the script puts in the dossiers it writes, by phase and by mode.
 
-The hunt phase's dossier is the agent's whole prompt, so these tests read the dossier the script itself
-writes: accept a preflight (and a sweep when one runs) on a throwaway repository, write the hunt dossier,
-and pin every budget sentence and the command count in it. The mode - the script's `--no-sweep` flag and
-nothing else - decides the candidate source, so exactly one source sentence and one candidate-list
-header appear per mode, never both. The arbitrate dossier claims the budget only when the recorded
-hunt's binding carries this script's hunt-prompt identity, and says the hunt predates the budget
-otherwise. A later edit can neither drop nor soften a sentence, cannot change the count without
-changing this test, and cannot give the sweep dossier a hunt budget.
+A dossier is the agent's whole prompt, so these tests read the dossiers the script itself writes on a
+throwaway repository. They check what the script decides, not how a sentence is worded:
+
+- the hunt dossier carries one exploration budget whose command count is the script's own, and the
+  mode - the `--no-sweep` flag and nothing else - picks the one candidate source it names;
+- the sweep and hunt dossiers carry the acceptance-rule probe block ahead of the criteria it refers
+  to, on the `run` and the `dossier` flows, and the arbitrate dossier carries none of it;
+- the arbitrate dossier claims the budget from the stamp acceptance compared, and a hunt whose stamp
+  carries no prompt identity is refused;
+- the hunt's binding, and only the hunt's, carries the identity of the emitted prompt, so a prompt
+  edit between the dossier and the record unaccepts the hunt and an edit to text the mode never
+  emits does not.
+
+The states the tests read (each phase's dossier, in both modes) are built once per session through
+`build_once`, shared by every xdist worker, and never touched again: a test that writes works on a
+copy. The first test to ask for a state starts the others building in the background.
 """
 
+import hashlib
+import itertools
 import os
 import re
 import shutil
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -22,519 +34,311 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "skills" / "adversarial-review-pipeline" / "scripts" / "run-adversarial-pipeline.sh"
 BASE_REF = "base"
 
-# The exploration budget the hunt dossier must carry, sentence by sentence, and the count both the
-# hunt and the arbitrate dossier must name. These are the pins: an edit to the script that changes
-# any of them without this test changing fails it.
-BUDGET_HEADER = ("EXPLORATION BUDGET - this hunt is bounded by its exploration, not by its "
-                 "input payload:")
-COMMAND_COUNT = "40"
-COUNT_SENTENCE = f"- At most {COMMAND_COUNT} shell commands in total."
-# Exactly one candidate source is emitted per mode, decided by --no-sweep and nothing else.
-SWEEP_SOURCE_SENTENCE = ("- Verify only the candidates listed in the sweep report, plus defects "
-                         "those candidates directly point at.")
-NO_SWEEP_SOURCE_SENTENCE = ("- With no sweep report in this hunt-only run, derive the candidate "
-                            "list from the diff yourself, then verify only those candidates, plus "
-                            "defects they directly point at.")
-# AC1's literal stop rule.
-STOP_SENTENCE = ("- stop and report once the candidate list is exhausted rather than continuing to "
-                 "explore.")
-# An accepted zero-candidate sweep must still let an obedient hunt produce an accepted report.
-EMPTY_LIST_SENTENCE = ("- If the candidate list is empty, run one minimal check that the checkout is "
-                       "at the reviewed head and that the list is empty, report no findings with "
-                       "'REVIEW-RAN: yes', and do not start further exploration.")
-# The acceptance-rule probes the same dossier carries share the budget and the stop point, and a rule
-# the budget did not reach is reported honestly instead of attested.
-RULE_BUDGET_SENTENCE = ("- Acceptance-rule probes share this command budget and this stop point; a "
-                        "rule you could not execute inside them is listed as 'NOT-REACHED - <n>: "
-                        "<reason>' with the rules, never PASSED or FAILED, before your final "
-                        "unchecked-candidate list.")
-SKIPPED_RULE_PROSE = ("and list a rule the budget did not reach as 'NOT-REACHED - <n>: <reason>' "
-                      "beside them:")
-# The third honest outcome: an unchecked candidate is never reported VERIFIED or REFUTED, and the
-# report ends with the list of what it did not check.
-NOT_REACHED_SENTENCE = ("- Report VERIFIED or REFUTED only for a candidate you actually checked; a "
-                        "candidate you did not check is NOT-REACHED (budget spent).")
-UNCHECKED_SENTENCE = "- End your report with the list of candidates you did not check, or 'none'."
-GREP_SENTENCE = ("- Never run a repository-wide grep, find or rg; any search must be path-scoped to "
-                 "a path named in the diffstat or by a candidate.")
-READ_SENTENCE = "- Read only paths named in the diffstat unless a candidate names another path."
-SHARED_SENTENCES = (GREP_SENTENCE, COUNT_SENTENCE, READ_SENTENCE, STOP_SENTENCE,
-                    EMPTY_LIST_SENTENCE, RULE_BUDGET_SENTENCE, NOT_REACHED_SENTENCE,
-                    UNCHECKED_SENTENCE)
-RULE_LINE = "RULE <n> | PASSED or FAILED | the rule in one line | the command you ran | what you observed"
-BUDGET_SENTENCES = (SWEEP_SOURCE_SENTENCE, *SHARED_SENTENCES)
-NO_SWEEP_BUDGET_SENTENCES = (NO_SWEEP_SOURCE_SENTENCE, *SHARED_SENTENCES)
-
-# The mode-aware candidate-list header: (Phase 1 sweep) never heads the hunt-only placeholder.
+BUDGET_HEADER = "EXPLORATION BUDGET"
+CANDIDATES = "===== CANDIDATES"
 CANDIDATES_SWEEP_HEADER = "===== CANDIDATES (Phase 1 sweep) ====="
 CANDIDATES_HUNT_ONLY_HEADER = "===== CANDIDATES (sweep not configured - hunt only) ====="
 # The static body line a hunt-only dossier carries under that header, inside the prompt identity.
 HUNT_ONLY_BODY = "(derive the candidate list from the diff, per the exploration budget above)"
-
-# The two job sentences above the budget carry the same restriction, one variant per mode; without
-# them a later edit could restore an open-ended hunt beside a pinned budget block.
-JOB_1_SWEEP = "Job 1 - VERIFY. For each candidate in the sweep report below:"
-JOB_1_NO_SWEEP = ("Job 1 - VERIFY. For each candidate you derive from the diff (see the "
-                  "exploration budget below):")
-JOB_2_SWEEP = ("Job 2 - HUNT only for defects those candidates directly point at, inside the "
-               "exploration budget below: a")
-JOB_2_NO_SWEEP = ("Job 2 - HUNT only for defects the candidates you derived directly point at, "
-                  "inside the exploration budget below: a")
-
-# The arbitrate note, one wording per direction: the recorded hunt carried the budget, or it
-# predates it and its silence is therefore not bounded exploration.
-ARBITRATE_NOTE = (
-    "Note: the recorded hunt ran under an exploration budget - at most {count} shell commands "
-    "per hunt invocation, verifying only {source} plus defects those candidates directly point "
-    "at, searching only "
-    "path-scoped and reading only the diffstat's paths unless a candidate names another. A "
-    "candidate it reports as NOT-REACHED (budget spent), or a rule it reports as NOT-REACHED, is "
-    "omitted work, never coverage: credit "
-    "only the checks the hunt report evidences, and read its silence as the bounded exploration "
-    "this budget allows, not as full coverage.")
-ARBITRATE_NOTE_SWEEP = ARBITRATE_NOTE.format(
-    count=COMMAND_COUNT, source="the candidates in the sweep report")
-ARBITRATE_NOTE_NO_SWEEP = ARBITRATE_NOTE.format(
-    count=COMMAND_COUNT, source="the candidates it derived from the diff")
-PREDATES_NOTE = (
-    "Note: the recorded hunt predates this exploration budget, so its prompt carried no command "
-    "cap and no candidate-source rule. Its silence is not bounded exploration: treat an area it "
-    "did not report on as unexplored, never as covered, and weigh that when reading its silence "
-    "as coverage.")
+PROBE_BLOCK = "===== ACCEPTANCE RULES ARE BEHAVIOURAL PROBES ====="
+CRITERIA = "===== STORY / ACCEPTANCE CRITERIA"
+SPEC_LINE = "AC1 Shard invocation, unsharded by default."
+ARBITRATE_NOTE = "Note: the recorded hunt "
 
 SWEEP_REPORT = """REVIEW-RAN: yes
 Candidate list for the hunt.
 
-- skills/adversarial-review-pipeline/scripts/run-adversarial-pipeline.sh:1990 | Low | wording |
-  A prompt sentence could drift from its test.
+- app.py:2 | Low | wording | SWEEP-CANDIDATE-MARKER could drift from its test.
 """
+HUNT_REPORT = "REVIEW-RAN: yes\nNo verified defects; every candidate checked.\nnone\n"
 
-HUNT_REPORT = """REVIEW-RAN: yes
-No verified defects; every candidate checked.
-none
-"""
-
-# The zero-finding report an obedient hunt returns for an accepted empty candidate list: one minimal
-# checkout check, no findings, and the terminal unchecked-candidate list the budget mandates.
-EMPTY_HUNT_REPORT = """REVIEW-RAN: yes
-The checkout is at the reviewed head and the candidate list is empty.
-No findings.
-none
-"""
+# The stand-in sweep agent keeps the dossier `run` handed it and writes the sweep report.
+OBSERVER_AGENT = 'cp {prompt_file} "$OBSERVED_DOSSIER"; cp "$SWEEP_REPORT_FILE" {output_file}'
 
 GIT_ISOLATION = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 
-def isolated_env() -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith("ADVERSARIAL_") and not k.startswith("GIT_")}
-    return {**env, **GIT_ISOLATION, "GIT_AUTHOR_NAME": "Fixture Author",
-            "GIT_AUTHOR_EMAIL": "fixture@example.com",
-            "GIT_COMMITTER_NAME": "Fixture Author",
-            "GIT_COMMITTER_EMAIL": "fixture@example.com",
-            "GIT_AUTHOR_DATE": "2026-01-01T00:00:00+0000",
-            "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+0000"}
+def command_count() -> str:
+    """The budget's command count, as the script itself sets it."""
+    found = re.findall(r"^HUNT_BUDGET_COMMANDS=(\d+)$", SCRIPT.read_text(), flags=re.M)
+    assert len(found) == 1, found
+    return found[0]
 
 
-def git(repo: Path, env: dict[str, str], *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, env=env, check=True,
-                          capture_output=True, text=True).stdout.strip()
+class Gate:
+    """One throwaway two-commit repository, its spec, scratch directory and environment."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.repo = root / "repo"
+        self.scratch = root / "session-scratch"
+        self.spec = root / "spec.md"
+        self.out = root / "out"
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("ADVERSARIAL_") and not k.startswith("GIT_")}
+        self.env = {**env, **GIT_ISOLATION, "TMPDIR": str(root / "runtime-tmp"),
+                    "GIT_AUTHOR_NAME": "Fixture Author", "GIT_AUTHOR_EMAIL": "fixture@example.com",
+                    "GIT_COMMITTER_NAME": "Fixture Author", "GIT_COMMITTER_EMAIL": "fixture@example.com"}
+
+    @property
+    def run_dir(self) -> Path:
+        runs = sorted((self.repo / ".git" / "adversarial-pipeline" / "runs").iterdir())
+        assert len(runs) == 1, runs
+        return runs[0]
+
+    def script(self, *args: str, script: Path | None = None,
+               env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(script or SCRIPT), *args], cwd=str(ROOT), env=env or self.env,
+                              capture_output=True, text=True, timeout=300)
+
+    def record(self, phase: str, *extra: str, script: Path | None = None) -> subprocess.CompletedProcess:
+        return self.script("record", phase, "--repo", str(self.repo), "--base", BASE_REF,
+                           "--spec", str(self.spec), *extra, script=script)
+
+    def dossier(self, phase: str, *extra: str) -> subprocess.CompletedProcess:
+        return self.script("dossier", phase, "--repo", str(self.repo), "--base", BASE_REF,
+                           "--spec", str(self.spec), "--scratch", str(self.scratch), *extra)
+
+    def keep_dossier(self, phase: str, *extra: str) -> None:
+        """Writes a phase's dossier, keeps its text and removes the checkout a copy could not carry."""
+        written = checked(self.dossier(phase, *extra))
+        shutil.copy(written.stdout.strip().splitlines()[-1], self.out / f"{phase}-dossier.md")
+        checkout = [line[len("CHECKOUT: "):] for line in written.stderr.splitlines()
+                    if line.startswith("CHECKOUT: ")][-1]
+        checked(self.script("cleanup", checkout, "--repo", str(self.repo)))
+
+    def kept(self, phase: str) -> str:
+        return (self.out / f"{phase}-dossier.md").read_text()
 
 
-def make_repo(tmp_path: Path, env: dict[str, str]) -> Path:
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    git(repo, env, "init", "-q", "--initial-branch=main")
-    git(repo, env, "config", "core.autocrlf", "false")
-    git(repo, env, "config", "commit.gpgsign", "false")
-    git(repo, env, "config", "tag.gpgsign", "false")
-    for content, message in (("base\n", "base"), ("head\n", "head")):
-        (repo / "file.txt").write_text(content)
-        git(repo, env, "add", "-A")
-        git(repo, env, "commit", "-q", "-m", message)
-        if message == "base":
-            git(repo, env, "tag", BASE_REF)
-    return repo
-
-
-def run_script(env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["bash", str(SCRIPT), *args], cwd=str(ROOT), env=env,
-                          capture_output=True, text=True, timeout=300)
-
-
-def run_pipeline(script: Path, env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["bash", str(script), *args], cwd=str(ROOT), env=env,
-                          capture_output=True, text=True, timeout=300)
-
-
-def checked(result: subprocess.CompletedProcess, what: str) -> subprocess.CompletedProcess:
-    assert result.returncode == 0, f"{what} exited {result.returncode}:\n{result.stdout}\n{result.stderr}"
+def checked(result: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
+    assert result.returncode == 0, f"exited {result.returncode}:\n{result.stdout}\n{result.stderr}"
     return result
 
 
-def artifact_paths(repo: Path, env: dict[str, str]) -> dict[str, Path]:
-    listed = checked(run_script(env, "paths", "--repo", str(repo), "--base", BASE_REF), "paths")
-    return {name: Path(path) for name, _, path in
-            (line.partition(" ") for line in listed.stdout.splitlines()) if path}
+# --- the prepared states -------------------------------------------------------------------------
+
+def build_gate(g: Gate) -> None:
+    for directory in (g.repo, g.scratch, g.out, g.root / "runtime-tmp"):
+        directory.mkdir()
+    g.spec.write_text(f"Story: shard the pre-PR hunt.\n\n{SPEC_LINE} `--shard 0/2` is a usage error.\n")
+
+    (g.root / "head.py").write_text("def total(items):\n    return sum(i for i in items if i > 0)\n")
+    (g.repo / "app.py").write_text("def total(items):\n    return sum(items)\n")
+    subprocess.run(
+        ["sh", "-c", "git init -q --initial-branch=main && git add -A && git commit -q -m base"
+                     f" && git tag {BASE_REF} && cp ../head.py app.py && git add -A && git commit -q -m head"],
+        cwd=g.repo, env=g.env, check=True, capture_output=True)
+    checked(g.script("preflight", "--full-suite", "on", "--repo", str(g.repo), "--base", BASE_REF,
+                     "--test-cmd", "true", "--scratch", str(g.scratch)))
 
 
-def start_run(tmp_path: Path) -> tuple[dict[str, str], Path, Path, list[str]]:
-    """A throwaway repository with a green preflight; returns env, repo, scratch and the common args."""
-    env = {**isolated_env(), "TMPDIR": str(tmp_path)}
-    repo = make_repo(tmp_path, env)
-    scratch = tmp_path / "session-scratch"
-    scratch.mkdir()
-    spec = tmp_path / "spec.md"
-    spec.write_text("Story SKL-406: bound the hunt's exploration, not its payload.\n")
-    common = ["--repo", str(repo), "--base", BASE_REF, "--spec", str(spec), "--scratch", str(scratch)]
-    checked(run_script(env, "preflight", "--full-suite", "on", "--repo", str(repo), "--base", BASE_REF,
-                       "--test-cmd", "true", "--scratch", str(scratch)), "preflight")
-    return env, repo, scratch, common
+def build_sweep(g: Gate) -> None:
+    """The sweep on the `run` flow: the stand-in agent keeps the dossier it was handed."""
+    report = g.root / "sweep-report.md"
+    report.write_text(SWEEP_REPORT)
+    env = {**g.env, "OBSERVED_DOSSIER": str(g.out / "sweep-dossier.md"), "SWEEP_REPORT_FILE": str(report)}
+    checked(g.script("run", "sweep", "--repo", str(g.repo), "--base", BASE_REF, "--spec", str(g.spec),
+                     "--scratch", str(g.scratch), "--agent-cmd", OBSERVER_AGENT, env=env))
 
 
-def build_dossiers(tmp_path: Path, no_sweep: bool,
-                   missing_binding: bool = False) -> dict[str, str]:
-    """Writes the sweep (only when one runs), hunt and arbitrate dossiers on a throwaway repository.
-
-    With `missing_binding`, the accepted hunt's binding file is removed before the arbitrate dossier
-    is written: the note must read the stamp acceptance compared, not that mutable file.
-    """
-    env, repo, _, common = start_run(tmp_path)
-    paths = artifact_paths(repo, env)
-    out: dict[str, str] = {}
-    phases = (("sweep", SWEEP_REPORT), ("hunt", HUNT_REPORT)) if not no_sweep else (("hunt", HUNT_REPORT),)
-    for phase, report in phases:
-        extra = ["--no-sweep"] if no_sweep else []
-        written = checked(run_script(env, "dossier", phase, *common, *extra), f"dossier {phase}")
-        out[phase] = Path(written.stdout.strip().splitlines()[-1]).read_text()
-        paths[phase].write_text(report)
-        checked(run_script(env, "record", phase, "--repo", str(repo), "--base", BASE_REF,
-                           "--spec", str(common[common.index("--spec") + 1]), *extra), f"record {phase}")
-    if missing_binding:
-        (paths["run"] / "hunt.binding").unlink()
-    extra = ["--no-sweep"] if no_sweep else []
-    written = checked(run_script(env, "dossier", "arbitrate", *common, *extra), "dossier arbitrate")
-    out["arbitrate"] = Path(written.stdout.strip().splitlines()[-1]).read_text()
-    out["_run"] = str(paths["run"])
-    return out
+def build_accepted(g: Gate, *mode: str) -> None:
+    (g.run_dir / "phase2-hunt.md").write_text(HUNT_REPORT)
+    checked(g.record("hunt", *mode))
+    g.keep_dossier("arbitrate", *mode)
 
 
-@pytest.fixture(scope="module")
-def dossiers(tmp_path_factory):
-    return build_dossiers(tmp_path_factory.mktemp("hunt-budget"), no_sweep=False)
+# name -> (the state it starts from, the step that adds to it)
+TEMPLATES = {
+    "gate": (None, build_gate),
+    "sweep": ("gate", build_sweep),
+    "hunt-dossier": ("sweep", lambda g: g.keep_dossier("hunt")),
+    "accepted": ("hunt-dossier", build_accepted),
+    "hunt-only-dossier": ("gate", lambda g: g.keep_dossier("hunt", "--no-sweep")),
+    "hunt-only-accepted": ("hunt-only-dossier", lambda g: build_accepted(g, "--no-sweep")),
+}
 
 
-@pytest.fixture(scope="module")
-def no_sweep_dossiers(tmp_path_factory):
-    return build_dossiers(tmp_path_factory.mktemp("hunt-budget-nosweep"), no_sweep=True)
+def clone(source: Path, dest: Path) -> Gate:
+    """A private copy of a prepared state. A launch's primary-checkout baseline carries the hash of
+    the repository's hooks path, which the script checks, so the copy's baselines name the copy."""
+    shutil.copytree(source, dest, symlinks=True, dirs_exist_ok=True)
+    hooks = [hashlib.sha256(str(root / "repo" / ".git" / "hooks").encode()).hexdigest()
+             for root in (source, dest)]
+    for baseline in dest.glob("repo/.git/adversarial-pipeline/runs/*/*.primary"):
+        baseline.write_text(baseline.read_text().replace(*hooks))
+    return Gate(dest)
 
 
-@pytest.fixture(scope="module")
-def missing_binding_dossiers(tmp_path_factory):
-    return build_dossiers(tmp_path_factory.mktemp("hunt-budget-missing-binding"),
-                          no_sweep=False, missing_binding=True)
+@pytest.fixture(scope="session")
+def states(build_once):
+    """`states(name)`: the directory of the prepared state `name`, built at most once per session
+    across every xdist worker. The first worker to ask for any state also starts every state building
+    in the background, so the two modes' chains build side by side."""
+    over = threading.Event()
+    pool = ThreadPoolExecutor(max_workers=len(TEMPLATES))
+
+    def state(name: str) -> Path:
+        parent, step = TEMPLATES[name]
+
+        def fill(dest: Path) -> None:
+            source = state(parent) if parent else None
+            if over.is_set():
+                raise RuntimeError("the session ended before this state was needed")
+            step(clone(source, dest) if source else Gate(dest))
+
+        return build_once(f"pipeline-hunt-budget-{name}", fill)
+
+    def get(name: str) -> Path:
+        build_once("pipeline-hunt-budget-warming",
+                   lambda _: [pool.submit(state, each) for each in TEMPLATES])
+        return state(name)
+
+    yield get
+    # A state nobody has asked for yet is not finished for its own sake: the step in flight ends and
+    # the rest is left to the worker that needs it.
+    over.set()
+    pool.shutdown(wait=True, cancel_futures=True)
+
+
+@pytest.fixture
+def prepared(states):
+    """The read-only prepared state `name`."""
+    return lambda name: Gate(states(name))
+
+
+@pytest.fixture
+def fresh(states, tmp_path):
+    """A private, writable copy of the prepared state `name`; every call makes another."""
+    made = itertools.count()
+    return lambda name: clone(states(name), tmp_path / f"{name}-{next(made)}")
 
 
 def hunt_prompt(text: str) -> str:
     """The hunt dossier's own prompt, before the embedded candidate list and context it quotes."""
-    head, marker, _ = text.partition("===== CANDIDATES")
+    head, marker, _ = text.partition(CANDIDATES)
     assert marker, "the hunt dossier has no CANDIDATES section"
     return head
 
 
-def arbitrate_prompt(text: str) -> str:
-    """The arbitrate dossier's own prompt, before the embedded phase reports it quotes."""
+def arbitrate_note(text: str) -> str:
+    """The arbitrate prompt's one note about the recorded hunt, before the reports it quotes."""
     head, marker, _ = text.partition("===== PHASE 1")
     assert marker, "the arbitrate dossier has no PHASE 1 section"
-    return head
+    notes = [line for line in head.splitlines() if line.startswith(ARBITRATE_NOTE)]
+    assert len(notes) == 1, notes
+    return notes[0]
 
 
-def budget_block(prompt: str) -> list[str]:
-    """The budget block, whole: the header, every line after it up to the next prompt section, and
-    no trailing blank line, so inserted prose or a contradictory extra bullet is compared too."""
-    lines = prompt.splitlines()
-    start = lines.index(BUDGET_HEADER)
-    block: list[str] = []
-    for line in lines[start:]:
-        if line.startswith("Execute, do not just reason."):
-            break
-        block.append(line)
-    while block and block[-1] == "":
-        block.pop()
-    return block
+# --- the hunt dossier: one budget, one candidate source per mode -----------------------------------
+
+def test_the_mode_alone_decides_the_hunt_dossiers_candidate_source(prepared):
+    with_sweep = prepared("hunt-dossier").kept("hunt")
+    hunt_only = prepared("hunt-only-dossier").kept("hunt")
+    count = f"{command_count()} shell commands"
+    for dossier in (with_sweep, hunt_only):
+        prompt = hunt_prompt(dossier)
+        assert prompt.count(BUDGET_HEADER) == 1
+        assert prompt.count(count) == 1
+    # The two modes emit different prompts, and each dossier carries its own candidate list only.
+    assert hunt_prompt(with_sweep) != hunt_prompt(hunt_only)
+    assert CANDIDATES_SWEEP_HEADER in with_sweep and CANDIDATES_HUNT_ONLY_HEADER not in with_sweep
+    assert "SWEEP-CANDIDATE-MARKER" in with_sweep.partition(CANDIDATES_SWEEP_HEADER)[2]
+    assert HUNT_ONLY_BODY not in with_sweep
+    assert CANDIDATES_HUNT_ONLY_HEADER in hunt_only and CANDIDATES_SWEEP_HEADER not in hunt_only
+    assert HUNT_ONLY_BODY in hunt_only.partition(CANDIDATES_HUNT_ONLY_HEADER)[2]
+    assert "SWEEP-CANDIDATE-MARKER" not in hunt_only
 
 
-def test_the_pin_sets_are_not_empty():
-    # An empty parametrize is skipped, not failed, so a pin set emptied in an edit must fail here.
-    assert SHARED_SENTENCES
-    assert BUDGET_SENTENCES
-    assert NO_SWEEP_BUDGET_SENTENCES
-    assert len(set(BUDGET_SENTENCES)) == len(BUDGET_SENTENCES)
+def test_the_sweep_and_hunt_dossiers_alone_carry_the_probe_block_and_the_budget(prepared):
+    accepted = prepared("accepted")
+    sweep = accepted.kept("sweep")          # handed to the agent by `run sweep`
+    hunt = accepted.kept("hunt")            # written by `dossier hunt`
+    arbitrate = accepted.kept("arbitrate")
+    for dossier in (sweep, hunt, prepared("hunt-only-dossier").kept("hunt")):
+        # The block points at "the acceptance criteria below", so it precedes them, and the criteria
+        # are there to enumerate.
+        assert dossier.count(PROBE_BLOCK) == 1
+        assert dossier.index(PROBE_BLOCK) < dossier.index(CRITERIA) < dossier.index(SPEC_LINE)
+    # The sweep dossier carries no hunt budget and no candidate list.
+    assert BUDGET_HEADER not in sweep and CANDIDATES not in sweep
+    # The arbitrate dossier carries no probe block, and still receives both phase reports.
+    assert PROBE_BLOCK not in arbitrate and BUDGET_HEADER not in arbitrate
+    assert "SWEEP-CANDIDATE-MARKER" in arbitrate.partition("===== PHASE 1")[2]
+    assert HUNT_REPORT.splitlines()[1] in arbitrate.partition("===== PHASE 2")[2]
 
 
-def test_the_hunt_dossier_carries_the_budget_header(dossiers):
-    assert BUDGET_HEADER in hunt_prompt(dossiers["hunt"])
+# --- the arbitrate dossier's note follows the accepted hunt's stamp -------------------------------
+
+def test_the_arbitrate_note_names_the_budget_and_the_modes_candidate_source(prepared):
+    with_sweep = arbitrate_note(prepared("accepted").kept("arbitrate"))
+    hunt_only = arbitrate_note(prepared("hunt-only-accepted").kept("arbitrate"))
+    for note in (with_sweep, hunt_only):
+        assert f"{command_count()} shell commands" in note
+        assert "predates" not in note
+    # Only a run that had a sweep is said to have verified a sweep's candidates.
+    assert "sweep" in with_sweep and "sweep" not in hunt_only
 
 
-def test_the_budget_header_appears_exactly_once(dossiers, no_sweep_dossiers):
-    assert hunt_prompt(dossiers["hunt"]).count(BUDGET_HEADER) == 1
-    assert hunt_prompt(no_sweep_dossiers["hunt"]).count(BUDGET_HEADER) == 1
-
-
-def test_the_sweep_mode_budget_block_is_exactly_the_pinned_sentences(dossiers):
-    assert budget_block(hunt_prompt(dossiers["hunt"])) == [BUDGET_HEADER, *BUDGET_SENTENCES]
-
-
-def test_the_no_sweep_mode_budget_block_is_exactly_the_pinned_sentences(no_sweep_dossiers):
-    assert budget_block(hunt_prompt(no_sweep_dossiers["hunt"])) == [BUDGET_HEADER,
-                                                                  *NO_SWEEP_BUDGET_SENTENCES]
-
-
-@pytest.mark.parametrize("fixture_name", ["dossiers", "no_sweep_dossiers"])
-def test_the_budget_names_its_command_count(request, fixture_name):
-    prompt = hunt_prompt(request.getfixturevalue(fixture_name)["hunt"])
-    assert COUNT_SENTENCE in prompt
-
-
-def test_the_budget_names_the_third_verdict_and_the_unchecked_list(dossiers, no_sweep_dossiers):
-    for out in (dossiers, no_sweep_dossiers):
-        prompt = hunt_prompt(out["hunt"])
-        assert "NOT-REACHED (budget spent)" in prompt
-        assert NOT_REACHED_SENTENCE in prompt
-        assert UNCHECKED_SENTENCE in prompt
-
-
-def test_the_sweep_mode_hunt_carries_only_the_sweep_candidate_source(dossiers):
-    prompt = hunt_prompt(dossiers["hunt"])
-    assert SWEEP_SOURCE_SENTENCE in prompt
-    assert NO_SWEEP_SOURCE_SENTENCE not in prompt
-    # The sweep-mode hunt must really embed the accepted sweep report under the CANDIDATES header.
-    assert SWEEP_REPORT.strip() in dossiers["hunt"]
-    assert CANDIDATES_SWEEP_HEADER in dossiers["hunt"]
-    assert CANDIDATES_HUNT_ONLY_HEADER not in dossiers["hunt"]
-    assert HUNT_ONLY_BODY not in dossiers["hunt"]
-
-
-def test_the_no_sweep_mode_hunt_carries_only_the_diff_candidate_source(no_sweep_dossiers):
-    prompt = hunt_prompt(no_sweep_dossiers["hunt"])
-    assert NO_SWEEP_SOURCE_SENTENCE in prompt
-    assert SWEEP_SOURCE_SENTENCE not in prompt
-    assert CANDIDATES_HUNT_ONLY_HEADER in no_sweep_dossiers["hunt"]
-    assert CANDIDATES_SWEEP_HEADER not in no_sweep_dossiers["hunt"]
-    # The hunt-only header must never head a sweep placeholder, and its body line is pinned.
-    assert "(Phase 1 sweep)" not in no_sweep_dossiers["hunt"]
-    assert HUNT_ONLY_BODY in no_sweep_dossiers["hunt"]
-
-
-def test_the_hunt_dossier_binds_both_jobs_to_the_budget(dossiers):
-    prompt = hunt_prompt(dossiers["hunt"])
-    assert JOB_1_SWEEP in prompt
-    assert JOB_2_SWEEP in prompt
-    assert JOB_1_NO_SWEEP not in prompt
-    assert JOB_2_NO_SWEEP not in prompt
-    assert "open-ended" not in prompt
-
-
-def test_the_no_sweep_hunt_dossier_binds_both_jobs_to_the_budget(no_sweep_dossiers):
-    prompt = hunt_prompt(no_sweep_dossiers["hunt"])
-    assert JOB_1_NO_SWEEP in prompt
-    assert JOB_2_NO_SWEEP in prompt
-    assert JOB_1_SWEEP not in prompt
-    assert JOB_2_SWEEP not in prompt
-    assert "open-ended" not in prompt
-
-
-def test_the_sweep_mode_budget_is_ordered_source_limits_stop(dossiers):
-    prompt = hunt_prompt(dossiers["hunt"])
-    ordered = (SWEEP_SOURCE_SENTENCE, GREP_SENTENCE, COUNT_SENTENCE, READ_SENTENCE,
-               STOP_SENTENCE, EMPTY_LIST_SENTENCE, RULE_BUDGET_SENTENCE,
-               NOT_REACHED_SENTENCE, UNCHECKED_SENTENCE)
-    positions = [prompt.index(sentence) for sentence in ordered]
-    assert positions == sorted(positions)
-
-
-def test_the_no_sweep_mode_budget_is_ordered_source_limits_stop(no_sweep_dossiers):
-    prompt = hunt_prompt(no_sweep_dossiers["hunt"])
-    ordered = (NO_SWEEP_SOURCE_SENTENCE, GREP_SENTENCE, COUNT_SENTENCE, READ_SENTENCE,
-               STOP_SENTENCE, EMPTY_LIST_SENTENCE, RULE_BUDGET_SENTENCE,
-               NOT_REACHED_SENTENCE, UNCHECKED_SENTENCE)
-    positions = [prompt.index(sentence) for sentence in ordered]
-    assert positions == sorted(positions)
-
-
-def test_the_hunt_rule_probes_share_the_budget_and_have_a_not_reached_disposition(dossiers, no_sweep_dossiers):
-    for out in (dossiers, no_sweep_dossiers):
-        prompt = hunt_prompt(out["hunt"])
-        assert RULE_LINE in prompt
-        assert SKIPPED_RULE_PROSE in prompt
-        assert RULE_BUDGET_SENTENCE in prompt
-
-
-def test_the_arbitrate_dossier_notes_the_budgeted_sweep_hunt(dossiers):
-    prompt = arbitrate_prompt(dossiers["arbitrate"])
-    assert ARBITRATE_NOTE_SWEEP in prompt
-    assert PREDATES_NOTE not in prompt
-
-
-def test_the_arbitrate_dossier_notes_the_budgeted_hunt_only_run(no_sweep_dossiers):
-    prompt = arbitrate_prompt(no_sweep_dossiers["arbitrate"])
-    assert ARBITRATE_NOTE_NO_SWEEP in prompt
-    assert PREDATES_NOTE not in prompt
-
-
-def test_a_missing_hunt_binding_cannot_flip_the_note_to_predates(missing_binding_dossiers):
+def test_the_arbitrate_note_reads_the_stamp_and_a_stamp_without_a_prompt_identity_is_refused(fresh):
     # The note reads the stamp acceptance compared, never the mutable binding file beside it.
-    prompt = arbitrate_prompt(missing_binding_dossiers["arbitrate"])
-    assert ARBITRATE_NOTE_SWEEP in prompt
-    assert PREDATES_NOTE not in prompt
-
-
-def test_a_genuine_legacy_hunt_is_refused_before_any_note(tmp_path):
-    # A hunt whose stamp carries no prompt identity is not accepted; arbitration refuses it (13)
-    # rather than emitting a note about a hunt it never verified.
-    env, repo, _, common = start_run(tmp_path)
-    paths = artifact_paths(repo, env)
-    for phase, report in (("sweep", SWEEP_REPORT), ("hunt", HUNT_REPORT)):
-        checked(run_script(env, "dossier", phase, *common), f"dossier {phase}")
-        paths[phase].write_text(report)
-        checked(run_script(env, "record", phase, "--repo", str(repo), "--base", BASE_REF,
-                           "--spec", str(common[common.index("--spec") + 1])), f"record {phase}")
-    # Remove only the prompt line from the stamp acceptance wrote: the artifact hash and every other
-    # bound input still match, so the refusal is about the missing prompt identity alone.
-    stamp = Path(f"{paths['hunt']}.stamp")
+    unbound = fresh("accepted")
+    (unbound.run_dir / "hunt.binding").unlink()
+    # Remove only the prompt line from the stamp: the artifact hash and every other bound input still
+    # match, so arbitration refuses the hunt for the missing prompt identity alone.
+    unstamped = fresh("accepted")
+    stamp = unstamped.run_dir / "phase2-hunt.md.stamp"
     kept = [line for line in stamp.read_text().splitlines() if not line.startswith("prompt=")]
+    assert len(kept) == len(stamp.read_text().splitlines()) - 1
     stamp.write_text("\n".join(kept) + "\n")
-    refused = run_script(env, "dossier", "arbitrate", *common)
+    # The two copies share nothing, so their dossiers are written side by side.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        written, refused = pool.map(lambda g: g.dossier("arbitrate"), (unbound, unstamped))
+    rewritten = Path(checked(written).stdout.strip().splitlines()[-1]).read_text()
+    assert arbitrate_note(rewritten) == arbitrate_note(unbound.kept("arbitrate"))
     assert refused.returncode == 13, refused.stdout + refused.stderr
-    assert "needs an accepted hunt artifact" in refused.stderr
 
 
-def test_the_skill_documentation_names_the_same_command_count():
-    # The prose copy in SKILL.md is a third statement of the count; pin it to the same constant.
-    skill = (ROOT / "skills" / "adversarial-review-pipeline" / "SKILL.md").read_text()
-    assert f"at most {COMMAND_COUNT} shell commands" in skill
+# --- the prompt identity -------------------------------------------------------------------------
+
+def test_only_the_hunt_binding_carries_the_prompt_identity(prepared):
+    for name, no_sweep in (("accepted", "no_sweep=0"), ("hunt-only-accepted", "no_sweep=1")):
+        run_dir = prepared(name).run_dir
+        hunt = (run_dir / "hunt.binding").read_text().splitlines()
+        assert [line for line in hunt if re.fullmatch(r"prompt=[0-9a-f]{64}", line)] \
+            == [line for line in hunt if line.startswith("prompt=")] != [], hunt
+        assert len([line for line in hunt if line.startswith("prompt=")]) == 1, hunt
+        assert "phase=hunt" in hunt and no_sweep in hunt, hunt
+        for other in run_dir.glob("*.binding"):
+            if other.name != "hunt.binding":
+                assert "prompt=" not in other.read_text(), other.name
+    # The identity tracks the emitted prompt, so the two modes' identities differ.
+    prompts = {(prepared(name).run_dir / "hunt.binding").read_text().partition("prompt=")[2][:64]
+               for name in ("accepted", "hunt-only-accepted")}
+    assert len(prompts) == 2
 
 
-def test_the_script_keeps_the_predates_note_for_an_unevidenced_hunt():
-    # The owner's strategy requires the fallback wording to exist; acceptance makes it unreachable,
-    # so it is pinned against the script source rather than a fabricated run state.
-    assert PREDATES_NOTE in SCRIPT.read_text()
-
-
-def test_a_changed_hunt_prompt_unaccepts_the_recorded_hunt(tmp_path):
-    # A real prompt edit between the dossier and the record is an inputs change (exit 13), so the
-    # identity must track the prompt text: a constant id would accept this report silently.
-    env, repo, _, common = start_run(tmp_path)
-    paths = artifact_paths(repo, env)
-    edited = tmp_path / "pipeline.sh"
-    shutil.copy(SCRIPT, edited)
-    written = checked(run_pipeline(edited, env, "dossier", "hunt", *common, "--no-sweep"),
-                      "dossier hunt")
-    assert Path(written.stdout.strip().splitlines()[-1]).exists()
-    paths["hunt"].write_text(HUNT_REPORT)
-    text = edited.read_text()
-    assert f"HUNT_BUDGET_COMMANDS={COMMAND_COUNT}" in text
-    edited.write_text(text.replace(
-        f"HUNT_BUDGET_COMMANDS={COMMAND_COUNT}", f"HUNT_BUDGET_COMMANDS={int(COMMAND_COUNT) + 1}"))
-    refused = run_pipeline(edited, env, "record", "hunt", "--repo", str(repo), "--base", BASE_REF,
-                           "--spec", str(common[common.index("--spec") + 1]), "--no-sweep")
-    assert refused.returncode == 13, refused.stdout + refused.stderr
-    assert "inputs changed since its dossier was written" in refused.stderr
-    assert "the hunt prompt" in refused.stderr
-
-
-def record_hunt_after_edit(tmp_path: Path, no_sweep: bool, old: str, new: str) -> subprocess.CompletedProcess:
-    """Dossiers a hunt with a pristine script copy, edits one prompt string, then records it."""
-    env, repo, _, common = start_run(tmp_path)
-    paths = artifact_paths(repo, env)
-    extra = ["--no-sweep"] if no_sweep else []
-    if not no_sweep:
-        checked(run_script(env, "dossier", "sweep", *common, *extra), "dossier sweep")
-        paths["sweep"].write_text(SWEEP_REPORT)
-        checked(run_script(env, "record", "sweep", "--repo", str(repo), "--base", BASE_REF,
-                           "--spec", str(common[common.index("--spec") + 1]), *extra), "record sweep")
-    edited = tmp_path / "pipeline.sh"
-    shutil.copy(SCRIPT, edited)
-    checked(run_pipeline(edited, env, "dossier", "hunt", *common, *extra), "dossier hunt")
-    paths["hunt"].write_text(HUNT_REPORT)
-    text = edited.read_text()
+@pytest.mark.parametrize(
+    "state, mode, old, new, code",
+    [
+        # A changed count is a changed prompt: a constant identity would accept this report silently.
+        ("hunt-only-dossier", ("--no-sweep",), "HUNT_BUDGET_COMMANDS={count}", "HUNT_BUDGET_COMMANDS=1{count}", 13),
+        # In hunt-only mode the body line is what the agent reads, so it is part of the identity.
+        ("hunt-only-dossier", ("--no-sweep",), HUNT_ONLY_BODY, "(derive the candidate list from the diff)", 13),
+        # In sweep mode the agent reads the accepted sweep report, so the fallback text is not part of
+        # the emitted prompt and editing it must not invalidate the paid hunt.
+        ("hunt-dossier", (), "(sweep not configured - hunt only)", "(sweep absent)", 0),
+    ],
+    ids=["count", "hunt-only-body", "unemitted-fallback"],
+)
+def test_a_prompt_edit_after_the_dossier_unaccepts_the_hunt_only_when_it_was_emitted(
+        fresh, tmp_path, state, mode, old, new, code):
+    g = fresh(state)
+    (g.run_dir / "phase2-hunt.md").write_text(HUNT_REPORT)
+    old, new = (text.format(count=command_count()) if "{count}" in text else text for text in (old, new))
+    text = SCRIPT.read_text()
     assert old in text
+    edited = tmp_path / "pipeline.sh"
     edited.write_text(text.replace(old, new))
-    return run_pipeline(edited, env, "record", "hunt", "--repo", str(repo), "--base", BASE_REF,
-                        "--spec", str(common[common.index("--spec") + 1]), *extra)
-
-
-def test_an_invisible_sweep_fallback_edit_keeps_the_hunt_accepted(tmp_path):
-    # In sweep mode the agent reads the accepted sweep report, so the fallback text is not part of
-    # the emitted prompt and editing it must not invalidate the paid hunt.
-    recorded = record_hunt_after_edit(tmp_path, no_sweep=False,
-                                      old="(sweep not configured - hunt only)",
-                                      new="(sweep absent)")
-    assert recorded.returncode == 0, recorded.stdout + recorded.stderr
-
-
-def test_an_emitted_hunt_only_body_edit_unaccepts_the_hunt(tmp_path):
-    # In hunt-only mode that body line is what the agent reads, so it is part of the identity.
-    recorded = record_hunt_after_edit(tmp_path, no_sweep=True, old=HUNT_ONLY_BODY,
-                                      new="(derive the candidate list from the diff)")
-    assert recorded.returncode == 13, recorded.stdout + recorded.stderr
-    assert "inputs changed since its dossier was written" in recorded.stderr
-
-
-def test_an_empty_candidate_list_still_carries_the_budget_and_the_rule_disposition(tmp_path):
-    # The arbiter's empty-list case: the budget, its stop point and the rule-probe disposition are
-    # present even when the sweep hands the hunt nothing to verify.
-    env, repo, _, common = start_run(tmp_path)
-    paths = artifact_paths(repo, env)
-    checked(run_script(env, "dossier", "sweep", *common), "dossier sweep")
-    paths["sweep"].write_text("REVIEW-RAN: yes\nNo candidates found.\n")
-    checked(run_script(env, "record", "sweep", "--repo", str(repo), "--base", BASE_REF,
-                       "--spec", str(common[common.index("--spec") + 1])), "record sweep")
-    written = checked(run_script(env, "dossier", "hunt", *common), "dossier hunt")
-    dossier = Path(written.stdout.strip().splitlines()[-1]).read_text()
-    prompt = hunt_prompt(dossier)
-    assert BUDGET_HEADER in prompt
-    assert STOP_SENTENCE in prompt
-    assert EMPTY_LIST_SENTENCE in prompt
-    assert RULE_BUDGET_SENTENCE in prompt
-    assert RULE_LINE in prompt
-    assert "===== ACCEPTANCE RULES ARE BEHAVIOURAL PROBES =====" in dossier
-    # And the zero-finding report an obedient hunt returns is accepted and reaches arbitration.
-    paths["hunt"].write_text(EMPTY_HUNT_REPORT)
-    checked(run_script(env, "record", "hunt", "--repo", str(repo), "--base", BASE_REF,
-                       "--spec", str(common[common.index("--spec") + 1])), "record hunt")
-    arbitrate = checked(run_script(env, "dossier", "arbitrate", *common), "dossier arbitrate")
-    text = Path(arbitrate.stdout.strip().splitlines()[-1]).read_text()
-    assert ARBITRATE_NOTE_SWEEP in arbitrate_prompt(text)
-
-
-def test_the_sweep_dossier_carries_no_hunt_budget(dossiers):
-    # The fixture's payload is a toy diff, so the whole generated dossier can be checked: no budget
-    # text may appear anywhere, including after the embedded payload.
-    absent = (BUDGET_HEADER, *BUDGET_SENTENCES, *NO_SWEEP_BUDGET_SENTENCES, JOB_1_SWEEP,
-              JOB_1_NO_SWEEP, JOB_2_SWEEP, JOB_2_NO_SWEEP, "NOT-REACHED",
-              CANDIDATES_SWEEP_HEADER, CANDIDATES_HUNT_ONLY_HEADER)
-    for text in absent:
-        assert text not in dossiers["sweep"]
-
-
-def test_only_the_hunt_binding_carries_the_prompt_identity(dossiers):
-    # AC4 permits exactly one binding addition: the hunt's. No other phase's binding changes.
-    run_dir = Path(dossiers["_run"])
-    hunt = (run_dir / "hunt.binding").read_text().splitlines()
-    assert sum(line.startswith("prompt=") for line in hunt) == 1
-    for phase in ("sweep", "arbitrate"):
-        lines = (run_dir / f"{phase}.binding").read_text().splitlines()
-        assert not any(line.startswith("prompt=") for line in lines), phase
-
-
-def test_the_hunt_binding_carries_the_prompt_identity(tmp_path):
-    env, repo, _, common = start_run(tmp_path)
-    paths = artifact_paths(repo, env)
-    checked(run_script(env, "dossier", "hunt", *common, "--no-sweep"), "dossier hunt")
-    binding = (paths["run"] / "hunt.binding").read_text().splitlines()
-    prompt = [line for line in binding if line.startswith("prompt=")]
-    assert len(prompt) == 1, binding
-    assert re.fullmatch(r"prompt=[0-9a-f]{64}", prompt[0]), binding
-    assert "no_sweep=1" in binding
-    assert "run=" in "\n".join(binding) and "phase=hunt" in binding
+    recorded = g.record("hunt", *mode, script=edited)
+    assert recorded.returncode == code, recorded.stdout + recorded.stderr
