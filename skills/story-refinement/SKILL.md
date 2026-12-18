@@ -191,6 +191,7 @@ The three engineer voters decide whether an SM/EM concern is a blocking amendmen
      A voter whose line carries neither of its type's readings counts toward no category; when no category has two or more voters, the reconciled reading is `missing`, which the Scope signal bullet treats as a missing line.
   2. The PO authors the refinement comment and the refined description and applies both; otherwise, under the denied tracker writes fallback, the facilitator applies both verbatim.
      The refinement comment includes the complete refined story and ACs where the filing template has them, or an immutable snapshot reference; its id identifies the refined version for every later step.
+     The refinement comment also records the current implementation-facts section (repository files read and any AC the code cannot support, or that the story modifies no existing implementation) as Implementation facts in [references/readiness-grounding.md](references/readiness-grounding.md) states.
      For a Bug, an Investigation or a Spike, the refinement comment carries the reconciled reading verbatim on its `Scope signal:` line.
   3. Run the accept round on that exact refinement comment id.
      Each of the three voters judges the same anonymised draft against the codebook and returns `ACCEPT` or `OBJECT`, under Codebook judgement in [Deliberation](references/deliberation.md).

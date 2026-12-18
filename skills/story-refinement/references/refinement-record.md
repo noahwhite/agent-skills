@@ -15,6 +15,7 @@ For a Bug, an Investigation or a Spike, the comment also carries the `Scope sign
 Replace `<reading>` with one whole reading: for a Bug or an Investigation `single change` or `more than one independently reviewable change (<reason>)`, and for a Spike `single research thread` or `more than one independent research thread (<reason>)`, with `<reason>` replaced too; when the Step 2 reconciliation finds no category with two or more voters, replace it with `missing`, which `SKILL.md` treats as a missing line.
 Every refinement comment carries the `Exemplars:` line, with one skip line per skipped or not-selected candidate and none when there is none; for a Bug, an Investigation or a Spike it also carries the `Anchors: not pointed` line, and for a User Story it omits that line, because its anchors are recorded in the pointing record.
 Both lines use the phrases in [Record vocabulary](#record-vocabulary).
+Every refinement comment also carries the `Implementation facts (files read and unsupported ACs):` line, filled from the facilitator's implementation-facts section (naming the repository files read and any AC the code cannot support, or stating that the story modifies no existing implementation) so the PO-authored refinement record puts the implementation-check note on the story.
 
 ```markdown
 ## Refinement record
@@ -36,6 +37,7 @@ Both lines use the phrases in [Record vocabulary](#record-vocabulary).
   - Engineer three (<family or model>): <file base name>
 - SM/EM contribution (not a vote): <file base name>
 - Definition of Ready verdicts: <verdict per voter>
+- Implementation facts (files read and unsupported ACs): <repository files read and any AC the code cannot support, or "story modifies no existing implementation">
 - Blocking amendments: <none, or the exact amendments>
 - Non-blocking notes: <summary or none>
 - Accept round 1: see the Accept round result comment

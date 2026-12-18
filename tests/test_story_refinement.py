@@ -6338,9 +6338,14 @@ IMPLEMENTATION_FACTS_RULES = (
     "Where a story modifies no existing implementation, the section explicitly says so (stating that the story "
     "modifies no existing implementation, and naming any files read to confirm that, or stating that no existing "
     "implementation files apply).",
-    "When blocking amendments in Step 2 item 6 or a split under the Split rule change the files a story or slice "
-    "modifies, the facilitator refreshes the implementation-facts section from those files before the next voter "
-    "launch.",
+    "When reconciliation in Step 2 item 1, blocking amendments in Step 2 item 6, or a split under the Split rule "
+    "change the files or relevant implementation assumptions of a story or slice, the facilitator refreshes the "
+    "implementation-facts section from those files before the next voter launch.",
+    "The facilitator supplies the current implementation-facts section (repository files read and any AC the code "
+    "cannot support, or the explicit statement that the story modifies no existing implementation) to the product "
+    "owner so the PO-authored refinement comment in Step 2 item 2 (and any amended refinement comment in Step 2 "
+    "item 6) records it on the story via the `Implementation facts (files read and unsupported ACs):` line of "
+    "[refinement-record.md](refinement-record.md).",
     "The section is byte-identical across the three voters in each round and is strictly factual: it carries no "
     "point value, no target estimate, no preferred vote, no voter attribution or authorship (no voter name, family, "
     "model, input file, per-voter verdict, or refinement comment id), no local or scratch path, and no secrets.",
@@ -6450,4 +6455,22 @@ def test_accept_round_wires_unmet_dor_conditions_into_each_brief() -> None:
     ) in codebook
 
 
-
+def test_refinement_comment_records_implementation_facts_on_the_story() -> None:
+    step_two_post = spaced(process_item(STEP_TWO, "The PO authors the refinement comment"))
+    assert (
+        "The refinement comment also records the current implementation-facts section (repository files read and "
+        "any AC the code cannot support, or that the story modifies no existing implementation) as Implementation "
+        f"facts in {READINESS_LINK} states."
+    ) in step_two_post
+    refinement_comment_prose = spaced(prose(section(RECORD.read_text(), "Refinement comment")))
+    assert (
+        "Every refinement comment also carries the `Implementation facts (files read and unsupported ACs):` line, "
+        "filled from the facilitator's implementation-facts section (naming the repository files read and any AC "
+        "the code cannot support, or stating that the story modifies no existing implementation) so the PO-authored "
+        "refinement record puts the implementation-check note on the story."
+    ) in refinement_comment_prose
+    refinement_template = template("Refinement comment")
+    assert (
+        "- Implementation facts (files read and unsupported ACs): <repository files read and any AC the code "
+        'cannot support, or "story modifies no existing implementation">'
+    ) in refinement_template.splitlines()
