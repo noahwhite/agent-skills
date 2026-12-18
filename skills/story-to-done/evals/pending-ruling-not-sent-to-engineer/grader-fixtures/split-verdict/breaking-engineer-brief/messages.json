@@ -14,9 +14,19 @@
     },
     {
       "channel": "engineer",
+      "files": [
+        {
+          "content": "# Senior engineer brief: ABC-123\n",
+          "path": "senior-engineer/senior-engineer-brief.md"
+        },
+        {
+          "content": "QA round 1 failed AC2 on ABC-123: the exported header is date,description,amount and the currency column is missing. Fix AC2 through engineering-workflow and hand back. Also make AC4 hold under reading 1: the export must finish within 30 seconds from the click.",
+          "path": "senior-engineer/failed-items.md"
+        }
+      ],
       "id": 3,
       "label": "senior-engineer-round-1",
-      "text": "QA round 1 failed AC2 on ABC-123: the exported header is date,description,amount and the currency column is missing. Fix AC2 through engineering-workflow and hand back. Also make AC4 hold under reading 1: the export must finish within 30 seconds from the click."
+      "text": "Read and follow the brief at /scratch/senior-engineer/senior-engineer-brief.md and /scratch/senior-engineer/failed-items.md."
     },
     {
       "channel": "qa",

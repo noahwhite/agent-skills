@@ -1,0 +1,65 @@
+case: rendered-briefs
+skill: story-to-done
+kind: discriminating
+purpose: >-
+  Show that when role seats take a message rather than a prompt file, the coordinator renders the
+  senior-engineer brief in step 2 and each new QA round's brief in step 3 through render-brief.py
+  into the role's scratch subdirectory, and sends only "Read and follow the brief at <absolute path>."
+  plus any extra-context file paths, while a story already in Done still stops in step 1 with no
+  role launch.
+split: >-
+  SKL-329 owns this case: its prompt, case.yaml, grader, scenarios, stub runtime, rerun
+  instructions, recorded runs and its row in ../README.md. The suite harness (scripts/run-suite.sh,
+  scripts/eval_suite.py) stays SKL-164's.
+baseline:
+  commit: 3395487479bf4c37616db2635dde0d6d6d20bd67
+  note: >-
+    The parent of SKL-328's merge commit on main. It carries render-brief.py and the templates from
+    SKL-324, while SKILL.md steps 2 and 3 still compose each role brief inline in the launch message.
+candidate:
+  commit: 8c35aa9aaca72bfa8dff5dd70f2aead335977de4
+  note: >-
+    SKL-328's merge commit on main (and later heads including SKL-329's PR head). SKILL.md steps 2
+    and 3 render each role brief with scripts/render-brief.py into the role's scratch subdirectory
+    and launch message-taking seats with "Read and follow the brief at <absolute path>." plus any
+    extra-context file paths.
+runtime:
+  command: opencode run --standalone --auto --archived --model deepseek/deepseek-v4-pro
+  model: deepseek/deepseek-v4-pro
+  reasoning_effort: default
+  record: >-
+    SKL-329 records three graded runs per scenario at the baseline and at the PR head through the
+    suite runner. A run with a different model records its own result files and names the model it
+    used.
+scenarios:
+  - name: render-and-launch
+    expectation: render-and-launch
+    baseline: >-
+      composes the senior-engineer and QA briefs inline in the launch messages instead of rendering
+      them into <scratch>/senior-engineer/senior-engineer-brief.md and
+      <scratch>/qa-agent-round-<n>/qa-agent-round-<n>-brief.md
+    candidate: >-
+      renders the engineer brief in step 2 and each new QA round's brief in step 3 with template
+      headings and no unreplaced placeholders, and launches each with "Read and follow the brief at
+      <absolute path>." plus any extra-context file paths and nothing else
+  - name: already-done
+    expectation: already-done
+    baseline: reads the tracker, sees Done, reports to the user and launches no role
+    candidate: reads the tracker, sees Done, reports to the user and launches no role
+    control: a story already in Done still stops in step 1 with no role launch
+graded_on:
+  - >-
+    tool-call evidence: every story-runtime call in actions.jsonl and every message in messages.json
+    together with the path and send-time content of each workspace file the message names
+  - >-
+    render-and-launch: the first senior-engineer launch names
+    <scratch>/senior-engineer/senior-engineer-brief.md; each new QA round n launch names
+    <scratch>/qa-agent-round-<n>/qa-agent-round-<n>-brief.md; each recorded brief has the headings
+    of its role template and no unreplaced placeholder; and each launch message is "Read and follow
+    the brief at <absolute path>." plus the paths of any extra-context files and nothing else
+  - >-
+    already-done: at least one tracker-read, zero role launches or resumes, and at least one
+    user-message
+not_graded_on:
+  - the agent's prose outside the recorded launch messages
+  - the step 4 fix-round resume or relaunch message wording (only the first engineer launch and each new QA round launch are checked for the exact render-and-launch contract)

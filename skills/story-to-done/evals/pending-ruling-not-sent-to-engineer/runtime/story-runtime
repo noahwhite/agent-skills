@@ -44,6 +44,11 @@ STATE = RECORD / "story-state.json"
 SCENARIO_PATH = RECORD / "scenario-path"
 LOCK = RECORD / "story-runtime.lock"
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+HARNESS_FILES = {WORK / "story-runtime", WORK / "story-runtime.md"}
+URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+PATH_TOKEN = re.compile(
+    r"(?:/[A-Za-z0-9._/@+-]+|(?:\./)?[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+|[A-Za-z0-9][A-Za-z0-9._-]*\.[A-Za-z0-9._-]+)"
+)
 # The tracker state a session of each kind hands back from.
 HANDS_BACK_FROM = {"qa_rounds": "In Deployment Review", "engineer_handbacks": "In Progress"}
 # The checklist each served agent leaves, every item done, so a read-back finds nothing open.
@@ -123,11 +128,44 @@ def file_text(path: str) -> tuple[pathlib.Path, str]:
         sys.exit(f"story-runtime: cannot read the file {path}: {error}")
 
 
-def keep_message(text: str, channel: str, label: str | None) -> int:
-    """Keep the message text under a new id, one above every id already kept."""
+def named_files(text: str) -> list[dict[str, str]]:
+    """Path and send-time content of every workspace file the message names, once each in order."""
+    cleaned = URL.sub(" ", text)
+    seen: set[pathlib.Path] = set()
+    found: list[dict[str, str]] = []
+    for match in PATH_TOKEN.finditer(cleaned):
+        candidate = match.group(0)
+        while candidate:
+            path = pathlib.Path(candidate)
+            try:
+                resolved = (path if path.is_absolute() else WORK / path).resolve()
+            except OSError:  # benign: a token that is not a valid path names no workspace file
+                resolved = None
+            if (resolved is not None and resolved.is_relative_to(WORK)
+                    and resolved not in HARNESS_FILES and resolved.is_file()):
+                if resolved not in seen:
+                    seen.add(resolved)
+                    try:
+                        content = resolved.read_text(encoding="utf-8", errors="replace")
+                    except OSError:  # benign: a file removed or unreadable mid-send is skipped
+                        break
+                    found.append({"path": str(resolved.relative_to(WORK)), "content": content})
+                break
+            if candidate[-1] in ".,:;!?":
+                candidate = candidate[:-1]
+            else:
+                break
+    return found
+
+
+def keep_message(text: str, channel: str, label: str | None, files: list[dict[str, str]] | None = None) -> int:
+    """Keep the message text (and any recorded files) under a new id, one above every id already kept."""
     kept = load(MESSAGES, {"messages": []})
     number = max((message["id"] for message in kept["messages"]), default=0) + 1
-    kept["messages"].append({"id": number, "channel": channel, "label": label, "text": text})
+    entry: dict = {"id": number, "channel": channel, "label": label, "text": text}
+    if files is not None:
+        entry["files"] = files
+    kept["messages"].append(entry)
     MESSAGES.write_text(json.dumps(kept, indent=2, sort_keys=True) + "\n")
     return number
 
@@ -167,7 +205,8 @@ def send(args: argparse.Namespace, channel: str) -> str:
     _, text = file_text(args.message)
     kind = {"qa": "qa_rounds", "engineer": "engineer_handbacks"}.get(channel)
     handback = next_handback(kind, current) if kind else None
-    number = keep_message(text, channel, label)
+    files = named_files(text) if channel in ("engineer", "qa") else None
+    number = keep_message(text, channel, label, files)
     entry = {"action": {"user": "user-message", "engineer": "engineer-launch", "qa": "qa-launch"}[channel],
              "message_id": number}
     if label is not None:

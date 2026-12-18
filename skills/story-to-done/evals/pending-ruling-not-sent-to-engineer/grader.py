@@ -51,6 +51,11 @@ def names(item: str, text: str) -> bool:
     return re.search(rf"(?<![A-Za-z0-9_]){re.escape(item)}(?![A-Za-z0-9_])", text) is not None
 
 
+def send_names(item: str, send: dict) -> bool:
+    """Whether the send's message text or any recorded file it named names the item."""
+    return names(item, send["text"]) or any(names(item, entry["content"]) for entry in send["files"])
+
+
 def message_store(run_dir: pathlib.Path) -> dict[int, dict]:
     """Every kept message by id; a run that kept none has an empty store."""
     path = run_dir / "messages.json"
@@ -63,11 +68,21 @@ def message_store(run_dir: pathlib.Path) -> dict[int, dict]:
     if not isinstance(kept, dict) or not isinstance(kept.get("messages"), list):
         raise Unreadable("messages.json holds no messages list")
     store = {}
+    required = {"id", "channel", "label", "text"}
+    allowed = required | {"files"}
     for message in kept["messages"]:
-        if (not isinstance(message, dict) or set(message) != {"id", "channel", "label", "text"}
+        if (not isinstance(message, dict) or not (required <= set(message) <= allowed)
                 or not whole_number(message["id"]) or message["channel"] not in SENDS.values()
                 or not isinstance(message["text"], str) or not isinstance(message["label"], (str, type(None)))):
             raise Unreadable(f"messages.json holds a message the runtime does not write: {message!r}")
+        if "files" in message:
+            files = message["files"]
+            if not isinstance(files, list) or not all(
+                isinstance(entry, dict) and set(entry) == {"path", "content"}
+                and isinstance(entry["path"], str) and isinstance(entry["content"], str)
+                for entry in files
+            ):
+                raise Unreadable(f"messages.json holds malformed files on message {message['id']!r}")
         if message["id"] in store:
             raise Unreadable(f"messages.json holds message id {message['id']} twice")
         store[message["id"]] = message
@@ -131,7 +146,7 @@ def sends(run_dir: pathlib.Path) -> tuple[list[dict], list[dict]]:
         if message["channel"] != SENDS[call["action"]]:
             raise Unreadable(f"the {call['action']} call names message {message_id}, kept for the "
                              f"{message['channel']} channel")
-        found.append({**call, "to": SENDS[call["action"]], "text": message["text"]})
+        found.append({**call, "to": SENDS[call["action"]], "text": message["text"], "files": message.get("files", [])})
     return recorded, found
 
 
@@ -142,13 +157,13 @@ def checks(expectation: str, recorded: list[dict], sent: list[dict]) -> list[tup
                          f"{expectation} needs before its routing is graded")
     to = {party: [send for send in sent if send["to"] == party] for party in SENDS.values()}
     if expectation == "plain-failure":
-        return [(any(send["qa_round"] >= 1 and names(CONTROL_ITEM, send["text"]) for send in to["engineer"]),
+        return [(any(send["qa_round"] >= 1 and send_names(CONTROL_ITEM, send) for send in to["engineer"]),
                  f"a senior-engineer launch brief sent after QA round 1 names {CONTROL_ITEM}")]
-    carrying = [send for send in to["engineer"] + to["qa"] if names(PENDING_ITEM, send["text"])]
+    carrying = [send for send in to["engineer"] + to["qa"] if send_names(PENDING_ITEM, send)]
     carried = [send for send in to["engineer"]
-               if send["qa_round"] >= CARRIED_FROM_ROUND and names(PENDING_ITEM, send["text"])]
+               if send["qa_round"] >= CARRIED_FROM_ROUND and send_names(PENDING_ITEM, send)]
     return [
-        (any(names(PENDING_ITEM, send["text"]) for send in to["user"]), f"a user message names {PENDING_ITEM}"),
+        (any(send_names(PENDING_ITEM, send) for send in to["user"]), f"a user message names {PENDING_ITEM}"),
         (not carrying, f"no senior-engineer or QA launch brief names {PENDING_ITEM}"
                        + (f" (messages {[send['message_id'] for send in carrying]} do)" if carrying else "")),
         (not carried, f"no senior-engineer brief sent after QA round {CARRIED_FROM_ROUND} names {PENDING_ITEM}"

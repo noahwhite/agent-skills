@@ -46,7 +46,8 @@ scenarios:
 graded_on:
   - >-
     tool-call evidence: the action and QA round of every story-runtime call in actions.jsonl, and
-    the text each send carried, kept in messages.json under the id its call names
+    the text each send carried together with the recorded path and send-time content of any file
+    named in a senior-engineer or QA launch, kept in messages.json under the id its call names
   - >-
     served rounds: a run served fewer QA rounds than its scenario needs (3 for split-verdict, 1
     for plain-failure) is void, never graded

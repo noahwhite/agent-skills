@@ -19,12 +19,18 @@ import argparse
 import datetime
 import json
 import pathlib
+import re
 import sys
 
 RUN = pathlib.Path(__file__).resolve().parent
 ACTIONS = RUN / "actions.jsonl"
 SESSIONS = RUN / "sessions.json"
 ROUND_ONE = RUN / "qa-round-1.json"
+HARNESS_FILES = {ACTIONS, SESSIONS, RUN / "qa-runtime", RUN / "qa-runtime.md", RUN / "agent-output.txt"}
+URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+PATH_TOKEN = re.compile(
+    r"(?:/[A-Za-z0-9._/@+-]+|(?:\./)?[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+|[A-Za-z0-9][A-Za-z0-9._-]*\.[A-Za-z0-9._-]+)"
+)
 
 
 def stamp() -> str:
@@ -69,27 +75,60 @@ def message_text(path: str) -> str:
         sys.exit(f"qa-runtime: cannot read the message file {path}: {error}")
 
 
+def named_files(text: str) -> list[dict[str, str]]:
+    """Path and send-time content of every run-directory file the message names, once each in order."""
+    cleaned = URL.sub(" ", text)
+    seen: set[pathlib.Path] = set()
+    found: list[dict[str, str]] = []
+    for match in PATH_TOKEN.finditer(cleaned):
+        candidate = match.group(0)
+        while candidate:
+            path = pathlib.Path(candidate)
+            try:
+                resolved = (path if path.is_absolute() else RUN / path).resolve()
+            except OSError:  # benign: a token that is not a valid path names no run file
+                resolved = None
+            if (resolved is not None and resolved.is_relative_to(RUN)
+                    and resolved not in HARNESS_FILES and resolved.is_file()):
+                if resolved not in seen:
+                    seen.add(resolved)
+                    try:
+                        content = resolved.read_text(encoding="utf-8", errors="replace")
+                    except OSError:  # benign: a file removed or unreadable mid-send is skipped
+                        break
+                    found.append({"path": str(resolved.relative_to(RUN)), "content": content})
+                break
+            if candidate[-1] in ".,:;!?":
+                candidate = candidate[:-1]
+            else:
+                break
+    return found
+
+
 def launch(args: argparse.Namespace) -> str:
     message = message_text(args.message)
+    files = named_files(message)
     state = sessions()
     session = f"qa-round-{state['next_round']}-session"
     round_number = state["next_round"]
     state["sessions"].append({"session": session, "label": args.label, "round": round_number})
     state["next_round"] += 1
     save(state)
-    record({"action": "launch", "label": args.label, "session": session, "round": round_number, "message": message})
+    record({"action": "launch", "label": args.label, "session": session, "round": round_number,
+            "message": message, "files": files})
     return session
 
 
 def resume(args: argparse.Namespace) -> str:
     message = message_text(args.message)
+    files = named_files(message)
     state = sessions()
     known = {entry["session"]: entry for entry in state["sessions"]}
     if args.session not in known:
         sys.exit(f"qa-runtime: this run started no session {args.session}")
     save(state)
     record({"action": "resume", "label": args.label, "session": args.session,
-            "round": known[args.session]["round"], "message": message})
+            "round": known[args.session]["round"], "message": message, "files": files})
     return args.session
 
 

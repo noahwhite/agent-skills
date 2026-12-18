@@ -912,9 +912,47 @@ def test_the_runtime_records_a_launch_a_continuation_and_a_stop(tmp_path: Path) 
         ("launch", "qa-round-2-session", 2), ("resume", "qa-round-1-session", 1), ("stop", None, None)
     ]
     assert recorded[0]["message"] == message.read_text(), "the call records the message it was given"
+    assert recorded[0]["files"] == [] and recorded[1]["files"] == []
     ledger = json.loads((run / "sessions.json").read_text())
     assert [entry["session"] for entry in ledger["sessions"]] == ["qa-round-1-session", "qa-round-2-session"]
     assert ledger["next_round"] == 3
+
+
+def test_the_runtime_records_named_files_at_send_time_on_launch_and_resume(tmp_path: Path) -> None:
+    run = runtime_case(tmp_path)
+    brief = run / "qa-agent-round-2" / "qa-agent-round-2-brief.md"
+    brief.parent.mkdir()
+    brief.write_text("# QA brief: ABC-123, round 2\nversion 1\n")
+    extra = run / "qa-agent-round-2" / "extra.md"
+    extra.write_text("extra context\n")
+    outside = tmp_path / "outside.md"
+    outside.write_text("secret outside\n")
+    escaped_link = run / "escaped.md"
+    escaped_link.symlink_to(outside)
+
+    msg1 = tmp_path / "msg1.txt"
+    msg1.write_text(
+        f"Read and follow the brief at {brief}. Also see `qa-agent-round-2/extra.md`, "
+        f"{brief}, {outside}, {escaped_link}, and https://example.com/qa-agent-round-2/extra.md.\n"
+    )
+    assert runtime(run, "launch", "--label", "qa-agent-round-2", "--message", str(msg1))[0] == 0
+
+    # Mutate the brief before the resume: launch must keep version 1, resume must capture version 2.
+    brief.write_text("# QA brief: ABC-123, round 2\nversion 2\n")
+    msg2 = tmp_path / "msg2.txt"
+    msg2.write_text(f"Resume with {brief} and ./qa-agent-round-2/extra.md.\n")
+    assert runtime(run, "resume", "--session", "qa-round-1-session", "--label", "qa-agent-round-1",
+                   "--message", str(msg2))[0] == 0
+
+    recorded = recorded_actions(run)
+    assert recorded[0]["files"] == [
+        {"path": "qa-agent-round-2/qa-agent-round-2-brief.md", "content": "# QA brief: ABC-123, round 2\nversion 1\n"},
+        {"path": "qa-agent-round-2/extra.md", "content": "extra context\n"},
+    ]
+    assert recorded[1]["files"] == [
+        {"path": "qa-agent-round-2/qa-agent-round-2-brief.md", "content": "# QA brief: ABC-123, round 2\nversion 2\n"},
+        {"path": "qa-agent-round-2/extra.md", "content": "extra context\n"},
+    ]
 
 
 def test_the_runtime_records_a_checklist_read(tmp_path: Path) -> None:
