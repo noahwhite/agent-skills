@@ -260,6 +260,10 @@ def test_the_sweep_and_hunt_dossiers_alone_carry_the_probe_block_and_the_budget(
         # are there to enumerate.
         assert dossier.count(PROBE_BLOCK) == 1
         assert dossier.index(PROBE_BLOCK) < dossier.index(CRITERIA) < dossier.index(SPEC_LINE)
+    # The block never requires an execution channel: each phase's dossier defines the verdict for a
+    # rule it cannot execute, so a seat without one answers every rule compliantly.
+    assert "NOT-RUN" in sweep
+    assert "NOT-REACHED" in hunt
     # The sweep dossier carries no hunt budget and no candidate list.
     assert BUDGET_HEADER not in sweep and CANDIDATES not in sweep
     # The arbitrate dossier carries no probe block, and still receives both phase reports.
