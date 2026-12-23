@@ -212,13 +212,16 @@
 # BEHAVIOURAL PROBES' block, placed before the embedded context so it points at the criteria below it,
 # and each phase's report answers it: every explicitly stated behavioural rule in the story's acceptance
 # criteria is enumerated and exercised against the reviewed head by running the command or sequence the
-# rule names, and each is reported PASSED or FAILED with the command and the observation, never passed
-# from the diff or the documentation alone. A rule the code asserts, documents or claims but does not
-# enforce is an enforcement finding at blocking severity (High or Critical), never a low-severity
-# documentation finding. The sweep keeps its own checkout read-only and runs a rule whose command
-# writes against a copy of that checkout it makes in the session scratch directory; a rule it cannot
-# exercise at all is named separately and repeated as a candidate for the hunt. The
-# arbitrate dossier carries no such block: the correction is the sweep's and the hunt's only.
+# rule names where the phase has an execution channel, and each is reported PASSED or FAILED with the
+# command and the observation, never passed from the diff or the documentation alone. The block never
+# requires an execution channel: a rule a phase cannot execute - its seat has none, or the command
+# cannot run there - is reported under that phase's unexercised verdict (sweep: a NOT-RUN probe line
+# repeated as a candidate for the hunt; hunt: NOT-REACHED), never passed and never a failed review.
+# A rule the code asserts, documents or claims but does not enforce is an enforcement finding at
+# blocking severity (High or Critical), never a low-severity documentation finding. The sweep keeps its
+# own checkout read-only and runs a rule whose command writes against a copy of that checkout it makes
+# in the session scratch directory. The arbitrate dossier carries no such block: the correction is the
+# sweep's and the hunt's only.
 #
 # Embedded diff: the sweep and hunt dossiers embed `git diff --no-ext-diff --unified=1` of the run's
 # range, and DIFF_CAP_BYTES (4096, in bytes of unified-diff text, per file and not a bound on the whole
@@ -801,6 +804,8 @@ artifact_name() {  # $1 = phase -> its file name inside a run directory
 # The acceptance-rule probe block every sweep and hunt dossier carries (see "Acceptance-rule probes" in
 # the header). Its first sentence points at the criteria, so it is emitted before the embedded context;
 # each phase adds its own sentence about where it may run the rules' commands and where the answers go.
+# It never requires an execution channel: each phase defines an unexercised verdict (sweep: NOT-RUN;
+# hunt: NOT-REACHED), so a seat without one answers every rule compliantly.
 emit_rule_probes() {
   echo "===== ACCEPTANCE RULES ARE BEHAVIOURAL PROBES ====="
   echo "Every explicitly stated behavioural rule in the acceptance criteria below - each command, flag,"
@@ -808,6 +813,10 @@ emit_rule_probes() {
   echo "never a claim you judge: exercise each one against the reviewed head by running the command or"
   echo "sequence the rule names, and report it PASSED or FAILED with the command you ran and what you"
   echo "observed. Never pass a rule from reading the diff or the documentation alone."
+  echo "The block never requires an execution channel: a rule you cannot execute - this seat has none,"
+  echo "or the command cannot run here - is never a PASS and never a failed review; report it under the"
+  echo "unexercised verdict your phase's instructions define, with the static reading you can give and"
+  echo "the reason it needs execution."
   echo "A rule the code asserts, documents or claims but does not enforce is an ENFORCEMENT finding at"
   echo "blocking severity (High or Critical), naming the documented rule and the command that contradicts"
   echo "it - never a low-severity documentation finding."
@@ -3122,7 +3131,9 @@ write_dossier() {  # $1 = phase, $2 = dossier path; the phase's checkout exists 
         echo "no prose, no fixes, no plan. One candidate entry per line:"
         echo "- file:line | severity (Critical/High/Medium/Low) | one-line claim | the concrete failure scenario"
         echo "One probe line per acceptance rule, in the order the criteria state them:"
-        echo "RULE <n> | PASSED or FAILED | the rule in one line | the command you ran | what you observed"
+        echo "RULE <n> | PASSED, FAILED or NOT-RUN | the rule in one line | the command you ran, or the"
+        echo "command the rule names when NOT-RUN | what you observed, or the static reading and why the"
+        echo "rule needs execution"
         echo "Cover: vulnerability vectors, logic flaws, breaking changes, API/contract mismatches, test gaps, code smells."
         echo "Be exhaustive; volume over precision, and mark speculation as such."
         echo "Do NOT modify any files: the checkout on the CHECKOUT: line below is read-only, for reading code"
@@ -3132,11 +3143,15 @@ write_dossier() {  # $1 = phase, $2 = dossier path; the phase's checkout exists 
         echo "make it 'REVIEW-RAN: no - <reason>'. A report without that line is treated as a review that did not run."
         echo
         emit_rule_probes
-        echo "Your checkout is read-only: change no file in it, but run every rule's command. A rule whose command"
-        echo "writes a file is exercised against a copy of the reviewed checkout you make in your own directory"
-        echo "under the session scratch directory, never against the checkout itself. Report FAILED only for a"
-        echo "rule the reviewed head fails, with the command and what you observed; when a rule cannot be"
-        echo "exercised at all, say that separately with the reason and repeat it as a candidate for the hunt."
+        echo "Your checkout is read-only: change no file in it. Run every rule's command where you have an"
+        echo "execution channel: a rule whose command writes a file is exercised against a copy of the"
+        echo "reviewed checkout you make in your own directory under the session scratch directory, never"
+        echo "against the checkout itself. A seat with no execution channel at all reports every rule"
+        echo "NOT-RUN with its static reading - that is a complete, compliant probe table, the review"
+        echo "still ran, and the diff is embedded below for exactly that reading. Report FAILED only for"
+        echo "a rule the reviewed head fails, with the command and what you observed; repeat every"
+        echo "NOT-RUN rule as a candidate for the hunt, which exercises rules in its own throwaway"
+        echo "checkout."
         echo
         emit_context 1
         if [ -n "$items" ]; then

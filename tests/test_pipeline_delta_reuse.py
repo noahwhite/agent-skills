@@ -1066,13 +1066,77 @@ AC1_HEADER_LINES = [
     b"REVIEWED RANGE: " + _C + b"..." + _C + b"\n",
 ]
 
+# The "probes never require an execution channel" change's own dossier edits, reverted from the
+# generated dossier so the golden comparison stays against the pre-change script: the shared probe
+# block's inserted sentence is dropped (anchored to the line before it), and the sweep's RULE format
+# and phase sentence are put back as their pre-change blocks. Every byte outside these edits, the
+# AC7 lines and the AC1 header lines must still match the golden.
+PROBE_NEVER_REQUIRES_TOOLS_ANCHOR = (
+    b"observed. Never pass a rule from reading the diff or the documentation alone.\n"
+)
+PROBE_NEVER_REQUIRES_TOOLS_INSERTED = [
+    b"The block never requires an execution channel: a rule you cannot execute - this seat has none,\n",
+    b"or the command cannot run here - is never a PASS and never a failed review; report it under the\n",
+    b"unexercised verdict your phase's instructions define, with the static reading you can give and\n",
+    b"the reason it needs execution.\n",
+]
+PROBE_NEVER_REQUIRES_TOOLS_REVERTS = [
+    (
+        [
+            b"RULE <n> | PASSED, FAILED or NOT-RUN | the rule in one line | the command you ran, or the\n",
+            b"command the rule names when NOT-RUN | what you observed, or the static reading and why the\n",
+            b"rule needs execution\n",
+        ],
+        [b"RULE <n> | PASSED or FAILED | the rule in one line | the command you ran | what you observed\n"],
+    ),
+    (
+        [
+            b"Your checkout is read-only: change no file in it. Run every rule's command where you have an\n",
+            b"execution channel: a rule whose command writes a file is exercised against a copy of the\n",
+            b"reviewed checkout you make in your own directory under the session scratch directory, never\n",
+            b"against the checkout itself. A seat with no execution channel at all reports every rule\n",
+            b"NOT-RUN with its static reading - that is a complete, compliant probe table, the review\n",
+            b"still ran, and the diff is embedded below for exactly that reading. Report FAILED only for\n",
+            b"a rule the reviewed head fails, with the command and what you observed; repeat every\n",
+            b"NOT-RUN rule as a candidate for the hunt, which exercises rules in its own throwaway\n",
+            b"checkout.\n",
+        ],
+        [
+            b"Your checkout is read-only: change no file in it, but run every rule's command. A rule whose command\n",
+            b"writes a file is exercised against a copy of the reviewed checkout you make in your own directory\n",
+            b"under the session scratch directory, never against the checkout itself. Report FAILED only for a\n",
+            b"rule the reviewed head fails, with the command and what you observed; when a rule cannot be\n",
+            b"exercised at all, say that separately with the reason and repeat it as a candidate for the hunt.\n",
+        ],
+    ),
+]
+
+
+def _drop_insertion_after_exact_once(lines, anchor, inserted):
+    hits = [i for i, line in enumerate(lines) if line == anchor]
+    assert len(hits) == 1, f"expected exactly one anchor line, found {len(hits)}"
+    i = hits[0]
+    assert lines[i + 1 : i + 1 + len(inserted)] == inserted, (
+        "the inserted probe-block sentence is not where the anchor says it is"
+    )
+    return lines[: i + 1] + lines[i + 1 + len(inserted) :]
+
+
+def _replace_block_exact_once(lines, found, replaced_with):
+    n = len(found)
+    hits = [i for i in range(len(lines) - n + 1) if lines[i : i + n] == found]
+    assert len(hits) == 1, f"expected exactly one occurrence of the block, found {len(hits)}"
+    i = hits[0]
+    return lines[:i] + replaced_with + lines[i + n :]
+
 
 def test_the_non_delta_sweep_dossier_matches_the_pre_change_script_apart_from_the_exempt_lines(tmp_path):
     # GOLDEN was captured from the pre-change script - origin/main 73cc334, the base this change is
     # merged onto, whose sweep prompt carries SKL-404's acceptance-rule probe block: the same
     # deterministic repository, `preflight --full-suite off` then `dossier sweep`, with the
     # checkout/scratch paths and commit ids normalized. It is not regenerated from this script, and
-    # every byte outside the two AC7 lines and the inserted AC1 header lines must still match it.
+    # every byte outside the two AC7 lines, the inserted AC1 header lines and the enumerated
+    # never-requires-an-execution-channel probe edits must still match it.
     env = fixed_env(tmp_path)
     repo = tmp_path / "repo"
     init_repo(repo, env)
@@ -1096,6 +1160,11 @@ def test_the_non_delta_sweep_dossier_matches_the_pre_change_script_apart_from_th
     normalized = normalized.replace(base_sha.encode(), _C).replace(head_sha.encode(), _C)
     got = normalized.splitlines(keepends=True)
     golden = GOLDEN.read_bytes().splitlines(keepends=True)
+    got = _drop_insertion_after_exact_once(
+        got, PROBE_NEVER_REQUIRES_TOOLS_ANCHOR, PROBE_NEVER_REQUIRES_TOOLS_INSERTED
+    )
+    for found, reverted in PROBE_NEVER_REQUIRES_TOOLS_REVERTS:
+        got = _replace_block_exact_once(got, found, reverted)
     # The base header AC1 requires is the only insertion: exactly these lines, right after BASE:.
     at = got.index(b"BASE: base " + _C + b"\n") + 1
     assert got[at:at + len(AC1_HEADER_LINES)] == AC1_HEADER_LINES, normalized.decode(errors="replace")
